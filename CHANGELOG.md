@@ -12,6 +12,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update zstd dependencies to patched releases (#701)
 - Update ctutils to 0.4.4 for RUSTSEC-2026-0385 and replace yanked clipboard-win 5.4.1 with 5.4.3 (#698)
 
+### Added
+- Add a per-row 8-second throughput `Trend` sparkline column to the connection tables (individual connections and process-group aggregates), using RX/TX/mixed wave colors with a glyph-only `NO_COLOR` fallback, responsive column hiding, and live byte-delta sampling for per-connection Details traffic graphs (#745)
+- Add `--rate-unit <bytes|bits>` and `[view] rate_unit` in `config.toml` to display live TUI traffic rates in decimal SI bits (`bps`, `kbps`, `Mbps`, `Gbps`) instead of the default binary IEC bytes (`B/s`, `KiB/s`, `MiB/s`, `GiB/s`) (#755)
+- Add a shared passive diagnostic findings engine in `rustnet-core`, surfacing extended detectors (TCP flow quality, DNS NXDOMAIN bursts, TLS alerts and legacy versions, plaintext HTTP 4xx/5xx errors, LAN/DHCP anomalies, VPN tunnel handshakes, and cleartext/legacy protocols) in `5 Health & Host > Findings` and under `findings` in `--headless-details full` JSON/JSONL output (#751)
+- Go back and forward through visited tabs with `Alt+Left` / `Alt+Right` (plus `Alt+b` / `Alt+f` on macOS terminals) (#752)
+- Mirror the Graph tab's RX/TX traffic waves around a shared center time horizon (RX up, TX down), with `m` to toggle back to the split view and `[view] mirrored_traffic_graph` in `config.toml` (#746)
+- Add `cargo-binstall` metadata in `Cargo.toml` for installing official RustNet release binaries (#744)
+- Sort findings by severity while preserving the selected finding and evidence position (#734)
+- Align health colors across Findings, Overview, Details and host inventory, and leave zero error counts neutral (#734)
+- Combine Findings, Sockets, Interfaces and DNS resolvers in 5 Health & Host, with a single expandable list, item-by-item navigation and return links (#734)
+- Track outbound TCP attempts with inline destination evidence, matching connection Details and a five-minute headless JSON summary (#734)
+- Show inline TCP handshake health and the worst affected destination in Overview, with recovered-anomaly counts and contextual help (#734)
+- Add headless automation controls, opt-in full metadata and capture accounting, and guarded Linux executable retention (#721)
+- Add opt-in incremental headless JSONL with sequence checks, bounded baselines, and periodic full snapshots for resynchronization (#719)
+- Add shared observation windows for network events and interface errors, keeping cumulative totals visible (#693)
+- Show per-resolver DNS health, retries, pending age, selectable 60s/5m/1h/since-startup windows, and 15-minute recent issue evidence in Host (#693)
+- Log cached local listening/bound port status on incoming new TCP/UDP connections (#682)
+- Show observed TCP resets and ICMP errors in Health, with sent/received counts and best-effort TCP/UDP error correlation in Details (#683)
+- Retire observed TCP/UDP flows after confirmed socket disappearance on macOS, Windows, and FreeBSD; keep timeout fallback for incomplete or restricted inventories (#684)
+- Retire eligible Linux TCP/UDP flows after verified process exit and socket disappearance, including protected processes and sockets present at startup; preserve shared sockets and show cleanup status in Details (#684)
+- Preserve original HTTP response status tokens in Details and mark malformed values as `invalid format`, without changing protocol detection (#673)
+
 ### Changed
 - Redesign `5 Health & Host > Findings` with a structured tree accordion: aligned finding columns with severity icons and status pills, faint tree guide rails (`│ ├─ └─`), a TCP handshake health bar, single-line tabular attempt rows with inline anomalies, aligned `Resets and ICMP` / `Interface drops` / `Capture quality` sub-tables, and full-width row selection highlighting (#748)
 - Polish Overview and Findings health indicators: keep Overview's TCP handshake summary on one compact line while quiet or healthy, let sidebar DNS/TCP rows jump to Findings, show a tab-bar severity badge and attention counts on `5 Health & Host`, show trailing action chips on linked rows, and share destination ranking and health help between views (#734)
@@ -27,31 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run Windows CI tests independently and start DEB installation checks after GNU/Linux builds, preserving all existing checks (#686)
 - Avoid allocating static Overview titles and expanded process-group connectors on each render (#412)
 
-### Added
-- Add a per-row 8-second throughput `Trend` sparkline column to the connection tables (individual connections and process-group aggregates), using RX/TX/mixed wave colors with a glyph-only `NO_COLOR` fallback, responsive column hiding, and live byte-delta sampling for per-connection Details traffic graphs (#745)
-- Add `--rate-unit <bytes|bits>` and `[view] rate_unit` in `config.toml` to display live TUI traffic rates in decimal SI bits (`bps`, `kbps`, `Mbps`, `Gbps`) instead of the default binary IEC bytes (`B/s`, `KiB/s`, `MiB/s`, `GiB/s`) (#755)
-- Add a shared passive diagnostic findings engine in `rustnet-core`, surfacing extended detectors (TCP flow quality, DNS NXDOMAIN bursts, TLS alerts and legacy versions, plaintext HTTP 4xx/5xx errors, LAN/DHCP anomalies, VPN tunnel handshakes, and cleartext/legacy protocols) in `5 Health & Host > Findings` and under `findings` in `--headless-details full` JSON/JSONL output (#751)
-- Go back and forward through visited tabs with `Alt+Left` / `Alt+Right` (plus `Alt+b` / `Alt+f` on macOS terminals) (#752)
-- Mirror the Graph tab's RX/TX traffic waves around a shared center time horizon (RX up, TX down), with `m` to toggle back to the split view and `[view] mirrored_traffic_graph` in `config.toml` (#746)
-- Add `cargo-binstall` metadata in `Cargo.toml` for installing official RustNet release binaries (#744)
-- Sort findings by severity while preserving the selected finding and evidence position (#734)
-- Align health colors across Findings, Overview, Details and host inventory, and leave zero error counts neutral (#734)
-- Combine Findings, Sockets, Interfaces and DNS resolvers in 5 Health & Host, with a single expandable list, item-by-item navigation and return links (#734)
-- Track outbound TCP attempts with inline destination evidence, matching connection Details and a five-minute headless JSON summary (#734)
-- Show inline TCP handshake health and the worst affected destination in Overview, with recovered-anomaly counts and contextual help (#734)
-- Add headless automation controls, opt-in full metadata and capture accounting, and guarded Linux executable retention (#721)
-- Add opt-in incremental headless JSONL with sequence checks, bounded baselines, and periodic full snapshots for resynchronization (#719)
-- Add shared observation windows for network events and interface errors, keeping cumulative totals visible
-- Show per-resolver DNS health, retries, pending age, selectable 60s/5m/1h/since-startup windows, and 15-minute recent issue evidence in Host
-- Log cached local listening/bound port status on incoming new TCP/UDP connections (#682)
-- Show observed TCP resets and ICMP errors in Health, with sent/received counts and best-effort TCP/UDP error correlation in Details (#683)
-- Retire observed TCP/UDP flows after confirmed socket disappearance on macOS, Windows, and FreeBSD; keep timeout fallback for incomplete or restricted inventories (#684)
-- Retire eligible Linux TCP/UDP flows after verified process exit and socket disappearance, including protected processes and sockets present at startup; preserve shared sockets and show cleanup status in Details (#684)
-- Preserve original HTTP response status tokens in Details and mark malformed values as `invalid format`, without changing protocol detection (#673)
-
 ### Fixed
-- Treat a matching TCP refusal of a link-scoped LLMNR lookup as informational. Details and raw reset counts still show the refusal, and other TCP failures continue to affect health.
-- Drop the trailing NUL that Windows DHCP clients add to the host name option, so DHCP hostnames no longer carry a `\0` into the connection label, Details, filters and JSON output
+- Treat a matching TCP refusal of a link-scoped LLMNR lookup as informational; Details and raw reset counts still show the refusal, and other TCP failures continue to affect health (#763)
+- Drop the trailing NUL that Windows DHCP clients add to the host name option, so DHCP hostnames no longer carry a `\0` into the connection label, Details, filters and JSON output (#760)
 - Skip reverse DNS and `/etc/hosts` lookups for unspecified (`0.0.0.0`, `::`) and other special-purpose addresses so DHCP traffic from `0.0.0.0` does not display sinkholed blocklist domains (#757)
 - Keep a STUN `SOFTWARE` value longer than 128 bytes when the 128-byte cap splits a multi-byte UTF-8 character, instead of dropping it (#753)
 - Allow pressing `t` directly in `5 Health & Host > Findings` to toggle historic connections immediately (matching the `press t for history` prompt on closed TCP attempts) and show `t history` in the Findings status bar and help overlay (#748)
@@ -59,23 +59,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove redundant homepage metadata to prevent Cargo manifest warnings when building from source (#731)
 - Validate complete DNS questions and recognize STUN on port 53 before DNS to prevent false resolver failures (#722)
 - Keep headless shutdown bounded when stderr or account-name services stall, using numeric account IDs until background lookups finish (#721)
-- Discard pending TCP RTT probes on one-byte keepalives to prevent inflated or ambiguous timing samples after missed ACKs or last-byte retransmissions
-- Match local IPv4/IPv6 DNS stub replies correctly and prevent healthy resolvers from hiding a failing secondary resolver
-- Fall back to a pinned, checksum-verified Npcap SDK mirror when the primary download fails during Windows builds or CI test setup.
+- Discard pending TCP RTT probes on one-byte keepalives to prevent inflated or ambiguous timing samples after missed ACKs or last-byte retransmissions (#716)
+- Stop counting one-byte TCP keepalive probes as retransmits or out-of-order segments (#713)
+- Match local IPv4/IPv6 DNS stub replies correctly and prevent healthy resolvers from hiding a failing secondary resolver (#693)
+- Fall back to a pinned, checksum-verified Npcap SDK mirror when the primary download fails during Windows builds or CI test setup (#692)
 - Stop classifying successful DNS ANY answers as NODATA in Details and passive DNS statistics (#689)
 - Preserve FreeBSD IPv6 wildcard bindings when logging local port status (#682)
 - Avoid repeating capture labels in the TUI (#681)
-- Fix Fedora Rawhide aarch64 RPM builds with Linux 7.3 headers and bundled libbpf 1.7.0
-- Stop counting one-byte TCP keepalive probes as retransmits or out-of-order segments (#713)
+- Fix Fedora Rawhide aarch64 RPM builds with Linux 7.3 headers and bundled libbpf 1.7.0 (#668)
 
 ### Documentation
 - Clarify release DEB and RPM capability setup in the English and Chinese installation guides (#758)
-- Add WinGet installation instructions to the READMEs and installation guides
+- Add WinGet installation instructions to the READMEs and installation guides (#738)
 - Document Resolute `amd64v3` PPA builds, requesting missing builds for existing releases, and verifying publication without a client architecture override (#727)
 - Add release-mode headless snapshot profiling with PCAP replay and controlled history/payload workloads (#720)
 - Consolidate terminal guidance into concise usage documentation in English, Chinese, and Japanese (#683)
 - Add Repology packaging badges, Alpine edge installation instructions, and credit the Alpine maintainer (#671)
-- Refresh the demo GIF and screenshots for v1.7.0, including Host sockets and DNS analytics
+- Refresh the demo GIF and screenshots for v1.7.0, including Host sockets and DNS analytics (#667)
 
 ## [1.7.0] - 2026-10-06
 

@@ -98,9 +98,15 @@ Options:
       --no-localhost                     Filter out localhost connections (default: filtered)
       --show-localhost                   Show localhost connections (overrides default filtering)
       --headless                         Run without the interactive terminal UI
+      --list-interfaces                  List capture interfaces as JSON and exit without starting capture
+      --stop-on-stdin-close              Stop headless capture when the controlling stdin pipe closes
+      --include-historic                 Include retained closed connections in headless snapshots
+      --headless-details <LEVEL>         Headless detail level: basic or full protocol, health and network metadata
+                                         [default: basic]
+      --capture-accounting               Collect lifetime capture and process-attribution coverage in headless output
       --duration <SECONDS>               Stop headless monitoring after this many seconds
-      --output <FORMAT>                  Headless output format: jsonl (stream snapshots) or
-                                         json (final snapshot)
+      --output <FORMAT>                  Headless output format: jsonl (snapshots), jsonl-delta (incremental),
+                                         or json (final snapshot)
       --filter <QUERY>                   Filter headless output using the shared connection filter syntax
   -r, --refresh-interval <MILLISECONDS>  UI and headless snapshot refresh interval in milliseconds
                                          [default: 500]
@@ -171,7 +177,7 @@ The headless controls are:
 
 - **`--headless`**: disables terminal setup and reserves stdout for machine-readable records only. Diagnostics go to stderr or configured log files.
 - **`--duration <SECONDS>`**: stops after a positive whole number of seconds. Without it, monitoring continues until a supported shutdown signal arrives. JSONL also stops when it discovers that its output pipe has closed. Headless shutdown signals are SIGINT, SIGTERM, and SIGHUP on Unix, and Ctrl+C and Ctrl+Break on Windows.
-- **`--output jsonl|json`**: selects the output shape. JSONL is the default and writes versioned latest-value snapshots, one JSON object per line. Under output backpressure, a stale queued snapshot is replaced by the newest one; consumers can detect skipped `runtime.snapshot_generation` values. After a duration or signal shutdown, JSONL also writes a final terminal record containing the termination reason and shutdown result. JSON waits for shutdown and writes exactly one final versioned record.
+- **`--output jsonl|jsonl-delta|json`**: selects the output shape. JSONL is the default and writes versioned latest-value snapshots, one JSON object per line. Under output backpressure, a stale queued snapshot is replaced by the newest one; consumers can detect skipped `runtime.snapshot_generation` values. After a duration or signal shutdown, JSONL also writes a final terminal record containing the termination reason and shutdown result. `jsonl-delta` (unreleased) opts into schema version 2 incremental updates (see below). JSON waits for shutdown and writes exactly one final versioned record.
 - **`--filter <QUERY>`**: applies the same connection-filter syntax as the TUI, including fields such as `port:`, `src:`, `dst:`, `sni:`, `process:`, `state:`, and `proto:`, plus `/pattern/` regular expressions.
 
 #### Headless automation (unreleased)
@@ -551,7 +557,7 @@ rustnet --kubernetes on
 - `Tab` - Next tab
 - `Shift+Tab` - Previous tab
 - `1` / `2` / `3` / `4` / `5` - Jump directly to Overview / Details / Activity / Graph / Health & Host
-- `Alt+Left` / `Alt+Right` - Go back / forward through the tabs you visited
+- `Alt+Left` / `Alt+Right` (or `Alt+b` / `Alt+f` on macOS terminals where `Option+Left` / `Option+Right` send Esc sequences) - Go back / forward through the tabs you visited (unreleased)
 - `Enter` - View detailed information about selected connection
 - `Esc` - Go back to previous view or clear active filter
 - `h` - Toggle a help overlay containing controls for the active tab
@@ -1206,7 +1212,10 @@ Findings > Resets and ICMP counts sent/received TCP resets and ICMPv4/v6 errors:
 prohibited, packet too big/fragmentation needed, time exceeded, and parameter problems.
 Counts cover captured traffic since startup or clear, independent of display filters
 and connection retention. They are observations, not firewall verdicts or OS-wide
-counters; MTU and traceroute messages can be normal.
+counters; MTU and traceroute messages can be normal. A matching peer reset to a
+link-scoped (TTL/hop limit 1) LLMNR TCP lookup is treated as informational: it
+still appears in Details and raw reset counts, while TCP attempt health excludes
+it from failure counts.
 
 Details > Health shows counts and the latest error's type/code, reporter, direction,
 age, and advertised MTU when available. TCP/UDP correlation uses quoted endpoints
