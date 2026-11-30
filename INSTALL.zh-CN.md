@@ -2,7 +2,7 @@
 
 # 安装指南
 
-> **文档版本：** `main` 分支上的本指南描述开发中的代码，可能包含尚未发布的变更。使用 v1.7.0 时，请参阅 [v1.7.0 安装指南](https://github.com/domcyrus/rustnet/blob/v1.7.0/INSTALL.zh-CN.md)。运行 `rustnet --version` 查看已安装的版本。
+> **文档版本：** `main` 分支上的本指南描述开发中的代码，可能包含尚未发布的变更。使用 v1.8.0 时，请参阅 [v1.8.0 安装指南](https://github.com/domcyrus/rustnet/blob/v1.8.0/INSTALL.zh-CN.md)。运行 `rustnet --version` 查看已安装的版本。
 
 本文档涵盖 RustNet 在各平台上的所有安装方法。
 
@@ -509,7 +509,7 @@ cargo binstall rustnet-monitor
 rustnet --version
 ```
 
-crates.io 上的包名为 `rustnet-monitor`，安装后的命令为 `rustnet`。v1.7.0 尚未包含此配置，如需该版本，请直接下载[发行包](#installing-from-release-packages)。
+crates.io 上的包名为 `rustnet-monitor`，安装后的命令为 `rustnet`。`cargo-binstall` 配置自 v1.8.0 起可用；如需 v1.7.0 等更早版本，请直接下载[发行包](#installing-from-release-packages)。
 
 GNU/Linux 预编译程序可能需要 libpcap 和 libelf 运行库。Windows 抓包需要安装 [Npcap](https://npcap.com)。抓包前请参见[权限配置](#permissions-setup)。
 

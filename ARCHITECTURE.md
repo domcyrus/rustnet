@@ -2,7 +2,7 @@
 
 # Architecture
 
-> **Documentation version:** On `main`, this guide describes development code and may include unreleased implementation details. For v1.7.0, use the [v1.7.0 architecture guide](https://github.com/domcyrus/rustnet/blob/v1.7.0/ARCHITECTURE.md). Check `rustnet --version` for your installed version.
+> **Documentation version:** On `main`, this guide describes development code and may include unreleased implementation details. For v1.8.0, use the [v1.8.0 architecture guide](https://github.com/domcyrus/rustnet/blob/v1.8.0/ARCHITECTURE.md). Check `rustnet --version` for your installed version.
 
 This document describes the technical architecture and implementation details of RustNet.
 
@@ -200,7 +200,7 @@ Snapshot collection prunes completed transactions older than one hour and expire
 
 Health is deliberately evidence based. NXDOMAIN counts as a normal resolver response, while SERVFAIL, REFUSED, other response codes, and timeouts count as operational failures. At least three failed observations are required for a failing or no-replies state. Degraded status requires either five completed observations with at least 20% operational failures, or five latency samples with p95 of at least 500 ms. No observed plaintext DNS remains unknown rather than healthy because encrypted DNS, caches, capture loss, and interface selection can hide activity.
 
-**Development version:** loopback DNS packets are oriented by query/response role so local IPv4 and IPv6 stub replies match the client flow. Matching checks available question names and types as well as transaction IDs. Retries retain the first-attempt timestamp for analytics latency and pending age, while the 10-second inactivity timeout restarts on each retry.
+**Available since v1.8.0:** loopback DNS packets are oriented by query/response role so local IPv4 and IPv6 stub replies match the client flow. Matching checks available question names and types as well as transaction IDs. Retries retain the first-attempt timestamp for analytics latency and pending age, while the 10-second inactivity timeout restarts on each retry.
 
 Snapshots also aggregate observed resolver endpoints and retain at most 64 error or slow-response observations for 15 minutes. Resolver health uses the same thresholds; any unhealthy resolver degrades an otherwise responsive aggregate. The separate issue history remains available after live samples expire, is ordered by observation time, and is cleared with the tracker. It is passive UDP evidence, independent of system resolver configuration or active probing.
 

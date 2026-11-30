@@ -2,7 +2,7 @@
 
 # Security
 
-> **Documentation version:** On `main`, this guide describes development code and may include unreleased changes. For v1.7.0, use the [v1.7.0 security guide](https://github.com/domcyrus/rustnet/blob/v1.7.0/SECURITY.md). Check `rustnet --version` for your installed version.
+> **Documentation version:** On `main`, this guide describes development code and may include unreleased changes. For v1.8.0, use the [v1.8.0 security guide](https://github.com/domcyrus/rustnet/blob/v1.8.0/SECURITY.md). Check `rustnet --version` for your installed version.
 
 RustNet processes untrusted network data, making defense-in-depth security critical. This document describes the security measures implemented.
 
@@ -181,7 +181,7 @@ Trade-off: process attribution uses `sockstat`, which as a non-root user only se
 
 ## Privilege Drop and Job Object Sandboxing (Windows)
 
-In unreleased builds on Windows, RustNet permanently removes every token privilege except ordinary directory traversal (`SeChangeNotifyPrivilege`) after initialization and applies a Job Object to prevent child process creation.
+Since v1.8.0, on Windows, RustNet permanently removes every token privilege except ordinary directory traversal (`SeChangeNotifyPrivilege`) after initialization and applies a Job Object to prevent child process creation.
 
 ### What Gets Restricted
 

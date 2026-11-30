@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "rustnet-capture"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -2578,7 +2578,7 @@ dependencies = [
 
 [[package]]
 name = "rustnet-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "rustnet-host"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -2614,7 +2614,7 @@ dependencies = [
 
 [[package]]
 name = "rustnet-monitor"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2648,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "rustnet-sandbox"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "caps",

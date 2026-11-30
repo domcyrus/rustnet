@@ -28,7 +28,7 @@ brew install rustnet
 
 パケットキャプチャにはプラットフォームに応じた権限設定が必要です。Linux のケーパビリティ、macOS の PKTAP と BPF へのアクセス、ほかのパッケージマネージャー、トラブルシューティングは[インストールガイド](INSTALL.md)を参照してください。
 
-> **リリース状況:** 以下の特長、GIF、スクリーンショットは v1.7.0 の内容です。録画には隔離した Linux 環境で生成した通信を使用しています。`main` からリンクされるガイドには[未リリースの変更](CHANGELOG.md#unreleased)も含まれる場合があります。リリース版を使う場合は [v1.7.0 のドキュメント](https://github.com/domcyrus/rustnet/blob/v1.7.0/README.ja.md)を参照し、`rustnet --version` と `rustnet --help` でバージョンと対応オプションを確認してください。
+> **リリース状況:** 以下の特長は v1.8.0 の内容です。GIF とスクリーンショットは v1.7.0 の表示です。最新の画面は[使用ガイド](USAGE.ja.md)を参照してください。録画には隔離した Linux 環境で生成した通信を使用しています。`main` からリンクされるガイドには[未リリースの変更](CHANGELOG.md#unreleased)も含まれる場合があります。リリース版を使う場合は [v1.8.0 のドキュメント](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.ja.md)を参照し、`rustnet --version` と `rustnet --help` でバージョンと対応オプションを確認してください。
 
 ## デモ
 
@@ -41,8 +41,8 @@ brew install rustnet
 - SSH 越しでも使えるターミナル UI で、接続の状態、通信量、アプリケーションプロトコルと、取得できたプロセス情報を表示します。
 - パケット解析で HTTP、TLS/SNI、DNS、SSH、QUIC などを識別します。
 - プロセス、アドレス、ポート、プロトコルなどで接続を絞り込みます。
-- ヘッドレスモードでバージョン付き JSON スナップショットを出力し、スクリプトや監視に利用できます。
-- ホストのソケット、パッシブ DNS 分析、接続の健全性を表示します。
+- ヘッドレスモードでバージョン付き JSON スナップショット（増分更新やパッシブ診断結果を含む）を出力し、スクリプトや監視に利用できます。
+- ホストのソケット、パッシブ DNS 分析、TCP ハンドシェイクの健全性、診断結果を表示します。
 - PCAP や、取得できた情報を注釈に含む PCAPNG を出力し、Wireshark で分析できます。
 - 起動後に不要な権限を削除し、対応プラットフォームではサンドボックスを使います。
 
@@ -82,7 +82,7 @@ v1.7.0 では、ARM DEB と古い glibc および Debian 13 の time64 ライブ
 | Cargo | [ビルド済みバイナリまたはソースからインストール](INSTALL.md#install-via-cargo) |
 | Nix / NixOS | `nix-shell -p rustnet` |
 
-Windows では [Npcap](https://npcap.com) も必要です。v1.7.0 はデフォルト設定に対応しています。v1.6.0 では「WinPcap API compatible mode」が必要です。openSUSE、Pop!_OS、FreeBSD、Docker、ソースからのビルドについては[インストールガイド](INSTALL.md)を参照してください。
+Windows では [Npcap](https://npcap.com) も必要です。v1.7.0 以降はデフォルト設定に対応しています。v1.6.0 では「WinPcap API compatible mode」が必要です。openSUSE、Pop!_OS、FreeBSD、Docker、ソースからのビルドについては[インストールガイド](INSTALL.md)を参照してください。
 
 ## 実行
 

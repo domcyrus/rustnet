@@ -28,7 +28,7 @@ brew install rustnet
 
 抓包需要按平台配置权限。Linux capabilities、macOS 的 PKTAP 和 BPF 访问权限、其他包管理器及故障排查见[安装指南](INSTALL.zh-CN.md)。
 
-> **发布状态：** 下文的功能亮点、GIF 和截图均对应 v1.7.0。录制使用隔离 Linux 环境中生成的流量。`main` 分支链接的指南还可能介绍[尚未发布的变更](CHANGELOG.md#unreleased)。使用已发布版本时，请参阅 [v1.7.0 文档](https://github.com/domcyrus/rustnet/blob/v1.7.0/README.zh-CN.md)，并运行 `rustnet --version` 和 `rustnet --help` 确认版本及选项。
+> **发布状态：** 下文的功能亮点对应 v1.8.0。GIF 和截图展示 v1.7.0，最新界面请参阅[使用指南](USAGE.zh-CN.md)。录制使用隔离 Linux 环境中生成的流量。`main` 分支链接的指南还可能介绍[尚未发布的变更](CHANGELOG.md#unreleased)。使用已发布版本时，请参阅 [v1.8.0 文档](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.zh-CN.md)，并运行 `rustnet --version` 和 `rustnet --help` 确认版本及选项。
 
 ## 演示
 
@@ -41,8 +41,8 @@ brew install rustnet
 - 在可通过 SSH 使用的终端界面中，显示连接状态、流量、应用层协议及可获取的进程信息。
 - 通过数据包检测识别 HTTP、TLS/SNI、DNS、SSH、QUIC 等协议。
 - 按进程、地址、端口、协议等条件过滤连接。
-- 在无界面模式下流式输出带版本号的 JSON 快照，供脚本与监控使用。
-- 显示主机 socket、被动 DNS 分析与连接健康状况。
+- 在无界面模式下流式输出带版本号的 JSON 快照（支持增量更新和被动诊断发现），供脚本与监控使用。
+- 显示主机 socket、被动 DNS 分析、TCP 握手健康状况和被动诊断发现。
 - 导出 PCAP 或带尽力而为注释的 PCAPNG，供 Wireshark 分析。
 - 启动后降低权限，并在支持的平台上启用沙箱。
 
@@ -82,7 +82,7 @@ v1.7.0 修复了 ARM DEB 与旧版 glibc 及 Debian 13 time64 库的兼容性。
 | Cargo | [安装预编译程序或从源码安装](INSTALL.zh-CN.md#install-via-cargo) |
 | Nix / NixOS | `nix-shell -p rustnet` |
 
-Windows 还需要安装 [Npcap](https://npcap.com)。v1.7.0 支持默认设置；v1.6.0 需要启用“WinPcap API compatible mode”。openSUSE、Pop!_OS、FreeBSD、Docker 和源码构建的说明见[安装指南](INSTALL.zh-CN.md)。
+Windows 还需要安装 [Npcap](https://npcap.com)。自 v1.7.0 起支持默认设置；v1.6.0 需要启用“WinPcap API compatible mode”。openSUSE、Pop!_OS、FreeBSD、Docker 和源码构建的说明见[安装指南](INSTALL.zh-CN.md)。
 
 ## 运行
 

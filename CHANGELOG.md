@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-11-30
+
 ### Security
 - Limit Npcap SDK ZIP support to Deflate, removing unused encryption and compression dependencies (#718)
 - Update zstd dependencies to patched releases (#701)
@@ -35,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve original HTTP response status tokens in Details and mark malformed values as `invalid format`, without changing protocol detection (#673)
 
 ### Changed
+- Publish the internal workspace crates as 0.7.0 for the changed library APIs
 - Redesign `5 Health & Host > Findings` with a structured tree accordion: aligned finding columns with severity icons and status pills, faint tree guide rails (`│ ├─ └─`), a TCP handshake health bar, single-line tabular attempt rows with inline anomalies, aligned `Resets and ICMP` / `Interface drops` / `Capture quality` sub-tables, and full-width row selection highlighting (#748)
 - Polish Overview and Findings health indicators: keep Overview's TCP handshake summary on one compact line while quiet or healthy, let sidebar DNS/TCP rows jump to Findings, show a tab-bar severity badge and attention counts on `5 Health & Host`, show trailing action chips on linked rows, and share destination ranking and health help between views (#734)
 - Optimize TCP attempt tracking on steady-state packets: skip mutex locking when no handshakes are pending, reduce lookups, reclaim expired entries before counting capacity omissions, reuse unchanged snapshots with exact expiry deadlines, and select recent issues without sorting all retained attempts (#734)
@@ -1418,7 +1421,8 @@ Special thanks to the external contributors in this release:
 - Configurable refresh intervals and filtering options
 - Optional logging with multiple log levels
 
-[Unreleased]: https://github.com/domcyrus/rustnet/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/domcyrus/rustnet/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/domcyrus/rustnet/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/domcyrus/rustnet/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/domcyrus/rustnet/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/domcyrus/rustnet/compare/v1.4.0...v1.5.0

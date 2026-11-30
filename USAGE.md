@@ -2,7 +2,7 @@
 
 # Usage Guide
 
-> **Documentation version:** On `main`, this guide describes development code and may include unreleased features. For v1.7.0, use the [v1.7.0 usage guide](https://github.com/domcyrus/rustnet/blob/v1.7.0/USAGE.md). Check `rustnet --version` for your installed version and `rustnet --help` for its supported options.
+> **Documentation version:** On `main`, this guide describes development code and may include unreleased features. For v1.8.0, use the [v1.8.0 usage guide](https://github.com/domcyrus/rustnet/blob/v1.8.0/USAGE.md). Check `rustnet --version` for your installed version and `rustnet --help` for its supported options.
 
 This guide covers detailed usage of RustNet, including command-line options, keyboard controls, filtering, sorting, and understanding connection lifecycle.
 
@@ -156,7 +156,7 @@ rustnet --headless --duration 60 --output json
 rustnet --headless --filter 'process:curl app:https'
 ```
 
-Development-only extended output is opt-in. `--headless-details full` adds
+Since v1.8.0, extended output is opt-in. `--headless-details full` adds
 protocol, health, network, account-name and lifecycle fields on each connection,
 plus a top-level `findings` report (`summary` counts and structured `items` with
 bounded `observations`, evaluated over the five-minute window and active filter).
@@ -177,10 +177,10 @@ The headless controls are:
 
 - **`--headless`**: disables terminal setup and reserves stdout for machine-readable records only. Diagnostics go to stderr or configured log files.
 - **`--duration <SECONDS>`**: stops after a positive whole number of seconds. Without it, monitoring continues until a supported shutdown signal arrives. JSONL also stops when it discovers that its output pipe has closed. Headless shutdown signals are SIGINT, SIGTERM, and SIGHUP on Unix, and Ctrl+C and Ctrl+Break on Windows.
-- **`--output jsonl|jsonl-delta|json`**: selects the output shape. JSONL is the default and writes versioned latest-value snapshots, one JSON object per line. Under output backpressure, a stale queued snapshot is replaced by the newest one; consumers can detect skipped `runtime.snapshot_generation` values. After a duration or signal shutdown, JSONL also writes a final terminal record containing the termination reason and shutdown result. `jsonl-delta` (unreleased) opts into schema version 2 incremental updates (see below). JSON waits for shutdown and writes exactly one final versioned record.
+- **`--output jsonl|jsonl-delta|json`**: selects the output shape. JSONL is the default and writes versioned latest-value snapshots, one JSON object per line. Under output backpressure, a stale queued snapshot is replaced by the newest one; consumers can detect skipped `runtime.snapshot_generation` values. After a duration or signal shutdown, JSONL also writes a final terminal record containing the termination reason and shutdown result. `jsonl-delta` (available since v1.8.0) opts into schema version 2 incremental updates (see below). JSON waits for shutdown and writes exactly one final versioned record.
 - **`--filter <QUERY>`**: applies the same connection-filter syntax as the TUI, including fields such as `port:`, `src:`, `dst:`, `sni:`, `process:`, `state:`, and `proto:`, plus `/pattern/` regular expressions.
 
-#### Headless automation (unreleased)
+#### Headless automation (available since v1.8.0)
 
 `--list-interfaces` returns a JSON array of capture interfaces (`name`, nullable
 `description`, and `addresses`) without opening capture. It does not require
@@ -202,7 +202,7 @@ socket identity; unverifiable or changed identities stay unresolved.
 
 The default `jsonl` and `json` wire schema is `schema_version = 1`. Every record is a snapshot object with these top-level fields: `schema_version`, `type`, `timestamp`, `runtime`, `sandbox`, `stats`, `tcp_attempts`, `filter`, `connection_count`, and `connections` (plus an optional additive `findings` object when `--headless-details full` is enabled). A terminal record sets `runtime.status` to `stopping`, `stopped`, or `stopped_with_errors`, and includes `runtime.termination_reason` and `runtime.shutdown`. Connection records cover endpoints, process attribution, traffic, protocol timing, GeoIP, and optional Kubernetes metadata. The `rtt` object includes current, initial, smoothed TCP, DNS, LLMNR, NetBIOS, ICMP echo, STUN, and NTP timings in milliseconds. Optional enrichment and timing fields remain null until discovered; connections drained during shutdown can appear before process, GeoIP, or Kubernetes enrichment completes. Consumers must branch on `schema_version` and tolerate unknown additive fields.
 
-Development builds reuse encoded JSON for unchanged historic headless connections. The cache retains at most 10,000 records and 16 MiB of encoded connection JSON, plus their projected fields and bookkeeping. It compares all exported connection fields, so late metadata and final counters still update. In `jsonl` and `json` mode, every output record remains a full snapshot with schema version 1; snapshot construction and output size still grow with the number of visible connections.
+Since v1.8.0, RustNet reuses encoded JSON for unchanged historic headless connections. The cache retains at most 10,000 records and 16 MiB of encoded connection JSON, plus their projected fields and bookkeeping. It compares all exported connection fields, so late metadata and final counters still update. In `jsonl` and `json` mode, every output record remains a full snapshot with schema version 1; snapshot construction and output size still grow with the number of visible connections.
 
 Connection `id` values are opaque identifiers that remain stable when a connection becomes historic and distinguish later connections reusing the same endpoints. Traffic rates use `traffic.outgoing_bytes_per_second` and `traffic.incoming_bytes_per_second`, both in bytes per second. If workers exceed the shutdown deadline, the terminal status remains `stopping` and `runtime.shutdown.timed_out_workers` reports their count. That record can contain the last published snapshot rather than fully drained state; the process exits unsuccessfully.
 
@@ -210,7 +210,7 @@ Closing a JSONL pipeline early, for example with `head`, produces a broken pipe.
 
 `stats.packets_captured` and `stats.bytes_captured` are cumulative totals since startup, independent of connection retention, `--filter`, and TUI clears. Every packet delivered by libpcap is counted before attribution gating, processing queue drops, parsing, or tracking limits. Bytes use libpcap's original packet length before snaplen truncation, including the capture link type's headers; they are neither application payload bytes nor exact physical wire usage. Capture interface selection and `--bpf-filter` determine coverage. Packets lost before delivery or bypassing capture are excluded, and duplicate observations on multiple interfaces are counted separately. These totals have no ingress/egress or client attribution. The fields extend schema version 1 additively; older producers may omit them. External exporters can expose them as Prometheus counters, treating restart as a reset and checking snapshot freshness and capture drops. Values are sampled independently while capture is running.
 
-#### Incremental JSONL (unreleased)
+#### Incremental JSONL (available since v1.8.0)
 
 `--headless --output jsonl-delta` opts into **schema version 2**. Default `jsonl` and `json` output stays at version 1. Consumers must support these rules before switching:
 
@@ -426,7 +426,7 @@ the configured grouping preference. These settings do not affect headless output
 group_by_process = true
 ```
 
-**Unreleased.** To start Graph with separate RX and TX plots, set
+**Available since v1.8.0.** To start Graph with separate RX and TX plots, set
 `mirrored_traffic_graph = false` under `[view]` in `config.toml`. The default is
 `true`. To set the startup rate display unit (`bytes` or `bits`), set
 `rate_unit = "bits"` under `[view]` in `config.toml`. Pressing `r` in Overview
@@ -440,7 +440,7 @@ environment variable).
 
 #### `--rate-unit <UNIT>`
 
-**Unreleased.** Choose the unit scale used for live traffic rates in the
+**Available since v1.8.0.** Choose the unit scale used for live traffic rates in the
 interactive TUI:
 
 - **`bytes`** (default): Binary IEC bytes per second (`B/s`, `KiB/s`, `MiB/s`, `GiB/s`)
@@ -557,7 +557,7 @@ rustnet --kubernetes on
 - `Tab` - Next tab
 - `Shift+Tab` - Previous tab
 - `1` / `2` / `3` / `4` / `5` - Jump directly to Overview / Details / Activity / Graph / Health & Host
-- `Alt+Left` / `Alt+Right` (or `Alt+b` / `Alt+f` on macOS terminals where `Option+Left` / `Option+Right` send Esc sequences) - Go back / forward through the tabs you visited (unreleased)
+- `Alt+Left` / `Alt+Right` (or `Alt+b` / `Alt+f` on macOS terminals where `Option+Left` / `Option+Right` send Esc sequences) - Go back / forward through the tabs you visited (available since v1.8.0)
 - `Enter` - View detailed information about selected connection
 - `Esc` - Go back to previous view or clear active filter
 - `h` - Toggle a help overlay containing controls for the active tab
@@ -585,7 +585,7 @@ Graph uses the selected capture interface's counters. `any` and macOS default
 `pktap` show all-interface totals, which can count the same traffic more than once.
 Missing counters leave RX/TX plots unavailable until sampling resumes.
 
-**Unreleased.** Graph defaults to a mirrored traffic chart. RX rises above the
+**Available since v1.8.0.** Graph defaults to a mirrored traffic chart. RX rises above the
 shared time axis and TX extends below it. While Traffic is visible, press `m`
 to switch between mirrored and split layouts for the current session.
 
@@ -948,7 +948,7 @@ When grouping is enabled, the connection list shows process groups:
 - Tree-style prefixes (`├─` / `└─`) with the PID (the group header carries the process name)
 - The same columns as the flat view (addresses, state, application, bandwidth)
 
-**Trend column (development version).** In Overview and the Details connection strip, the eight bars show about eight seconds of live throughput, newest on the right. Each second, RustNet samples byte counters independently of `--refresh-interval`. A process header sums its matching live connections. Bar height shows the combined receive and send rate relative to that row’s peak, with a minimum scale of 1 KiB/s. Color shows whether traffic in that second is mostly RX, mostly TX, or mixed (both directions at least 25%). A dot marks an idle or unsampled interval. Historic rows are blank, and narrow tables hide the column.
+**Trend column (available since v1.8.0).** In Overview and the Details connection strip, the eight bars show about eight seconds of live throughput, newest on the right. Each second, RustNet samples byte counters independently of `--refresh-interval`. A process header sums its matching live connections. Bar height shows the combined receive and send rate relative to that row’s peak, with a minimum scale of 1 KiB/s. Color shows whether traffic in that second is mostly RX, mostly TX, or mixed (both directions at least 25%). A dot marks an idle or unsampled interval. Historic rows are blank, and narrow tables hide the column.
 
 ### Expanding and Collapsing Groups
 
@@ -1206,7 +1206,7 @@ permissions can leave ownership unknown. Newly created sockets still require pro
 
 Use `v` / Shift+`v` or click Findings / Sockets / Interfaces / DNS resolvers to select a section. The footer shows the shortcut. Tab / Shift+Tab and 1-5 switch main tabs.
 
-### Observed network events (unreleased)
+### Observed network events (available since v1.8.0)
 
 Findings > Resets and ICMP counts sent/received TCP resets and ICMPv4/v6 errors: unreachable,
 prohibited, packet too big/fragmentation needed, time exceeded, and parameter problems.
@@ -1223,7 +1223,7 @@ without changing connection state or traffic totals. Truncated quotes, fragments
 IPv6 extensions, NAT, or missing/reused connections can prevent or confuse matching.
 Unmatched errors still count in Health; individual error records are not retained.
 
-### Host timeframes (development version)
+### Host timeframes (available since v1.8.0)
 
 Press `w` in Findings, Health & Host > Interfaces, or Health & Host > DNS resolvers to cycle **60s / 5m / 1h / since startup**. These sections share the selection. Socket inventory and interface rates remain live.
 
@@ -1235,13 +1235,13 @@ Event and interface histories use bounded one-second buckets. Counts near a roll
 
 ## Passive DNS Analytics
 
-Press `5` for Health & Host, then select DNS resolvers with `v` / Shift+`v` or click its name. The view summarizes captured unicast UDP DNS traffic over a rolling 60-second window. **Development version:** press `w` to cycle through 60 seconds, 5 minutes, 1 hour, and since startup. Outcomes, latency, resolver evidence, and question names use the selected window; Overview always keeps its 60-second health window:
+Press `5` for Health & Host, then select DNS resolvers with `v` / Shift+`v` or click its name. The view summarizes captured unicast UDP DNS traffic over a rolling 60-second window. **Available since v1.8.0:** press `w` to cycle through 60 seconds, 5 minutes, 1 hour, and since startup. Outcomes, latency, resolver evidence, and question names use the selected window; Overview always keeps its 60-second health window:
 
 - **Outcomes**: lookup, answer, pending, timeout, NOERROR, NXDOMAIN, NODATA, SERVFAIL, REFUSED, and other response-code counts
 - **Response time**: p50, p95, maximum, and latency buckets for responses paired by connection and transaction ID
 - **Question names**: normalized query name and type with lookup, NXDOMAIN, failure, and p95 latency totals
 
-Queries become timeouts after 10 seconds without a matching response. A retransmitted query with the same connection and transaction ID remains one logical lookup and restarts that timeout. **Development version:** retries and the oldest pending age are shown per resolver, and analytics latency measures from the first observed attempt, including retry delays. Press `o` to sort question names by lookups, NXDOMAIN, failures, or p95 latency. The up/down arrow keys, Page Up, Page Down, and mouse wheel scroll the table.
+Queries become timeouts after 10 seconds without a matching response. A retransmitted query with the same connection and transaction ID remains one logical lookup and restarts that timeout. **Available since v1.8.0:** retries and the oldest pending age are shown per resolver, and analytics latency measures from the first observed attempt, including retry delays. Press `o` to sort question names by lookups, NXDOMAIN, failures, or p95 latency. The up/down arrow keys, Page Up, Page Down, and mouse wheel scroll the table.
 
 The DNS health state uses enough recent evidence to avoid alarming on a single packet:
 
@@ -1252,13 +1252,13 @@ The DNS health state uses enough recent evidence to avoid alarming on a single p
 - `failing`: at least three completed lookups produced no NOERROR or NXDOMAIN response
 - `no replies`: no response was captured and at least three lookups timed out
 
-**Development version:** health is also evaluated per observed resolver. If any resolver is degraded, failing, or has no replies, an otherwise responsive overall status becomes `degraded`, so a busy healthy server cannot hide a failing secondary server.
+**Available since v1.8.0:** health is also evaluated per observed resolver. If any resolver is degraded, failing, or has no replies, an otherwise responsive overall status becomes `degraded`, so a busy healthy server cannot hide a failing secondary server.
 
 NXDOMAIN is a valid resolver response, so it does not by itself make DNS unhealthy. Operational failures include SERVFAIL, REFUSED, other response codes, and timeouts.
 
 This is passive evidence, not an active DNS probe. DNS over HTTPS, DNS over TLS, cached answers, and traffic not present on the selected capture interface are not visible. Missing replies can also indicate capture loss or asymmetric routing. If capture stops, Overview reports DNS health as unknown. Pressing `x` to clear captured state also resets these DNS aggregates.
 
-### Resolver evidence (unreleased)
+### Resolver evidence (available since v1.8.0)
 
 Health & Host > DNS resolvers shows observed resolver addresses with separate health, failures/finalized lookups, pending queries (`wait`), repeated queries (`retry`), and oldest pending age or p95 latency. Problematic resolvers appear first. Depending on terminal height, two or three resolver rows are shown; an additional count indicates omitted rows.
 
@@ -1300,18 +1300,18 @@ RustNet provides real-time network interface statistics across all supported pla
 | **TX Rate** | Current transmit rate (bytes/sec) | Calculated from recent activity |
 | **RX Packets** | Total packets received | Cumulative since boot/interface up |
 | **TX Packets** | Total packets transmitted | Cumulative since boot/interface up |
-| **RX Err** | Receive errors | OS cumulative total; development Host also shows window increments |
-| **TX Err** | Transmit errors | OS cumulative total; development Host also shows window increments |
-| **RX Drop** | Dropped incoming packets | OS cumulative total; development Host also shows window increments |
-| **TX Drop** | Dropped outgoing packets | OS cumulative total; development Host also shows window increments |
+| **RX Err** | Receive errors | OS cumulative total; Host also shows window increments (since v1.8.0) |
+| **TX Err** | Transmit errors | OS cumulative total; Host also shows window increments (since v1.8.0) |
+| **RX Drop** | Dropped incoming packets | OS cumulative total; Host also shows window increments (since v1.8.0) |
+| **TX Drop** | Dropped outgoing packets | OS cumulative total; Host also shows window increments (since v1.8.0) |
 | **Collisions** | Network collisions | Platform-dependent availability |
 
-**Important**: OS error and drop totals can predate RustNet and cannot establish when a problem occurred. In the **development version**, Host shows selected-window increments alongside these totals; Overview retains cumulative totals.
+**Important**: OS error and drop totals can predate RustNet and cannot establish when a problem occurred. Since **v1.8.0**, Host shows selected-window increments alongside these totals; Overview retains cumulative totals.
 
 ### Platform-Specific Behavior
 
 **All Platforms:**
-- Underlying OS counters (bytes, packets, errors, drops) are cumulative; development Host window counts are differences between observations
+- Underlying OS counters (bytes, packets, errors, drops) are cumulative; Host window counts (since v1.8.0) are differences between observations
 - Rates (bytes/sec) are calculated from snapshots taken every 500ms
 - Loopback interface is included for monitoring local traffic
 
@@ -1356,7 +1356,7 @@ High error/drop counts may indicate:
 - Network congestion
 - Driver or hardware problems
 
-**Note**: Evaluate OS error/drop totals relative to total packets. In the development Host view, use the selected-window increments to identify recent changes; the OS packet total covers a different period.
+**Note**: Evaluate OS error/drop totals relative to total packets. In the Host view (since v1.8.0), use the selected-window increments to identify recent changes; the OS packet total covers a different period.
 
 ### Interface Filtering
 
@@ -1487,7 +1487,7 @@ observation as the cleanup clock; entering those states or seeing a QUIC close
 frame does not remove the row immediately. A new TCP SYN reusing a closing
 connection's tuple can archive the old generation sooner.
 
-**Development version:** TCP/UDP flows can close earlier using process-exit or
+**Available since v1.8.0:** TCP/UDP flows can close earlier using process-exit or
 socket evidence. Details shows the status in `Exit Cleanup`. Shared sockets or
 unavailable evidence retain normal timeouts. macOS requires root visibility;
 FreeBSD also requires running outside a jail.
@@ -1659,7 +1659,7 @@ sudo rustnet -i eth0 --json-log ~/network-events.json
 | `protocol` | string | Protocol (TCP, UDP, etc.) |
 | `source_ip` | string | Local IP address |
 | `source_port` | number | Local port number |
-| `local_port_status` | string | `opened`, `closed`, or `unknown` for new incoming TCP/UDP flows (unreleased) |
+| `local_port_status` | string | `opened`, `closed`, or `unknown` for new incoming TCP/UDP flows (available since v1.8.0) |
 | `destination_ip` | string | Remote IP address |
 | `destination_port` | number | Remote port number |
 | `pid` | number | Process ID (if available) |
@@ -1672,7 +1672,7 @@ sudo rustnet -i eth0 --json-log ~/network-events.json
 | `bytes_received` | number | Total bytes received (connection_closed only) |
 | `duration_secs` | number | Connection duration in seconds (connection_closed only) |
 
-`local_port_status` (unreleased) uses the cached host inventory: `opened` means a
+`local_port_status` (available since v1.8.0) uses the cached host inventory: `opened` means a
 matching TCP listener or UDP bind, `closed` means no observed match, and `unknown`
 means an unavailable/failed inventory or ambiguous IPv4/IPv6 wildcard binding.
 It is included only on incoming `new_connection` events, using the TCP handshake
@@ -1779,7 +1779,7 @@ cat capture.pcap.connections.jsonl | jq -r '[.protocol, .local_addr, .remote_add
 # ip.addr == 142.250.80.46 && tcp.port == 443
 ```
 
-### TCP attempt health (unreleased)
+### TCP attempt health (available since v1.8.0)
 
 Findings > TCP handshakes shows a fixed five-minute summary of observed outbound TCP attempts, independently of the selected Host timeframe and connection filters. An initial outbound SYN starts an attempt; identical SYN retries share that attempt. A matching SYN-ACK and final outbound ACK establish observed success, including local-to-local connections and TCP Fast Open fallback when SYN data is not accepted. A matching peer reset (including Fast Open fallback), no complete handshake observed within ten seconds, and replacement by a new initial sequence number are separate outcomes. Incoming-only or midstream flows do not count as attempts. Unexpected ACKs and invalid SYN-ACK acknowledgments remain evidence even when an attempt subsequently succeeds. Corrective local resets do not immediately close an attempt.
 
