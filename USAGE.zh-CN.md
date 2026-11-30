@@ -97,8 +97,14 @@ Options:
       --no-localhost                     过滤掉 localhost 连接（默认：已过滤）
       --show-localhost                   显示 localhost 连接（覆盖默认过滤）
       --headless                         不启动交互式终端 UI
+      --list-interfaces                  以 JSON 列出抓包接口并退出，不启动抓包
+      --stop-on-stdin-close              当控制端 stdin 管道关闭时停止无界面抓包
+      --include-historic                 在无界面快照中包含保留的已关闭连接
+      --headless-details <LEVEL>         无界面详细级别：basic 或 full（协议、健康状态与网络元数据）
+                                         [默认：basic]
+      --capture-accounting               在无界面输出中统计累计抓包与进程归属覆盖率
       --duration <SECONDS>               在指定秒数后停止无界面监控
-      --output <FORMAT>                  无界面输出格式：jsonl（流式快照）或
+      --output <FORMAT>                  无界面输出格式：jsonl（快照）、jsonl-delta（增量）或
                                          json（最终快照）
       --filter <QUERY>                   使用共享的连接过滤语法筛选无界面输出
   -r, --refresh-interval <MILLISECONDS>  UI 和无界面快照的刷新间隔，单位为毫秒
@@ -149,8 +155,6 @@ rustnet --headless --duration 60 --output json
 rustnet --headless --filter 'process:curl app:https'
 ```
 
-无界面模式的参数如下：
-
 开发中的扩展输出需要显式启用。`--headless-details full` 在每条连接上增加协议、
 健康状态、网络、账户名称和生命周期字段，并额外输出顶层 `findings` 诊断报告（包含
 `summary` 计数以及按五分钟窗口和当前过滤条件评估的结构化 `items` 与有界
@@ -164,9 +168,11 @@ rustnet --headless --filter 'process:curl app:https'
 终态记录也不例外，因此目录服务不会延迟关闭。后续快照可用解析出的名称替换这些 ID。
 查询队列和账户缓存均有容量上限。
 
+无界面模式的参数如下：
+
 - **`--headless`**：不设置终端，并确保 stdout 仅包含机器可读记录。诊断信息会写入 stderr 或已配置的日志文件。
 - **`--duration <SECONDS>`**：在指定的正整数秒数后停止。如果省略，监控会持续到收到支持的关闭信号。JSONL 在发现输出管道已关闭时也会停止。无界面模式在 Unix 上支持 SIGINT、SIGTERM 和 SIGHUP，在 Windows 上支持 Ctrl+C 和 Ctrl+Break。
-- **`--output jsonl|json`**：选择输出形式。JSONL 是默认格式，以每行一个 JSON 对象的方式写出带版本号的最新值快照。当输出产生背压时，队列中的旧快照会被最新快照替换；使用方可通过不连续的 `runtime.snapshot_generation` 值检测到跳过的快照。由时长或信号触发关闭后，JSONL 还会写出一条最终终止记录，其中包含终止原因和关闭结果。JSON 会等待监控停止，然后仅写出一条带版本号的最终记录。
+- **`--output jsonl|jsonl-delta|json`**：选择输出形式。JSONL 是默认格式，以每行一个 JSON 对象的方式写出带版本号的最新值快照。当输出产生背压时，队列中的旧快照会被最新快照替换；使用方可通过不连续的 `runtime.snapshot_generation` 值检测到跳过的快照。由时长或信号触发关闭后，JSONL 还会写出一条最终终止记录，其中包含终止原因和关闭结果。`jsonl-delta`（未发布）显式启用 schema 版本 2 的增量更新（见下文）。JSON 会等待监控停止，然后仅写出一条带版本号的最终记录。
 - **`--filter <QUERY>`**：使用与 TUI 相同的连接过滤语法，包括 `port:`、`src:`、`dst:`、`sni:`、`process:`、`state:` 和 `proto:` 等字段，以及 `/pattern/` 正则表达式。
 
 #### 无界面自动化（未发布）
@@ -532,7 +538,7 @@ rustnet --kubernetes on
 - `Tab`：下一个标签页
 - `Shift+Tab`：上一个标签页
 - `1` / `2` / `3` / `4` / `5`：直接跳转到 概览 / 详情 / 活动 / 图表 / 健康与主机（Health & Host）
-- `Alt+Left` / `Alt+Right`：在访问过的标签页之间后退 / 前进
+- `Alt+Left` / `Alt+Right`（在将 `Option+Left` / `Option+Right` 发送为 Esc 序列的 macOS 终端中也可使用 `Alt+b` / `Alt+f`）：在访问过的标签页之间后退 / 前进（未发布）
 - `Enter` —— 查看所选连接的详细信息
 - `Esc` —— 返回上一个视图或清除活动过滤器
 - `h`：切换仅包含当前标签页相关操作的帮助浮层
@@ -1129,7 +1135,8 @@ Linux 在沙箱启用后为未变化的套接字保留启动时缓存的进程�
 Findings > Resets and ICMP 统计 TCP 重置和 ICMPv4/v6 错误的发送/接收数，包括不可达、禁止访问、
 数据包过大/需要分片、超时和参数问题。计数覆盖启动或清空以来捕获的流量，
 不受显示筛选或连接保留期限影响。这些是观测值，不是防火墙判定或整个系统的计数；
-MTU 和 traceroute 消息也可能是正常行为。
+MTU 和 traceroute 消息也可能是正常行为。对链路本地（TTL/跳数限制为 1）LLMNR TCP 查询的
+匹配对端重置视为提示信息：Details 和原始重置计数仍会显示该拒绝，但 TCP 连接尝试健康统计不将其计为失败。
 
 Details > Health 显示计数和最近错误的类型/代码、报告地址、方向、距今时间及可用的通告 MTU。
 通过引用的端点匹配 TCP/UDP 连接，不改变连接状态或流量总数。

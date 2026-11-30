@@ -53,7 +53,8 @@ both versions with the version being prepared and its preceding tag.
 ```bash
 # Update Cargo.toml [package] version (e.g., version = "1.7.0"), NOT the
 #   [workspace.package] version unless you intend to bump the library crates.
-# Update rpm/rustnet.spec Version field (e.g., Version: 1.7.0)
+# Update rpm/rustnet.spec Version field (e.g., Version: 1.7.0) and reset
+#   Release to 1%{?dist} if a prior spec-only rebuild bumped it.
 
 # In CHANGELOG.md:
 #   1. Rename "## [Unreleased]" to "## [1.7.0] - YYYY-MM-DD" (review/polish the entries)
@@ -83,7 +84,7 @@ Before committing, update documentation availability notes in every existing tra
 Locate these notes before each release:
 
 ```bash
-rg -n 'Release status|发布状态|リリース状況|Documentation version|文档版本|[Uu]nreleased|尚未发布|未リリース|/blob/v[0-9]' README*.md USAGE*.md INSTALL*.md SECURITY*.md ARCHITECTURE*.md
+rg -n 'Release status|发布状态|リリース状況|Documentation version|文档版本|[Uu]nreleased|[Dd]evelopment|尚未发布|未发布|开发版|开发版本|开发中|未リリース|開発版|/blob/v[0-9]' README*.md USAGE*.md INSTALL*.md SECURITY*.md ARCHITECTURE*.md
 ```
 
 ### 3. Commit Release Changes
@@ -221,7 +222,7 @@ Before pushing the tag, ensure:
 - [ ] Pre-release checks pass: `./scripts/pre-release-check.sh x.y.z`
 - [ ] Test Platform Builds workflow passes for all platforms (including static)
 - [ ] Binary version updated in `Cargo.toml` `[package]` (not `[workspace.package]` unless bumping the library crates)
-- [ ] Version number updated in `rpm/rustnet.spec` (line 5: `Version: x.y.z`)
+- [ ] Version number updated in `rpm/rustnet.spec` (line 5: `Version: x.y.z`; line 6: `Release: 1%{?dist}`)
 - [ ] `Cargo.lock` updated (via `cargo build`)
 - [ ] `CHANGELOG.md`: `[Unreleased]` renamed to `## [x.y.z] - YYYY-MM-DD`, a fresh empty `[Unreleased]` added, comparison links updated
 - [ ] Documentation-version labels and release links updated in `README*.md`, `USAGE*.md`, `INSTALL*.md`, `SECURITY*.md`, and `ARCHITECTURE*.md`, preserving language and target file

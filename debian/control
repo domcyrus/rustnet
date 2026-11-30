@@ -21,8 +21,8 @@ Package: rustnet
 Architecture: amd64 arm64 armhf
 Depends: ${shlibs:Depends},
          ${misc:Depends},
-         libpcap0.8,
-         libelf1
+         libpcap0.8 | libpcap0.8t64,
+         libelf1 | libelf1t64
 Recommends: libcap2-bin
 Description: Cross-platform network monitoring terminal UI tool
  RustNet provides real-time visibility into network connections with

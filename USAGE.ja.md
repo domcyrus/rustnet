@@ -11,7 +11,7 @@
 権限の設定は[インストールガイド（英語）](INSTALL.md)を参照してください。
 `rustnet` で起動し、必要なら `-i <interface>` でキャプチャ対象を指定します。
 
-- `1`～`5` または Tab / Shift+Tab：Overview、Details、Activity、Graph、Health & Host の切り替え。`Alt+←` / `Alt+→`：表示したタブを戻る／進む。
+- `1`～`5` または Tab / Shift+Tab：Overview、Details、Activity、Graph、Health & Host の切り替え。`Alt+←` / `Alt+→`（macOS 端末の `Option+←` / `Option+→` 向けに `Alt+b` / `Alt+f` も対応）：表示したタブを戻る／進む（未リリース）。
 - `/`：接続の絞り込み。Enter：選択した接続の詳細。Esc：戻る。
 - `h`：現在の画面のヘルプ。`q`：終了。
 
@@ -63,6 +63,8 @@ Findings > Resets and ICMP は TCP リセットと ICMPv4/v6 エラーの送信/
 対象は到達不能、禁止、パケット過大/フラグメント化要求、時間超過、パラメーター異常です。
 起動またはクリア以降の捕獲した通信を集計し、表示フィルターや接続保持期間には依存しません。
 ファイアウォール判定や OS 全体のカウンターではなく、MTU や traceroute の応答は正常な場合もあります。
+リンクローカル（TTL／ホップ制限 1）の LLMNR TCP 問い合わせに対する一致する相手のリセットは情報として扱い、
+Details と生の RST カウントには残しつつ、TCP 接続試行の障害件数には含めません。
 
 Details > Health は件数と最新エラーのタイプ/コード、報告元、方向、経過時間、取得できた通知 MTU を表示します。
 引用された端点で TCP/UDP 接続に対応付け、接続状態や通信量は変更しません。

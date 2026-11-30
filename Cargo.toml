@@ -178,7 +178,7 @@ disabled-strategies = ["quick-install", "compile"]
 pkg-fmt = "zip"
 
 # Android releases use static musl binaries labeled by architecture.
-[package.metadata.binstall.overrides.'cfg(any(target_env = "android", target_env = "androideabi"))']
+[package.metadata.binstall.overrides.'cfg(any(target_os = "android", target_env = "android", target_env = "androideabi"))']
 pkg-url = "{ repo }/releases/download/v{ version }/rustnet-v{ version }-{ target-arch }-linux-android-musl.tar.gz"
 bin-dir = "rustnet-v{ version }-{ target-arch }-linux-android-musl/{ bin }"
 
