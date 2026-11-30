@@ -128,7 +128,7 @@ The GitHub Actions workflow will automatically:
 - Extract release notes from `CHANGELOG.md`, falling back to generated notes if needed
 - Create a draft GitHub release, upload artifacts, and publish it
 - Start crates.io, Docker, COPR, PPA, and OBS publishing after the release is published
-- Trigger Homebrew, Chocolatey, FreeBSD, and AUR updates after those publishing jobs succeed
+- Trigger Homebrew, Chocolatey, WinGet (`microsoft/winget-pkgs` PR via `wingetcreate`, requires classic PAT secret `WINGET_PAT` with `public_repo` scope), FreeBSD, and AUR updates after those publishing jobs succeed
 
 The `publish-release` job requires release creation and all Linux, macOS,
 and Windows installer jobs to succeed. If an installer job fails, the release
@@ -142,7 +142,7 @@ Once the GitHub Actions workflow completes:
 1. Go to the [GitHub repository releases page](https://github.com/domcyrus/rustnet/releases)
 2. Verify all build and installer jobs succeeded and the published release has all expected assets
 3. Review the automatically extracted release notes
-4. Check downstream package updates completed (Homebrew, Chocolatey, FreeBSD, AUR, crates.io, Docker, COPR, PPA, and OBS)
+4. Check downstream package updates completed (Homebrew, Chocolatey, WinGet, FreeBSD, AUR, crates.io, Docker, COPR, PPA, and OBS)
 
 ## Automated Release Workflow
 
@@ -243,6 +243,7 @@ After GitHub Actions completes:
 - [ ] Open the documentation-version links and confirm they resolve to the new tag and the correct language
 - [ ] Verify Homebrew formula updated at https://github.com/domcyrus/homebrew-rustnet
 - [ ] Verify Chocolatey package updated at https://github.com/domcyrus/rustnet-chocolatey
+- [ ] Verify WinGet PR opened/merged at https://github.com/microsoft/winget-pkgs/pulls?q=is%3Apr+domcyrus.RustNet
 - [ ] Verify FreeBSD build at https://github.com/domcyrus/rustnet-bsd
 - [ ] Announce release (if applicable)
 
