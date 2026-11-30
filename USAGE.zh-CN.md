@@ -2,7 +2,7 @@
 
 # 使用指南
 
-> **文档版本：** `main` 分支上的本指南描述开发中的代码，可能包含尚未发布的功能。使用 v1.7.0 时，请参阅 [v1.7.0 使用指南](https://github.com/domcyrus/rustnet/blob/v1.7.0/USAGE.zh-CN.md)。运行 `rustnet --version` 查看已安装的版本，运行 `rustnet --help` 查看该版本支持的选项。
+> **文档版本：** `main` 分支上的本指南描述开发中的代码，可能包含尚未发布的功能。使用 v1.8.0 时，请参阅 [v1.8.0 使用指南](https://github.com/domcyrus/rustnet/blob/v1.8.0/USAGE.zh-CN.md)。运行 `rustnet --version` 查看已安装的版本，运行 `rustnet --help` 查看该版本支持的选项。
 
 本文档涵盖 RustNet 的详细使用说明，包括命令行选项、键盘控制、过滤、排序以及理解连接生命周期。
 
@@ -155,7 +155,7 @@ rustnet --headless --duration 60 --output json
 rustnet --headless --filter 'process:curl app:https'
 ```
 
-开发中的扩展输出需要显式启用。`--headless-details full` 在每条连接上增加协议、
+自 v1.8.0 起，扩展输出需要显式启用。`--headless-details full` 在每条连接上增加协议、
 健康状态、网络、账户名称和生命周期字段，并额外输出顶层 `findings` 诊断报告（包含
 `summary` 计数以及按五分钟窗口和当前过滤条件评估的结构化 `items` 与有界
 `observations`）。默认的 `--headless-details basic` 保持基础 schema，省略
@@ -172,10 +172,10 @@ rustnet --headless --filter 'process:curl app:https'
 
 - **`--headless`**：不设置终端，并确保 stdout 仅包含机器可读记录。诊断信息会写入 stderr 或已配置的日志文件。
 - **`--duration <SECONDS>`**：在指定的正整数秒数后停止。如果省略，监控会持续到收到支持的关闭信号。JSONL 在发现输出管道已关闭时也会停止。无界面模式在 Unix 上支持 SIGINT、SIGTERM 和 SIGHUP，在 Windows 上支持 Ctrl+C 和 Ctrl+Break。
-- **`--output jsonl|jsonl-delta|json`**：选择输出形式。JSONL 是默认格式，以每行一个 JSON 对象的方式写出带版本号的最新值快照。当输出产生背压时，队列中的旧快照会被最新快照替换；使用方可通过不连续的 `runtime.snapshot_generation` 值检测到跳过的快照。由时长或信号触发关闭后，JSONL 还会写出一条最终终止记录，其中包含终止原因和关闭结果。`jsonl-delta`（未发布）显式启用 schema 版本 2 的增量更新（见下文）。JSON 会等待监控停止，然后仅写出一条带版本号的最终记录。
+- **`--output jsonl|jsonl-delta|json`**：选择输出形式。JSONL 是默认格式，以每行一个 JSON 对象的方式写出带版本号的最新值快照。当输出产生背压时，队列中的旧快照会被最新快照替换；使用方可通过不连续的 `runtime.snapshot_generation` 值检测到跳过的快照。由时长或信号触发关闭后，JSONL 还会写出一条最终终止记录，其中包含终止原因和关闭结果。`jsonl-delta`（自 v1.8.0 起可用）显式启用 schema 版本 2 的增量更新（见下文）。JSON 会等待监控停止，然后仅写出一条带版本号的最终记录。
 - **`--filter <QUERY>`**：使用与 TUI 相同的连接过滤语法，包括 `port:`、`src:`、`dst:`、`sni:`、`process:`、`state:` 和 `proto:` 等字段，以及 `/pattern/` 正则表达式。
 
-#### 无界面自动化（未发布）
+#### 无界面自动化（自 v1.8.0 起可用）
 
 `--list-interfaces` 返回抓包接口的 JSON 数组，包含 `name`、可为空的
 `description` 和 `addresses`，不会打开抓包。该选项不需要 `--headless`；
@@ -195,7 +195,7 @@ EOF 或读取失败会请求正常关闭并输出终态记录。`--include-histo
 
 默认 `jsonl` 和 `json` 输出格式版本为 `schema_version = 1`。每条记录都是快照对象，顶层字段为 `schema_version`、`type`、`timestamp`、`runtime`、`sandbox`、`stats`、`tcp_attempts`、`filter`、`connection_count` 和 `connections`（启用 `--headless-details full` 时还会包含可选的新增 `findings` 对象）。最终终止记录会将 `runtime.status` 设为 `stopping`、`stopped` 或 `stopped_with_errors`，并包含 `runtime.termination_reason` 和 `runtime.shutdown`。连接记录涵盖端点、进程归属、流量、各协议计时、GeoIP，以及可选的 Kubernetes 元数据。`rtt` 对象以毫秒为单位提供当前值、初始值、平滑 TCP 值，以及 DNS、LLMNR、NetBIOS、ICMP echo、STUN 和 NTP 计时。可选的增强与计时字段在被发现前保持为 null；关闭期间排空的连接可能在进程、GeoIP 或 Kubernetes 增强完成前就出现在最终记录中。使用方必须根据 `schema_version` 选择解析逻辑，并允许出现新增的未知字段。
 
-开发版本会复用未变化的无界面历史连接记录的 JSON 编码。缓存最多保留 10,000 条记录和 16 MiB 的连接 JSON 编码，以及对应的投影字段和管理数据。它会比较所有导出的连接字段，因此延迟到达的元数据和最终计数仍会更新。在 `jsonl` 和 `json` 模式下，每条输出记录仍然是版本 1 的完整快照；快照构建开销和输出大小仍会随可见连接数量增长。
+自 v1.8.0 起，RustNet 会复用未变化的无界面历史连接记录的 JSON 编码。缓存最多保留 10,000 条记录和 16 MiB 的连接 JSON 编码，以及对应的投影字段和管理数据。它会比较所有导出的连接字段，因此延迟到达的元数据和最终计数仍会更新。在 `jsonl` 和 `json` 模式下，每条输出记录仍然是版本 1 的完整快照；快照构建开销和输出大小仍会随可见连接数量增长。
 
 连接 `id` 是不透明标识符，连接转为历史记录后保持不变，并区分之后复用同一端点的连接。流量速率字段为 `traffic.outgoing_bytes_per_second` 和 `traffic.incoming_bytes_per_second`，单位均为字节每秒。如果工作线程超过关闭期限，终止状态保持为 `stopping`，`runtime.shutdown.timed_out_workers` 会报告其数量。此时记录可能仍是最后发布的快照，而非完全排空后的状态；进程以非零状态退出。
 
@@ -203,7 +203,7 @@ EOF 或读取失败会请求正常关闭并输出终态记录。`--include-histo
 
 `stats.packets_captured` 和 `stats.bytes_captured` 是从启动开始的累计计数，不受连接保留策略、`--filter` 或 TUI 清空操作影响。libpcap 交付的每个数据包都会在归属判断、处理队列丢包、解析或连接跟踪限制之前计入。字节数使用 libpcap 报告的 snaplen 截断前原始包长，包含捕获链路类型的头部，既不是应用负载字节数，也不是精确的物理线路用量。捕获接口和 `--bpf-filter` 决定覆盖范围；交付前丢失或绕过捕获的数据包不计入，在多个接口上重复观察到的数据包会分别计数。这些总量不区分流入、流出或客户端。字段以新增方式扩展 schema 版本 1，旧版本输出可能没有这些字段。外部导出器可将其映射为 Prometheus counter，将重启视为计数重置，并检查快照新鲜度和捕获丢包。捕获运行期间，各计数值独立采样。
 
-#### 增量 JSONL（未发布）
+#### 增量 JSONL（自 v1.8.0 起可用）
 
 `--headless --output jsonl-delta` 显式启用 **schema 版本 2**。默认 `jsonl` 和 `json` 仍使用版本 1。使用方切换前必须支持以下规则：
 
@@ -411,7 +411,7 @@ Unix），并在背景报告为浅色时将这些灰色层级加深为 ANSI Dark
 group_by_process = true
 ```
 
-**开发版。** 如需让 Graph 在启动时分别绘制 RX 和 TX，请在 `config.toml` 的
+**自 v1.8.0 起可用。** 如需让 Graph 在启动时分别绘制 RX 和 TX，请在 `config.toml` 的
 `[view]` 下设置 `mirrored_traffic_graph = false`。默认值为 `true`。如需设置启动时的
 速率显示单位（`bytes` 或 `bits`），可在 `[view]` 下设置 `rate_unit = "bits"`。
 在 Overview 中按 `r` 可将图表布局等视图设置恢复为配置文件中的值。
@@ -423,7 +423,7 @@ group_by_process = true
 
 #### `--rate-unit <UNIT>`
 
-**尚未发布。** 选择交互式 TUI 中实时流量速率的显示单位：
+**自 v1.8.0 起可用。** 选择交互式 TUI 中实时流量速率的显示单位：
 
 - **`bytes`**（默认）：二进制 IEC 字节/秒（`B/s`、`KiB/s`、`MiB/s`、`GiB/s`）
 - **`bits`**：十进制 SI 比特/秒（`bps`、`kbps`、`Mbps`、`Gbps`）
@@ -538,7 +538,7 @@ rustnet --kubernetes on
 - `Tab`：下一个标签页
 - `Shift+Tab`：上一个标签页
 - `1` / `2` / `3` / `4` / `5`：直接跳转到 概览 / 详情 / 活动 / 图表 / 健康与主机（Health & Host）
-- `Alt+Left` / `Alt+Right`（在将 `Option+Left` / `Option+Right` 发送为 Esc 序列的 macOS 终端中也可使用 `Alt+b` / `Alt+f`）：在访问过的标签页之间后退 / 前进（未发布）
+- `Alt+Left` / `Alt+Right`（在将 `Option+Left` / `Option+Right` 发送为 Esc 序列的 macOS 终端中也可使用 `Alt+b` / `Alt+f`）：在访问过的标签页之间后退 / 前进（自 v1.8.0 起可用）
 - `Enter` —— 查看所选连接的详细信息
 - `Esc` —— 返回上一个视图或清除活动过滤器
 - `h`：切换仅包含当前标签页相关操作的帮助浮层
@@ -867,7 +867,7 @@ RustNet 可以按进程名分组连接，提供聚合视图，让你更容易看
 - 树形前缀（`├─` / `└─`）加 PID（进程名由上方的分组头部承载）
 - 单个连接详情（协议、地址、状态、应用）
 
-**Trend 列（开发版）。** 在 Overview 和 Details 的连接列表中，八个柱形显示最近约八秒的实时吞吐量，最新的在右侧。RustNet 每秒采样一次字节计数，不受 `--refresh-interval` 影响。进程分组行汇总符合当前筛选条件的活动连接。柱高表示收发速率之和，按本行峰值缩放，满刻度最低为 1 KiB/s。颜色区分以接收为主、以发送为主或双向混合流量（收发各占至少 25%）。圆点表示空闲或未采样的时段。历史连接的这一列留空，表格较窄时不显示此列。
+**Trend 列（自 v1.8.0 起可用）。** 在 Overview 和 Details 的连接列表中，八个柱形显示最近约八秒的实时吞吐量，最新的在右侧。RustNet 每秒采样一次字节计数，不受 `--refresh-interval` 影响。进程分组行汇总符合当前筛选条件的活动连接。柱高表示收发速率之和，按本行峰值缩放，满刻度最低为 1 KiB/s。颜色区分以接收为主、以发送为主或双向混合流量（收发各占至少 25%）。圆点表示空闲或未采样的时段。历史连接的这一列留空，表格较窄时不显示此列。
 
 ### 展开和折叠分组<a id="expanding-and-collapsing-groups"></a>
 
@@ -1078,7 +1078,7 @@ Host 的 Sockets 和 Interfaces 在表格放不下时使用换行记录。
 Graph 使用所选捕获接口的计数器。`any` 和 macOS 默认的 `pktap` 汇总所有接口，
 可能重复计算同一流量。计数器不可用时，RX/TX 图暂停，恢复采样后继续。
 
-**开发版。** Graph 默认使用镜像布局，RX 从共用时间轴向上延伸，TX 向下延伸。
+**自 v1.8.0 起可用。** Graph 默认使用镜像布局，RX 从共用时间轴向上延伸，TX 向下延伸。
 显示 Traffic 区域时，按 `m` 可在镜像布局和分图布局之间切换，仅对当前会话生效。
 
 Graph 和 Details 保留采样到的突发流量，RX/TX 分别使用自动线性刻度，单位随当前速率单位变化
@@ -1130,7 +1130,7 @@ Linux 在沙箱启用后为未变化的套接字保留启动时缓存的进程�
 
 使用 `v` / Shift+`v` 或点击 Findings / Sockets / Interfaces / DNS resolvers 选择区块。底部显示切换快捷键。Tab / Shift+Tab 和 1-5 切换主标签页。
 
-### 观测到的网络事件（尚未发布）<a id="observed-network-events-unreleased"></a>
+### 观测到的网络事件（自 v1.8.0 起可用）<a id="observed-network-events"></a>
 
 Findings > Resets and ICMP 统计 TCP 重置和 ICMPv4/v6 错误的发送/接收数，包括不可达、禁止访问、
 数据包过大/需要分片、超时和参数问题。计数覆盖启动或清空以来捕获的流量，
@@ -1143,7 +1143,7 @@ Details > Health 显示计数和最近错误的类型/代码、报告地址、�
 截断的引用、分片、IPv6 扩展头、NAT、缺失或复用的连接可能导致无法匹配或误匹配。
 未匹配的错误仍计入 Health；不保留单条错误记录。
 
-### Host 时间范围（开发版本）
+### Host 时间范围（自 v1.8.0 起可用）
 
 在 Findings、Health & Host > Interfaces 或 Health & Host > DNS resolvers 中按 `w`，循环选择 **60s / 5m / 1h / since startup**。这三个视图共用选择；套接字清单和接口速率仍显示实时值。
 
@@ -1156,13 +1156,13 @@ Details > Health 显示计数和最近错误的类型/代码、报告地址、�
 
 ## 被动 DNS 分析<a id="passive-dns-analytics"></a>
 
-按 `5` 打开 Health & Host，再用 `v` / Shift+`v` 或点击名称选择 DNS resolvers。该视图默认在滚动 60 秒窗口中汇总捕获到的单播 UDP DNS 流量。**开发版：**按 `w` 在 60 秒、5 分钟、1 小时和自启动以来之间循环切换。响应结果、延迟、解析器证据和查询名称均使用所选窗口；Overview 的健康状态始终使用 60 秒：
+按 `5` 打开 Health & Host，再用 `v` / Shift+`v` 或点击名称选择 DNS resolvers。该视图默认在滚动 60 秒窗口中汇总捕获到的单播 UDP DNS 流量。**自 v1.8.0 起可用：**按 `w` 在 60 秒、5 分钟、1 小时和自启动以来之间循环切换。响应结果、延迟、解析器证据和查询名称均使用所选窗口；Overview 的健康状态始终使用 60 秒：
 
 - **响应结果**：查询、应答、待处理、超时、NOERROR、NXDOMAIN、NODATA、SERVFAIL、REFUSED 和其他响应码计数
 - **响应时间**：按连接和事务 ID 匹配响应后得到的 p50、p95、最大值和延迟区间
 - **查询名称**：规范化的查询名称及类型，以及查询、NXDOMAIN、失败和 p95 延迟统计
 
-查询在 10 秒内没有匹配响应时记为超时。相同连接和事务 ID 的重传仍算作一次逻辑查询，并会重新开始超时计时。**开发版：**每个解析器还显示重传次数和最早待处理查询的等待时间；分析延迟从首次观测到的请求开始计算，包含重试等待。按 `o` 可依次按查询数、NXDOMAIN、失败数或 p95 延迟排序。上下方向键、Page Up、Page Down 和鼠标滚轮可滚动表格。
+查询在 10 秒内没有匹配响应时记为超时。相同连接和事务 ID 的重传仍算作一次逻辑查询，并会重新开始超时计时。**自 v1.8.0 起可用：**每个解析器还显示重传次数和最早待处理查询的等待时间；分析延迟从首次观测到的请求开始计算，包含重试等待。按 `o` 可依次按查询数、NXDOMAIN、失败数或 p95 延迟排序。上下方向键、Page Up、Page Down 和鼠标滚轮可滚动表格。
 
 DNS 健康状态需要足够的近期证据，避免因单个数据包误报：
 
@@ -1173,13 +1173,13 @@ DNS 健康状态需要足够的近期证据，避免因单个数据包误报：
 - `failing`：至少三次已完成查询均未产生 NOERROR 或 NXDOMAIN 响应
 - `no replies`：未捕获到响应，且至少三个查询已超时
 
-**开发版：**还会分别评估每个观测到的解析器。如果任何解析器处于 degraded、failing 或 no replies，原本为 responsive 的总状态会变为 degraded，避免健康服务器的大量流量掩盖备用服务器故障。
+**自 v1.8.0 起可用：**还会分别评估每个观测到的解析器。如果任何解析器处于 degraded、failing 或 no replies，原本为 responsive 的总状态会变为 degraded，避免健康服务器的大量流量掩盖备用服务器故障。
 
 NXDOMAIN 是有效的解析器响应，因此不会单独导致 DNS 被判定为不健康。运行失败包括 SERVFAIL、REFUSED、其他响应码和超时。
 
 这些状态来自被动观测，并非主动 DNS 探测。DNS over HTTPS、DNS over TLS、缓存结果以及未经过所选捕获接口的流量均不可见。响应缺失也可能由捕获丢包或非对称路由导致。如果捕获停止，Overview 会将 DNS 健康状态显示为 unknown。按 `x` 清空捕获状态时也会重置这些 DNS 汇总。
 
-### 解析器证据（未发布）
+### 解析器证据（自 v1.8.0 起可用）
 
 Health & Host > DNS resolvers 按观测到的解析器地址分别显示健康状态、失败数/已完成查询数、待处理数（`wait`）、重复查询数（`retry`），以及最早待处理查询的等待时间或 p95 延迟。优先显示有问题的解析器。根据终端高度显示两到三行，额外计数表示未显示的解析器。
 
@@ -1221,18 +1221,18 @@ RustNet 在所有支持的平台上（Linux、macOS、FreeBSD、Windows）提供
 | **TX Rate** | 当前发送速率（字节/秒） | 根据近期活动计算 |
 | **RX Packets** | 接收的总数据包数 | 自启动/接口上线以来累计 |
 | **TX Packets** | 发送的总数据包数 | 自启动/接口上线以来累计 |
-| **RX Err** | 接收错误 | OS 累计总数；开发版 Host 同时显示所选范围增量 |
-| **TX Err** | 发送错误 | OS 累计总数；开发版 Host 同时显示所选范围增量 |
-| **RX Drop** | 丢弃的入站数据包 | OS 累计总数；开发版 Host 同时显示所选范围增量 |
-| **TX Drop** | 丢弃的出站数据包 | OS 累计总数；开发版 Host 同时显示所选范围增量 |
+| **RX Err** | 接收错误 | OS 累计总数；Host 同时显示所选范围增量（自 v1.8.0 起） |
+| **TX Err** | 发送错误 | OS 累计总数；Host 同时显示所选范围增量（自 v1.8.0 起） |
+| **RX Drop** | 丢弃的入站数据包 | OS 累计总数；Host 同时显示所选范围增量（自 v1.8.0 起） |
+| **TX Drop** | 丢弃的出站数据包 | OS 累计总数；Host 同时显示所选范围增量（自 v1.8.0 起） |
 | **Collisions** | 网络冲突 | 平台相关的可用性 |
 
-**重要**：OS 错误和丢包总计可能早于 RustNet 启动，无法据此确定问题发生时间。**开发版本**的 Host 同时显示所选范围增量和 OS 总计；Overview 仍显示累计总计。
+**重要**：OS 错误和丢包总计可能早于 RustNet 启动，无法据此确定问题发生时间。自 **v1.8.0** 起，Host 同时显示所选范围增量和 OS 总计；Overview 仍显示累计总计。
 
 ### 平台特定行为<a id="platform-specific-behavior"></a>
 
 **所有平台：**
-- 底层 OS 计数器（字节、数据包、错误、丢弃）为累计值；开发版 Host 的时间范围计数由观测增量计算
+- 底层 OS 计数器（字节、数据包、错误、丢弃）为累计值；Host 的时间范围计数（自 v1.8.0 起）由观测增量计算
 - 速率（字节/秒）根据每 500ms 采集的快照计算
 - 包含回环接口用于监控本地流量
 
@@ -1277,7 +1277,7 @@ WiFi: 150 KB/s ↓ / 45 KB/s ↑
 - 网络拥塞
 - 驱动或硬件问题
 
-**注意**：请相对于总数据包数评估 OS 错误和丢包总计。开发版 Host 可通过所选范围增量识别近期变化；OS 数据包总计覆盖的时间范围不同。
+**注意**：请相对于总数据包数评估 OS 错误和丢包总计。自 v1.8.0 起，Host 可通过所选范围增量识别近期变化；OS 数据包总计覆盖的时间范围不同。
 
 ### 接口过滤<a id="interface-filtering"></a>
 
@@ -1395,7 +1395,7 @@ QUIC 连接从首次观察到终止状态的时间开始计时。进入这些状
 关闭帧都不会立即移除连接。如果新的 TCP SYN 复用正在关闭的连接元组，
 旧代次可能更早归档。
 
-**开发版本：** TCP/UDP 连接可根据进程退出或套接字证据提前关闭。
+**自 v1.8.0 起可用：** TCP/UDP 连接可根据进程退出或套接字证据提前关闭。
 Details 的 `Exit Cleanup` 显示当前状态。共享套接字或证据不可用时仍使用常规超时。
 macOS 需要 root 可见性；FreeBSD 还要求在 jail 外运行。
 
@@ -1561,7 +1561,7 @@ sudo rustnet -i eth0 --json-log ~/network-events.json
 | `protocol` | string | 协议（TCP、UDP 等） |
 | `source_ip` | string | 本地 IP 地址 |
 | `source_port` | number | 本地端口号 |
-| `local_port_status` | string | 入站 TCP/UDP 新连接：`opened`、`closed` 或 `unknown`（未发布） |
+| `local_port_status` | string | 入站 TCP/UDP 新连接：`opened`、`closed` 或 `unknown`（自 v1.8.0 起可用） |
 | `destination_ip` | string | 远程 IP 地址 |
 | `destination_port` | number | 远程端口号 |
 | `pid` | number | 进程 ID（如果可用） |
@@ -1574,7 +1574,7 @@ sudo rustnet -i eth0 --json-log ~/network-events.json
 | `bytes_received` | number | 接收的总字节数（仅 connection_closed） |
 | `duration_secs` | number | 连接持续时间，单位为秒（仅 connection_closed） |
 
-`local_port_status`（未发布）使用缓存的主机套接字清单：匹配 TCP 监听或 UDP 绑定时为 `opened`，未观察到匹配时为 `closed`，清单不可用、刷新失败或 IPv4/IPv6 通配绑定存在歧义时为 `unknown`。仅在入站 `new_connection` 事件中包含此字段，优先使用已知 TCP 握手方向，否则使用首个数据包的方向。五秒刷新间隔和操作系统可见范围限制了准确性；这不是防火墙判定。
+`local_port_status`（自 v1.8.0 起可用）使用缓存的主机套接字清单：匹配 TCP 监听或 UDP 绑定时为 `opened`，未观察到匹配时为 `closed`，清单不可用、刷新失败或 IPv4/IPv6 通配绑定存在歧义时为 `unknown`。仅在入站 `new_connection` 事件中包含此字段，优先使用已知 TCP 握手方向，否则使用首个数据包的方向。五秒刷新间隔和操作系统可见范围限制了准确性；这不是防火墙判定。
 
 **示例输出：**<a id="example-output"></a>
 
@@ -1676,7 +1676,7 @@ cat capture.pcap.connections.jsonl | jq -r '[.protocol, .local_addr, .remote_add
 # ip.addr == 142.250.80.46 && tcp.port == 443
 ```
 
-### TCP 连接尝试健康状态（未发布）
+### TCP 连接尝试健康状态（自 v1.8.0 起可用）
 
 Findings > TCP handshakes 显示固定五分钟窗口内观测到的出站 TCP 连接尝试，不受 Host 时间范围或连接筛选条件影响。初始出站 SYN 开始一次尝试，相同 SYN 重传合并计数。只有匹配的 SYN-ACK 和最终出站 ACK 都被观测到，才算成功，包括本机端点之间的连接，以及 SYN 数据未被接受时的 TCP Fast Open 回退。匹配的对端重置（包括 TCP Fast Open 回退）、十秒内未观测到完整握手，以及新的初始序列号替代旧尝试分别统计。仅入站或从连接中途开始捕获的流量不计入尝试。异常 ACK 和确认号不匹配的 SYN-ACK 即使后来恢复成功也会保留；本地纠正性 RST 不会立即结束尝试。
 

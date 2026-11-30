@@ -28,7 +28,7 @@ brew install rustnet
 
 Packet capture needs platform-specific permissions. See the [installation guide](INSTALL.md) for Linux capabilities, macOS PKTAP and BPF access, other package managers, and troubleshooting.
 
-> **Release status:** The highlights, GIF, and screenshots show v1.7.0. The recordings use generated traffic in an isolated Linux environment. The guides linked from `main` may also describe [unreleased changes](CHANGELOG.md#unreleased). For the installed release, use the [v1.7.0 documentation](https://github.com/domcyrus/rustnet/blob/v1.7.0/README.md) and check `rustnet --version` and `rustnet --help`.
+> **Release status:** The highlights describe v1.8.0. The GIF and screenshots show v1.7.0; see the [usage guide](USAGE.md) for the updated views. The recordings use generated traffic in an isolated Linux environment. The guides linked from `main` may also describe [unreleased changes](CHANGELOG.md#unreleased). For the installed release, use the [v1.8.0 documentation](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.md) and check `rustnet --version` and `rustnet --help`.
 
 ## Demo
 
@@ -41,8 +41,8 @@ Packet capture needs platform-specific permissions. See the [installation guide]
 - Shows connection state, traffic, application protocol, and available process information in a terminal UI that works over SSH.
 - Identifies protocols such as HTTP, TLS/SNI, DNS, SSH, and QUIC through packet inspection.
 - Filters connections by process, address, port, protocol, and more.
-- Streams versioned JSON snapshots in headless mode for scripts and monitoring.
-- Shows host sockets, passive DNS analytics, and connection health.
+- Streams versioned JSON snapshots (including incremental deltas and passive findings) in headless mode for scripts and monitoring.
+- Shows host sockets, passive DNS analytics, TCP handshake health, and diagnostic findings.
 - Exports captures as PCAP or PCAPNG with best-effort annotations for analysis in Wireshark.
 - Reduces privileges after startup and uses platform sandboxing where supported.
 
@@ -82,7 +82,7 @@ v1.7.0 fixes ARM DEB compatibility with older glibc and Debian 13's time64 libra
 | Cargo | [Prebuilt binary or source install](INSTALL.md#install-via-cargo) |
 | Nix / NixOS | `nix-shell -p rustnet` |
 
-Windows also requires [Npcap](https://npcap.com). v1.7.0 supports its default settings; v1.6.0 requires "WinPcap API compatible mode". For openSUSE, Pop!_OS, FreeBSD, Docker, and source builds, see the [installation guide](INSTALL.md).
+Windows also requires [Npcap](https://npcap.com). Default settings are supported since v1.7.0; v1.6.0 requires "WinPcap API compatible mode". For openSUSE, Pop!_OS, FreeBSD, Docker, and source builds, see the [installation guide](INSTALL.md).
 
 ## Run
 

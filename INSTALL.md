@@ -2,7 +2,7 @@
 
 # Installation Guide
 
-> **Documentation version:** On `main`, this guide describes development code and may include unreleased changes. For v1.7.0, use the [v1.7.0 installation guide](https://github.com/domcyrus/rustnet/blob/v1.7.0/INSTALL.md). Check `rustnet --version` for your installed version.
+> **Documentation version:** On `main`, this guide describes development code and may include unreleased changes. For v1.8.0, use the [v1.8.0 installation guide](https://github.com/domcyrus/rustnet/blob/v1.8.0/INSTALL.md). Check `rustnet --version` for your installed version.
 
 This guide covers all installation methods for RustNet across different platforms.
 
@@ -510,7 +510,7 @@ cargo binstall rustnet-monitor
 rustnet --version
 ```
 
-The crates.io package is `rustnet-monitor` and the installed command is `rustnet`. The v1.7.0 crate predates this integration. For that version, download a [release package](#installing-from-release-packages) directly.
+The crates.io package is `rustnet-monitor` and the installed command is `rustnet`. `cargo-binstall` metadata is available since v1.8.0; for earlier releases such as v1.7.0, download a [release package](#installing-from-release-packages) directly.
 
 GNU/Linux binaries may require the libpcap and libelf runtime libraries. Windows packet capture requires [Npcap](https://npcap.com). See [Permissions Setup](#permissions-setup) before capturing traffic.
 

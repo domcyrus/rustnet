@@ -2,7 +2,7 @@
 
 # 安全
 
-> **文档版本：** `main` 分支上的本指南描述开发中的代码，可能包含尚未发布的变更。使用 v1.7.0 时，请参阅 [v1.7.0 安全指南](https://github.com/domcyrus/rustnet/blob/v1.7.0/SECURITY.zh-CN.md)。运行 `rustnet --version` 查看已安装的版本。
+> **文档版本：** `main` 分支上的本指南描述开发中的代码，可能包含尚未发布的变更。使用 v1.8.0 时，请参阅 [v1.8.0 安全指南](https://github.com/domcyrus/rustnet/blob/v1.8.0/SECURITY.zh-CN.md)。运行 `rustnet --version` 查看已安装的版本。
 
 RustNet 处理不受信任的网络数据，因此纵深防御至关重要。本文档描述了已实现的安全措施。
 
@@ -172,7 +172,7 @@ FreeBSD 当前未启用沙箱。计划使用 `cap_enter()` 配合 `libcasper` �
 
 ## 权限剥离与 Job Object 沙箱（Windows）<a id="privilege-drop-and-job-object-sandboxing-windows"></a>
 
-在未发布的 Windows 构建中，RustNet 在初始化后永久移除除普通目录遍历特权（`SeChangeNotifyPrivilege`）之外的所有令牌特权，并应用 Job Object 阻止子进程创建。
+自 v1.8.0 起，在 Windows 上，RustNet 在初始化后永久移除除普通目录遍历特权（`SeChangeNotifyPrivilege`）之外的所有令牌特权，并应用 Job Object 阻止子进程创建。
 
 ### 受限制的内容
 
