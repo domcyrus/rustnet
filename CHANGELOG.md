@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve original HTTP response status tokens in Details and mark malformed values as `invalid format`, without changing protocol detection (#673)
 
 ### Fixed
+- Treat a matching TCP refusal of a link-scoped LLMNR lookup as informational. Details and raw reset counts still show the refusal, and other TCP failures continue to affect health.
 - Drop the trailing NUL that Windows DHCP clients add to the host name option, so DHCP hostnames no longer carry a `\0` into the connection label, Details, filters and JSON output
 - Skip reverse DNS and `/etc/hosts` lookups for unspecified (`0.0.0.0`, `::`) and other special-purpose addresses so DHCP traffic from `0.0.0.0` does not display sinkholed blocklist domains (#757)
 - Keep a STUN `SOFTWARE` value longer than 128 bytes when the 128-byte cap splits a multi-byte UTF-8 character, instead of dropping it (#753)

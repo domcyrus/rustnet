@@ -73,6 +73,8 @@ impl DirectionalCount {
 /// Fixed-size packet counters, retained until the tracker is cleared.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct NetworkEventCounts {
+    /// Subset of received TCP resets identified as link-local LLMNR refusals.
+    pub llmnr_refusals: u64,
     counts: [DirectionalCount; NetworkEventKind::ALL.len()],
 }
 
@@ -97,7 +99,7 @@ pub struct NetworkEventSnapshot {
     pub since_clear: bool,
 }
 
-const NETWORK_EVENT_COUNTERS: usize = NetworkEventKind::ALL.len() * 2;
+const NETWORK_EVENT_COUNTERS: usize = NetworkEventKind::ALL.len() * 2 + 1;
 
 #[derive(Debug, Default)]
 pub(crate) struct NetworkEventHistory {
@@ -106,8 +108,19 @@ pub(crate) struct NetworkEventHistory {
 
 impl NetworkEventHistory {
     pub fn record(&mut self, kind: NetworkEventKind, outgoing: bool, now: SystemTime) {
+        self.record_classified(kind, outgoing, now, false);
+    }
+
+    pub fn record_classified(
+        &mut self,
+        kind: NetworkEventKind,
+        outgoing: bool,
+        now: SystemTime,
+        llmnr_refused: bool,
+    ) {
         let mut delta = [0; NETWORK_EVENT_COUNTERS];
         delta[kind as usize * 2 + usize::from(!outgoing)] = 1;
+        delta[NETWORK_EVENT_COUNTERS - 1] = u64::from(llmnr_refused);
         self.history.record(now, delta);
     }
 
@@ -118,6 +131,7 @@ impl NetworkEventHistory {
     ) -> NetworkEventSnapshot {
         use super::super::time_window::TimeWindow;
         let convert = |values: [u64; NETWORK_EVENT_COUNTERS]| NetworkEventCounts {
+            llmnr_refusals: values[NETWORK_EVENT_COUNTERS - 1],
             counts: std::array::from_fn(|index| DirectionalCount {
                 sent: values[index * 2],
                 received: values[index * 2 + 1],
@@ -163,6 +177,7 @@ pub struct ObservedIcmpError {
 #[derive(Debug, Default, Clone)]
 pub struct ConnectionNetworkEvents {
     pub tcp_resets: DirectionalCount,
+    pub llmnr_refusals: u64,
     pub icmp_errors: DirectionalCount,
     pub latest_icmp: Option<ObservedIcmpError>,
 }

@@ -47,7 +47,7 @@ const PORT_HTTPS: u16 = 443;
 const PORT_MQTT: u16 = 1883;
 const PORT_SSDP: u16 = 1900;
 const PORT_MDNS: u16 = 5353;
-const PORT_LLMNR: u16 = 5355;
+pub(super) const PORT_LLMNR: u16 = 5355;
 const PORT_OPENVPN: u16 = 1194;
 
 /// Result of DPI analysis

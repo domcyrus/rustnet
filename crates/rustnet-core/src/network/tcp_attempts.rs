@@ -21,6 +21,7 @@ const MAX_RETAINED: usize = 8192;
 pub enum AttemptOutcome {
     Established,
     Reset,
+    LlmnrRefused,
     NoHandshake,
     Superseded,
 }
@@ -30,6 +31,7 @@ impl AttemptOutcome {
         match self {
             Self::Established => "established",
             Self::Reset => "reset",
+            Self::LlmnrRefused => "llmnr_refused",
             Self::NoHandshake => "no_handshake_observed",
             Self::Superseded => "superseded",
         }
@@ -72,13 +74,14 @@ impl AttemptCounts {
     }
 
     fn record(&mut self, attempt: &TcpAttempt) {
-        self.completed += 1;
         match attempt.outcome {
             AttemptOutcome::Established => self.established += 1,
             AttemptOutcome::Reset => self.reset += 1,
+            AttemptOutcome::LlmnrRefused => return,
             AttemptOutcome::NoHandshake => self.no_handshake += 1,
             AttemptOutcome::Superseded => self.superseded += 1,
         }
+        self.completed += 1;
         self.syn_retries += attempt.syn_retries;
         let anomalous = attempt.unexpected_acks + attempt.invalid_syn_acks > 0;
         self.anomalous += u64::from(anomalous);
@@ -102,6 +105,7 @@ struct PendingAttempt {
     attempt: TcpAttempt,
     /// Sequence and acknowledgment expected in the final outbound ACK.
     final_ack: Option<(u32, u32)>,
+    awaiting_llmnr_refusal: bool,
 }
 
 impl PendingAttempt {
@@ -116,6 +120,7 @@ impl PendingAttempt {
         tcp: &TcpHeaderInfo,
         now: SystemTime,
         connection_created_at: Option<SystemTime>,
+        hop_limit: u8,
     ) -> Self {
         let syn_end = tcp.seq.wrapping_add(1).wrapping_add(tcp.payload_len);
         Self {
@@ -134,6 +139,8 @@ impl PendingAttempt {
                 local_resets: 0,
             },
             final_ack: None,
+            awaiting_llmnr_refusal: key.remote_addr.port() == super::dpi::PORT_LLMNR
+                && hop_limit == 1,
         }
     }
 }
@@ -242,7 +249,8 @@ impl TcpAttemptTracker {
         outgoing: bool,
         now: SystemTime,
         connection_created_at: Option<SystemTime>,
-    ) {
+        hop_limit: u8,
+    ) -> Option<AttemptOutcome> {
         let now = self.advance(now);
         let flags = tcp.flags;
         let initial_syn = outgoing && flags.syn && !flags.ack && !flags.rst && !flags.fin;
@@ -260,7 +268,7 @@ impl TcpAttemptTracker {
             if self.finished_syns.contains(&syn) {
                 self.expire_retained(now);
                 if self.finished_syns.contains(&syn) {
-                    return;
+                    return None;
                 }
             }
             let has_capacity = self.pending.len() < MAX_PENDING;
@@ -268,18 +276,31 @@ impl TcpAttemptTracker {
                 Entry::Occupied(mut entry) => {
                     if entry.get().attempt.initial_sequence == tcp.seq {
                         entry.get_mut().attempt.syn_retries += 1;
+                        entry.get_mut().awaiting_llmnr_refusal &= hop_limit == 1;
                         self.cached_since = None;
-                        return;
+                        return None;
                     }
-                    Some(entry.insert(PendingAttempt::new(key, tcp, now, connection_created_at)))
+                    Some(entry.insert(PendingAttempt::new(
+                        key,
+                        tcp,
+                        now,
+                        connection_created_at,
+                        hop_limit,
+                    )))
                 }
                 Entry::Vacant(entry) => {
                     if !has_capacity {
                         self.cached_since = None;
                         self.omitted = self.omitted.saturating_add(1);
-                        return;
+                        return None;
                     }
-                    entry.insert(PendingAttempt::new(key, tcp, now, connection_created_at));
+                    entry.insert(PendingAttempt::new(
+                        key,
+                        tcp,
+                        now,
+                        connection_created_at,
+                        hop_limit,
+                    ));
                     None
                 }
             };
@@ -290,30 +311,40 @@ impl TcpAttemptTracker {
             }
             self.cached_since = None;
             self.pending_deadline.get_or_insert(now + ATTEMPT_TIMEOUT);
-            return;
+            return None;
         }
         // Avoid hashing unrelated established packets when no attempts await replies.
         if self.pending.is_empty() {
-            return;
+            return None;
         }
+        let received_from_peer = !outgoing;
         let (mut entry, outgoing) = match self.pending.entry(key) {
             Entry::Occupied(entry) => (entry, outgoing),
             Entry::Vacant(_) if outgoing => {
                 // Local-to-local replies are parsed as outgoing with reversed endpoints.
                 let reversed = ConnectionKey::new(key.protocol, key.remote_addr, key.local_addr);
                 let Entry::Occupied(entry) = self.pending.entry(reversed) else {
-                    return;
+                    return None;
                 };
                 (entry, false)
             }
-            Entry::Vacant(_) => return,
+            Entry::Vacant(_) => return None,
         };
         let p = entry.get_mut();
         if now >= p.attempt.finished_at {
             let expired = entry.remove();
             self.retain(expired.attempt);
-            return;
+            return None;
         }
+        // RFC 4795 section 2.5 limits a unicast LLMNR request to one hop.
+        // Any intervening segment other than a retransmitted SYN rules out a
+        // direct refusal, even if the rest of the handshake was missed.
+        p.awaiting_llmnr_refusal &= received_from_peer
+            && flags.rst
+            && flags.ack
+            && !flags.syn
+            && !flags.fin
+            && p.acknowledges_syn(tcp.ack);
         let mut outcome = None;
         if outgoing {
             if flags.rst {
@@ -330,7 +361,11 @@ impl TcpAttemptTracker {
             }
         } else if flags.rst {
             if flags.ack && p.acknowledges_syn(tcp.ack) {
-                outcome = Some(AttemptOutcome::Reset);
+                outcome = Some(if p.awaiting_llmnr_refusal {
+                    AttemptOutcome::LlmnrRefused
+                } else {
+                    AttemptOutcome::Reset
+                });
             }
         } else if flags.syn && flags.ack {
             if !flags.fin && p.acknowledges_syn(tcp.ack) {
@@ -353,6 +388,7 @@ impl TcpAttemptTracker {
             p.attempt.finished_at = now;
             self.retain(p.attempt);
         }
+        outcome
     }
 
     pub fn snapshot(&mut self, now: SystemTime) -> Arc<TcpAttemptSnapshot> {
@@ -388,6 +424,10 @@ impl TcpAttemptTracker {
             next_change = Some(next_change.map_or(deadline, |next| next.min(deadline)));
             if pending {
                 snapshot.pending += 1;
+                continue;
+            }
+            // Keep refusals in the deduplication window, outside the health sample.
+            if attempt.outcome == AttemptOutcome::LlmnrRefused {
                 continue;
             }
             snapshot.total.record(attempt);
@@ -471,7 +511,7 @@ mod tests {
         outgoing: bool,
         h: TcpHeaderInfo,
     ) {
-        t.record(k, &h, outgoing, at(ms), Some(at(ms)));
+        t.record(k, &h, outgoing, at(ms), Some(at(ms)), 64);
     }
 
     #[test]
@@ -698,6 +738,50 @@ mod tests {
     }
 
     #[test]
+    fn only_a_matching_opening_reset_of_a_awaiting_llmnr_refusal_attempt_is_informational() {
+        use crate::network::types::NetworkEventKind;
+
+        for v6 in [false, true] {
+            for (port, hop_limit, syn_ack, ack, expected_refusal) in [
+                (5355, 1, false, 11, true),
+                (5355, 64, false, 11, false),
+                (443, 1, false, 11, false),
+                (5355, 1, true, 11, false),
+                (5355, 1, false, 99, false),
+            ] {
+                let tracker = ConnectionTracker::new();
+                let mut k = key(v6);
+                k.remote_addr.set_port(port);
+                let ingest = |ms, outgoing, h, limit| {
+                    let mut packet = ParsedPacket::test_tcp(k.local_addr, k.remote_addr, h);
+                    packet.is_outgoing = outgoing;
+                    packet.tcp_hop_limit = limit;
+                    tracker.ingest_at(&packet, at(ms));
+                };
+                ingest(0, true, header(2, 10, 0), hop_limit);
+                if syn_ack {
+                    ingest(1, false, header(18, 20, 11), 64);
+                }
+                ingest(2, false, header(20, 0, ack), 64);
+
+                let attempts = tracker.tcp_attempt_snapshot_at(at(3));
+                assert_eq!(
+                    attempts.total.reset,
+                    u64::from(!expected_refusal && ack == 11)
+                );
+                assert_eq!(attempts.pending, usize::from(ack != 11));
+                let raw = tracker.network_event_counts();
+                assert_eq!(raw.get(NetworkEventKind::TcpReset).received, 1);
+                assert_eq!(raw.llmnr_refusals, u64::from(expected_refusal));
+                let conn = tracker.connections().get(&k).unwrap();
+                let events = conn.network_events.as_ref().unwrap();
+                assert_eq!(events.tcp_resets.received, 1);
+                assert_eq!(events.llmnr_refusals, raw.llmnr_refusals);
+            }
+        }
+    }
+
+    #[test]
     fn midstream_inbound_and_incomplete_handshakes_are_not_successes() {
         let mut t = TcpAttemptTracker::default();
         let k = key(false);
@@ -829,6 +913,7 @@ mod tests {
                         TransportParams::new(source.ip(), destination.ip(), 40, None, None),
                         &ParserConfig::default(),
                         &locals,
+                        64,
                     )
                     .unwrap();
                     assert!(packet.is_outgoing);
