@@ -1,0 +1,190 @@
+name: Update WinGet Package
+
+# Updates the domcyrus.RustNet manifest in microsoft/winget-pkgs using
+# Microsoft's official wingetcreate CLI.
+#
+# Required repository secret for submitting PRs:
+# - WINGET_PAT: Classic GitHub Personal Access Token with the `public_repo`
+#   scope (fine-grained tokens are not supported by wingetcreate for cross-org
+#   PRs to microsoft/winget-pkgs). Also requires a fork of microsoft/winget-pkgs
+#   under the token owner's account (domcyrus/winget-pkgs).
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.8.0). Defaults to github.ref_name."
+        type: string
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.8.0). Leave empty to use the latest published release."
+        type: string
+        required: false
+      submit:
+        description: "Submit a PR to microsoft/winget-pkgs (uncheck for a dry-run that prints generated manifests)."
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  update-winget:
+    name: update-winget
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Resolve release tag and verify MSI assets
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+          } elseif ($env:EVENT_NAME -eq 'workflow_call') {
+            $tag = $env:REF_NAME.Trim()
+          } else {
+            $tag = (gh api repos/domcyrus/rustnet/releases/latest --jq .tag_name).Trim()
+          }
+
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Expected a release tag matching vX.Y.Z, got '$tag'."
+          }
+          $version = $tag.Substring(1)
+
+          $releaseJson = gh release view $tag --repo domcyrus/rustnet --json isDraft,publishedAt,assets | ConvertFrom-Json
+          if ($releaseJson.isDraft) {
+            throw "Release $tag is still a draft; publish the release before updating WinGet."
+          }
+
+          $assetNames = @($releaseJson.assets | ForEach-Object { $_.name })
+          foreach ($required in @('Rustnet_Windows_64-bit.msi', 'Rustnet_Windows_32-bit.msi')) {
+            if ($assetNames -notcontains $required) {
+              throw "Release $tag is missing required asset '$required'."
+            }
+          }
+
+          $releaseDate = ([DateTimeOffset]::Parse($releaseJson.publishedAt)).UtcDateTime.ToString('yyyy-MM-dd')
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_date=$releaseDate" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved release: tag=$tag version=$version date=$releaseDate"
+
+      - name: Check whether version already exists in winget-pkgs
+        id: exists
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          gh api "repos/microsoft/winget-pkgs/contents/manifests/d/domcyrus/RustNet/$($env:VERSION)" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "domcyrus.RustNet $($env:VERSION) already exists in microsoft/winget-pkgs; skipping."
+            "already_exists=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "already_exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Download and verify pinned wingetcreate
+        if: steps.exists.outputs.already_exists != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = 'v1.28.1.0'
+          $url = "https://github.com/microsoft/winget-create/releases/download/$version/wingetcreate.exe"
+          $expectedSha256 = '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413'
+          $dest = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+
+          Invoke-WebRequest -Uri $url -OutFile $dest
+          $actualSha256 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $expectedSha256) {
+            throw "wingetcreate.exe SHA256 mismatch: expected $expectedSha256, got $actualSha256"
+          }
+          Write-Host "Verified wingetcreate $version ($actualSha256)"
+
+      - name: Update WinGet manifest
+        if: steps.exists.outputs.already_exists != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_DATE: ${{ steps.version.outputs.release_date }}
+          SUBMIT: ${{ github.event_name == 'workflow_call' || inputs.submit }}
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_PAT }}
+          FALLBACK_GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wingetcreate = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          $baseUrl = "https://github.com/domcyrus/rustnet/releases/download/$($env:TAG)"
+          $urlX64 = "$baseUrl/Rustnet_Windows_64-bit.msi"
+          $urlX86 = "$baseUrl/Rustnet_Windows_32-bit.msi"
+          $releaseNotesUrl = "https://github.com/domcyrus/rustnet/releases/tag/$($env:TAG)"
+
+          $args = @(
+            'update', 'domcyrus.RustNet',
+            '--version', $env:VERSION,
+            '--urls', "$urlX64|x64", "$urlX86|x86",
+            '--release-date', $env:RELEASE_DATE,
+            '--release-notes-url', $releaseNotesUrl,
+            '--no-open'
+          )
+
+          if ($env:SUBMIT -eq 'true') {
+            if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
+              throw 'WINGET_PAT repository secret is not configured. Create a classic PAT with public_repo scope and add it as WINGET_PAT.'
+            }
+            $args += '--submit'
+          } else {
+            if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
+              $env:WINGET_CREATE_GITHUB_TOKEN = $env:FALLBACK_GH_TOKEN
+            }
+            $outDir = Join-Path $env:RUNNER_TEMP 'winget-manifests'
+            $args += @('--out', $outDir)
+          }
+
+          & $wingetcreate @args
+          if ($LASTEXITCODE -ne 0) {
+            throw "wingetcreate update exited with code $LASTEXITCODE"
+          }
+
+          if ($env:SUBMIT -ne 'true') {
+            Write-Host "`nGenerated manifests (dry-run, not submitted):"
+            Get-ChildItem -Path $outDir -Recurse -Filter '*.yaml' | ForEach-Object {
+              Write-Host "=== $($_.Name) ==="
+              Get-Content -LiteralPath $_.FullName
+            }
+          }
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ALREADY_EXISTS: ${{ steps.exists.outputs.already_exists }}
+          SUBMIT: ${{ github.event_name == 'workflow_call' || inputs.submit }}
+        run: |
+          $status = if ($env:ALREADY_EXISTS -eq 'true') {
+            'Skipped (version already exists in `microsoft/winget-pkgs`)'
+          } elseif ($env:SUBMIT -eq 'true') {
+            'PR submitted to `microsoft/winget-pkgs`'
+          } else {
+            'Dry-run completed (manifests generated, not submitted)'
+          }
+
+          @"
+          ## WinGet Package Update
+
+          - **Package**: `domcyrus.RustNet`
+          - **Version**: `$($env:VERSION)` (`$($env:TAG)`)
+          - **Status**: $status
+          - **PRs**: [microsoft/winget-pkgs (domcyrus.RustNet)](https://github.com/microsoft/winget-pkgs/pulls?q=is%3Apr+domcyrus.RustNet)
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

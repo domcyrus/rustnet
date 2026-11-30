@@ -25,7 +25,7 @@ name: Release
 # works for tags created after these guards landed. create-release skips
 # creation when the release already exists and uploads only the assets that
 # are missing; existing assets are kept unless overwrite_assets=true, because
-# Chocolatey, Scoop and the AUR binary package pin their checksums.
+# Chocolatey, WinGet, Scoop and the AUR binary package pin their checksums.
 # skip_downstream keeps the publish and package-trigger jobs from running.
 
 on:
@@ -39,7 +39,7 @@ on:
         type: boolean
         default: false
       skip_downstream:
-        description: "Skip downstream publishing (crates.io, Docker, COPR, PPA, OBS) and package triggers (BSD, Homebrew, Chocolatey, AUR). Use when re-running on an existing tag so a backfill can't republish or downgrade the packages."
+        description: "Skip downstream publishing (crates.io, Docker, COPR, PPA, OBS) and package triggers (BSD, Homebrew, Chocolatey, WinGet, AUR). Use when re-running on an existing tag so a backfill can't republish or downgrade the packages."
         type: boolean
         default: false
 
@@ -212,6 +212,15 @@ jobs:
             -f "version=$RELEASE_TAG"
         env:
           GH_TOKEN: ${{ secrets.CHOCOLATEY_PAT }}
+
+  update-winget:
+    name: Update WinGet package
+    needs: all-published
+    if: github.event_name == 'push' || !inputs.skip_downstream
+    uses: ./.github/workflows/winget-update.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
 
   # Dispatching a same-repo workflow via gh workflow run requires
   # actions: write on the token. The top-level permissions block grants
