@@ -88,13 +88,25 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = 'Continue'
-          gh api "repos/microsoft/winget-pkgs/contents/manifests/d/domcyrus/RustNet/$($env:VERSION)" *> $null
-          if ($LASTEXITCODE -eq 0) {
+          $ErrorActionPreference = 'Stop'
+          $uri = "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/d/domcyrus/RustNet/$($env:VERSION)"
+          $headers = @{
+            Authorization = "Bearer $($env:GH_TOKEN)"
+            Accept = 'application/vnd.github+json'
+            'User-Agent' = 'rustnet-winget-update'
+          }
+          try {
+            Invoke-RestMethod -Uri $uri -Headers $headers -Method Get | Out-Null
             Write-Host "domcyrus.RustNet $($env:VERSION) already exists in microsoft/winget-pkgs; skipping."
             "already_exists=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          } else {
-            "already_exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } catch {
+            $statusCode = $_.Exception.Response.StatusCode.value__
+            if ($statusCode -eq 404) {
+              Write-Host "domcyrus.RustNet $($env:VERSION) not yet in microsoft/winget-pkgs."
+              "already_exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            } else {
+              throw
+            }
           }
 
       - name: Download and verify pinned wingetcreate
@@ -130,7 +142,7 @@ jobs:
           $urlX86 = "$baseUrl/Rustnet_Windows_32-bit.msi"
           $releaseNotesUrl = "https://github.com/domcyrus/rustnet/releases/tag/$($env:TAG)"
 
-          $args = @(
+          $wingetArgs = @(
             'update', 'domcyrus.RustNet',
             '--version', $env:VERSION,
             '--urls', "$urlX64|x64", "$urlX86|x86",
@@ -143,16 +155,16 @@ jobs:
             if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
               throw 'WINGET_PAT repository secret is not configured. Create a classic PAT with public_repo scope and add it as WINGET_PAT.'
             }
-            $args += '--submit'
+            $wingetArgs += '--submit'
           } else {
             if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
               $env:WINGET_CREATE_GITHUB_TOKEN = $env:FALLBACK_GH_TOKEN
             }
             $outDir = Join-Path $env:RUNNER_TEMP 'winget-manifests'
-            $args += @('--out', $outDir)
+            $wingetArgs += @('--out', $outDir)
           }
 
-          & $wingetcreate @args
+          & $wingetcreate @wingetArgs
           if ($LASTEXITCODE -ne 0) {
             throw "wingetcreate update exited with code $LASTEXITCODE"
           }
