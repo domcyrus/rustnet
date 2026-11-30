@@ -470,26 +470,13 @@ impl ConnectionTracker {
 
         let outcome = self.ingest_update(parsed, now, timings, |connection| {
             observe_owner(connection.map(|(_, attributed)| attributed));
-            if !suppress_health
-                && parsed.protocol == Protocol::Tcp
-                && let Some(tcp) = &parsed.tcp_header
-                && ((parsed.is_outgoing
-                    && tcp.flags.syn
-                    && !tcp.flags.ack
-                    && !tcp.flags.rst
-                    && !tcp.flags.fin)
-                    || self.has_pending_tcp_attempts.load(Ordering::Acquire))
-                && let Ok(mut attempts) = self.tcp_attempts.lock()
-            {
-                attempts.record(
-                    parsed.connection_key(),
+            if !suppress_health && let Some(tcp) = &parsed.tcp_header {
+                self.record_tcp_health(
+                    parsed,
                     tcp,
-                    parsed.is_outgoing,
                     now,
                     connection.map(|(created_at, _)| created_at),
                 );
-                self.has_pending_tcp_attempts
-                    .store(attempts.has_pending(), Ordering::Release);
             }
         });
 
@@ -522,7 +509,7 @@ impl ConnectionTracker {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = self.resolve_connection_key(parsed);
-        self.record_network_event(parsed, now);
+        self.record_icmp_error(parsed, now);
 
         // Existing flows need one shard lookup and lock, not separate
         // presence, generation and update lookups. Keep the lifecycle guard
@@ -567,26 +554,71 @@ impl ConnectionTracker {
         self.ingest_into_active(parsed, now, key, timings, observe)
     }
 
+    /// Called under the lifecycle guard, after releasing the connection shard.
+    fn record_tcp_health(
+        &self,
+        parsed: &ParsedPacket,
+        tcp: &super::protocol::tcp::TcpHeaderInfo,
+        now: SystemTime,
+        created_at: Option<SystemTime>,
+    ) {
+        let key = parsed.connection_key();
+        let mut llmnr_refused = false;
+        if ((parsed.is_outgoing
+            && tcp.flags.syn
+            && !tcp.flags.ack
+            && !tcp.flags.rst
+            && !tcp.flags.fin)
+            || self.has_pending_tcp_attempts.load(Ordering::Acquire))
+            && let Ok(mut attempts) = self.tcp_attempts.lock()
+        {
+            let outcome = attempts.record(
+                key,
+                tcp,
+                parsed.is_outgoing,
+                now,
+                created_at,
+                parsed.tcp_hop_limit,
+            );
+            llmnr_refused = outcome == Some(super::tcp_attempts::AttemptOutcome::LlmnrRefused);
+            self.has_pending_tcp_attempts
+                .store(attempts.has_pending(), Ordering::Release);
+        }
+        if tcp.flags.rst {
+            self.network_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .record_classified(
+                    NetworkEventKind::TcpReset,
+                    parsed.is_outgoing,
+                    now,
+                    llmnr_refused,
+                );
+            if llmnr_refused
+                && let Some(mut conn) = self.connections.get_mut(&key)
+                && Some(conn.created_at) == created_at
+                && let Some(events) = conn.network_events.as_mut()
+            {
+                events.llmnr_refusals = events.llmnr_refusals.saturating_add(1);
+            }
+        }
+    }
+
     /// Called under the lifecycle guard, before taking any connection shard.
     /// Count packets even when their own flow cannot be retained. Correlation
     /// annotates only an existing TCP/UDP flow and never changes its lifecycle.
-    fn record_network_event(&self, parsed: &ParsedPacket, now: SystemTime) {
-        let kind = if let Some(error) = &parsed.icmp_error {
-            error.error.kind
-        } else if parsed.tcp_header.is_some_and(|header| header.flags.rst) {
-            NetworkEventKind::TcpReset
-        } else {
+    fn record_icmp_error(&self, parsed: &ParsedPacket, now: SystemTime) {
+        let Some(error) = &parsed.icmp_error else {
             return;
         };
         if !self.suppress_localhost_health(parsed) {
             self.network_events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .record(kind, parsed.is_outgoing, now);
+                .record(error.error.kind, parsed.is_outgoing, now);
         }
 
-        if let Some(error) = &parsed.icmp_error
-            && let Some(key) = error.quoted_connection
+        if let Some(key) = error.quoted_connection
             && matches!(key.protocol, Protocol::Tcp | Protocol::Udp)
             && let Some(mut conn) = self.connections.get_mut(&key)
             && now >= conn.created_at

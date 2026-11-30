@@ -863,11 +863,21 @@ fn eval_resets_and_icmp(input: &FindingsInput<'_>) -> FindingEntry {
         if kind != NetworkEventKind::TcpReset {
             icmp = icmp.saturating_add(counts.sent + counts.received);
         }
-        acc.record(FindingSeverity::Warning, |severity| {
+        let llmnr = input.network_events.selected.llmnr_refusals;
+        let only_llmnr =
+            kind == NetworkEventKind::TcpReset && counts.sent == 0 && counts.received == llmnr;
+        acc.record(FindingSeverity::observed(false, !only_llmnr), |severity| {
             FindingObservation::note(
                 severity,
                 kind.to_string(),
-                format!("sent {} / received {}", counts.sent, counts.received),
+                if kind == NetworkEventKind::TcpReset && llmnr > 0 {
+                    format!(
+                        "sent {} / received {} ({} LLMNR refused)",
+                        counts.sent, counts.received, llmnr
+                    )
+                } else {
+                    format!("sent {} / received {}", counts.sent, counts.received)
+                },
             )
         });
     }

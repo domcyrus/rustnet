@@ -2373,6 +2373,46 @@ fn evidence_syn(conn: &Connection, seq: u32) -> ParsedPacket {
 }
 
 #[test]
+fn llmnr_refusal_stays_visible_without_raising_the_findings_badge() {
+    let app = test_app();
+    let now = SystemTime::now();
+    let mut conn = local_tcp(50123, "client");
+    conn.remote_addr.set_port(5355);
+    let mut packet = evidence_syn(&conn, 17);
+    packet.tcp_hop_limit = 1;
+    app.ingest_packet_at_for_test(&packet, now);
+    packet.is_outgoing = false;
+    packet.tcp_hop_limit = 64;
+    let header = packet.tcp_header.as_mut().unwrap();
+    header.flags.syn = false;
+    header.flags.rst = true;
+    header.flags.ack = true;
+    header.ack = 18;
+    app.ingest_packet_at_for_test(&packet, now);
+    let mut state = UiState {
+        selected_tab: 4,
+        ..Default::default()
+    };
+    let rendered = render_app(&app, &mut state, &[], None, 140, 40);
+    assert!(rendered.contains("LLMNR refused"), "{rendered}");
+    assert_eq!(state.health_badge.get().errors, 0);
+    assert_eq!(state.health_badge.get().warnings, 0);
+
+    // An additional uncorrelated reset to the same port still raises a warning.
+    packet.local_addr.set_port(50124);
+    app.ingest_packet_at_for_test(&packet, now);
+    let json = crate::headless::full_snapshot_for_test(&app);
+    let events = json["findings"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "resets_and_icmp")
+        .unwrap();
+    assert_eq!(events["severity"], "warning");
+    assert!(events["summary"].as_str().unwrap().contains("2 received"));
+}
+
+#[test]
 fn findings_tab_and_headless_agree_on_clean_and_incomplete_capture() {
     let app = test_app();
     let mut state = UiState {

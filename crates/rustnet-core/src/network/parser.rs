@@ -41,6 +41,8 @@ pub struct ParsedPacket {
     /// 802.1Q VID present in the captured frame. `Some(0)` is a
     /// priority tag; `None` means no tag was observed, including stripped tags.
     pub vlan_id: Option<u16>,
+    /// IPv4 TTL or IPv6 hop limit of a captured TCP segment (zero if unknown).
+    pub tcp_hop_limit: u8,
     pub tcp_header: Option<TcpHeaderInfo>, // TCP header info (seq, ack, window, flags)
     pub icmp_error: Option<Box<ParsedIcmpError>>,
     pub protocol_state: ProtocolState,
@@ -76,6 +78,7 @@ impl ParsedPacket {
             remote_addr_kind: AddrKind::Unicast,
             remote_is_gateway: false,
             vlan_id: None,
+            tcp_hop_limit: 0,
             tcp_header: None,
             icmp_error: None,
             protocol_state,
@@ -550,7 +553,13 @@ impl PacketParser {
         match protocol_num {
             1 => protocol::icmp::parse(transport_data, params, &self.local_ips),
             2 => protocol::igmp::parse(transport_data, params, &self.local_ips),
-            6 => protocol::tcp::parse(transport_data, params, &self.config, &self.local_ips),
+            6 => protocol::tcp::parse(
+                transport_data,
+                params,
+                &self.config,
+                &self.local_ips,
+                ip_data[8],
+            ),
             17 => protocol::udp::parse(transport_data, params, &self.config, &self.local_ips),
             _ => None,
         }
@@ -631,7 +640,13 @@ impl PacketParser {
 
         match final_next_header {
             58 => self.parse_icmpv6(final_transport_data, params, ip_data[7], saw_fragment),
-            6 => protocol::tcp::parse(final_transport_data, params, &self.config, &self.local_ips),
+            6 => protocol::tcp::parse(
+                final_transport_data,
+                params,
+                &self.config,
+                &self.local_ips,
+                ip_data[7],
+            ),
             17 => protocol::udp::parse(final_transport_data, params, &self.config, &self.local_ips),
             _ => None,
         }
@@ -972,7 +987,8 @@ mod tests {
     #[test]
     fn test_ethernet_ipv4_tcp_parsing() {
         let parser = create_parser_with_linktype(1); // DLT_EN10MB
-        let packet = ethernet_ipv4_tcp_syn();
+        let mut packet = ethernet_ipv4_tcp_syn();
+        packet[14 + 8] = 1;
 
         let parsed = parser.parse_packet(&packet);
         assert!(
@@ -981,6 +997,7 @@ mod tests {
         );
 
         let p = parsed.unwrap();
+        assert_eq!(p.tcp_hop_limit, 1);
         assert_eq!(p.protocol, Protocol::Tcp);
         // Source is 192.168.1.100:1234, Dest is 93.184.216.34:80
         // Since source is local IP, local_addr should be source, remote should be dest
@@ -1040,12 +1057,14 @@ mod tests {
     #[test]
     fn test_ethernet_ipv6_tcp_parsing() {
         let parser = create_parser_with_linktype(1);
-        let packet = ethernet_ipv6_tcp();
+        let mut packet = ethernet_ipv6_tcp();
+        packet[14 + 7] = 1;
 
         let parsed = parser.parse_packet(&packet);
         assert!(parsed.is_some(), "Should parse IPv6 packets");
 
         let p = parsed.unwrap();
+        assert_eq!(p.tcp_hop_limit, 1);
         assert_eq!(p.protocol, Protocol::Tcp);
         assert!(matches!(p.local_addr.ip(), IpAddr::V6(_)), "Should be IPv6");
     }

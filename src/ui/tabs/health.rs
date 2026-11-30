@@ -545,7 +545,12 @@ fn network_event_lines(
     for (idx, (kind, total)) in observed.into_iter().enumerate() {
         let is_last = idx == last_idx;
         let sel = events.selected.get(kind);
-        let name_color = if sel.sent > 0 || sel.received > 0 {
+        let llmnr = if kind == NetworkEventKind::TcpReset {
+            events.selected.llmnr_refusals
+        } else {
+            0
+        };
+        let name_color = if sel.sent > 0 || sel.received > llmnr {
             theme::warn()
         } else {
             theme::muted()
@@ -562,7 +567,7 @@ fn network_event_lines(
                         format!(" / {}   Received ", total.sent),
                         theme::fg(theme::muted()),
                     ),
-                    count_span(sel.received, theme::warn()),
+                    count_span(sel.received, name_color),
                     Span::styled(format!(" / {}", total.received), theme::fg(theme::muted())),
                 ]),
             );
@@ -576,7 +581,7 @@ fn network_event_lines(
                 if win == 0 && tot == 0 {
                     line.push_span(Span::styled(text, theme::fg(theme::faint())));
                 } else {
-                    line.push_span(count_span(win, theme::warn()));
+                    line.push_span(count_span(win, name_color));
                     line.push_span(Span::styled(format!(" / {tot}"), theme::fg(theme::muted())));
                 }
             }
@@ -785,8 +790,11 @@ fn finding_summary(
             (data.tcp_status, severity, Line::from(spans), "5m")
         }
         Finding::Events => {
+            let llmnr = data.evidence.events.selected.llmnr_refusals;
             let status = if severity == HealthLevel::Warning {
                 "observed"
+            } else if llmnr > 0 {
+                "LLMNR refused"
             } else {
                 "quiet"
             };
@@ -797,7 +805,14 @@ fn finding_summary(
                     Span::styled("RST ", theme::fg(theme::muted())),
                     count_span(data.resets_sent, theme::warn()),
                     Span::styled(" sent / ", theme::fg(theme::muted())),
-                    count_span(data.resets_received, theme::warn()),
+                    count_span(
+                        data.resets_received,
+                        if data.resets_received > llmnr {
+                            theme::warn()
+                        } else {
+                            theme::muted()
+                        },
+                    ),
                     Span::styled(" recv · ", theme::fg(theme::muted())),
                     count_span(data.icmp, theme::warn()),
                     Span::styled(" ICMP", theme::fg(theme::muted())),
@@ -1684,6 +1699,7 @@ fn tcp_attempt_lines(snapshot: &TcpAttemptSnapshot, compact: bool, rows: &mut Fi
             let (outcome, color) = match issue.outcome {
                 AttemptOutcome::Established => ("estab w/ anomaly", theme::warn()),
                 AttemptOutcome::NoHandshake => ("no handshake", theme::warn()),
+                AttemptOutcome::LlmnrRefused => ("LLMNR refused", theme::muted()),
                 AttemptOutcome::Reset => ("reset", theme::err()),
                 AttemptOutcome::Superseded => ("superseded", theme::warn()),
             };

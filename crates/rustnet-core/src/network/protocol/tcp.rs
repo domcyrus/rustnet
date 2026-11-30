@@ -120,6 +120,7 @@ pub(crate) fn parse(
     params: TransportParams,
     config: &ParserConfig,
     local_ips: &std::collections::HashSet<std::net::IpAddr>,
+    hop_limit: u8,
 ) -> Option<ParsedPacket> {
     if transport_data.len() < 20 {
         return None;
@@ -212,6 +213,7 @@ pub(crate) fn parse(
         params.process_name,
         params.process_id,
     );
+    packet.tcp_hop_limit = hop_limit;
     packet.tcp_header = Some(tcp_header);
     packet.dpi_result = dpi_result;
     Some(packet)

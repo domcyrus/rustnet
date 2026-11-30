@@ -335,6 +335,9 @@ fn network_event_fields(details: &mut DetailsBuilder<'_>, conn: &Connection) {
                 ),
             );
         }
+        if events.llmnr_refusals > 0 {
+            details.field("LLMNR", "Connection refused".to_string());
+        }
         if let Some(last) = events.latest_icmp {
             details.field(
                 "ICMP Errors",
