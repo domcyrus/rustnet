@@ -114,6 +114,9 @@ Options:
       --theme <PRESET>                   颜色主题：muted（默认）、vivid、catppuccin-mocha、
                                          tokyo-night、gruvbox、nord。优先于配置文件
                                          （~/.config/rustnet/config.toml）中设置的主题
+      --rate-unit <UNIT>                 流量速率显示单位：bytes（默认：B/s、KiB/s、MiB/s）
+                                         或 bits（十进制 SI：bps、kbps、Mbps、Gbps）。
+                                         优先于配置文件（~/.config/rustnet/config.toml）中的 [view] rate_unit
       --geoip-country <PATH>             GeoLite2-Country.mmdb 的路径（未指定时自动发现）
       --geoip-asn <PATH>                 GeoLite2-ASN.mmdb 的路径（未指定时自动发现）
       --geoip-city <PATH>                GeoLite2-City.mmdb 的路径（未指定时自动发现）
@@ -148,9 +151,11 @@ rustnet --headless --filter 'process:curl app:https'
 
 无界面模式的参数如下：
 
-开发中的扩展输出需要显式启用。`--headless-details full` 增加协议、健康状态、
-网络、账户名称和生命周期字段。默认的 `--headless-details basic` 保持上游 schema，
-并跳过这些额外工作。`--capture-accounting` 独立启用 `stats.capture_accounting` 下的
+开发中的扩展输出需要显式启用。`--headless-details full` 在每条连接上增加协议、
+健康状态、网络、账户名称和生命周期字段，并额外输出顶层 `findings` 诊断报告（包含
+`summary` 计数以及按五分钟窗口和当前过滤条件评估的结构化 `items` 与有界
+`observations`）。默认的 `--headless-details basic` 保持基础 schema，省略
+`findings` 与扩展连接字段。`--capture-accounting` 独立启用 `stats.capture_accounting` 下的
 累计抓包、已跟踪和进程归属帧字节统计；未启用时该字段不存在。这两个选项均要求
 `--headless`。统计每个处理批次发布一次，重置 UI 计数不会清除累计值。归属以数据包
 处理时的信息为准，不会追溯修改。完整详情遵循现有 DNS/DPI 设置，可能增加 CPU
@@ -182,7 +187,7 @@ EOF 或读取失败会请求正常关闭并输出终态记录。`--include-histo
 
 #### Schema 约定
 
-默认 `jsonl` 和 `json` 输出格式版本为 `schema_version = 1`。每条记录都是快照对象，顶层字段为 `schema_version`、`type`、`timestamp`、`runtime`、`sandbox`、`stats`、`tcp_attempts`、`filter`、`connection_count` 和 `connections`。最终终止记录会将 `runtime.status` 设为 `stopping`、`stopped` 或 `stopped_with_errors`，并包含 `runtime.termination_reason` 和 `runtime.shutdown`。连接记录涵盖端点、进程归属、流量、各协议计时、GeoIP，以及可选的 Kubernetes 元数据。`rtt` 对象以毫秒为单位提供当前值、初始值、平滑 TCP 值，以及 DNS、LLMNR、NetBIOS、ICMP echo、STUN 和 NTP 计时。可选的增强与计时字段在被发现前保持为 null；关闭期间排空的连接可能在进程、GeoIP 或 Kubernetes 增强完成前就出现在最终记录中。使用方必须根据 `schema_version` 选择解析逻辑，并允许出现新增的未知字段。
+默认 `jsonl` 和 `json` 输出格式版本为 `schema_version = 1`。每条记录都是快照对象，顶层字段为 `schema_version`、`type`、`timestamp`、`runtime`、`sandbox`、`stats`、`tcp_attempts`、`filter`、`connection_count` 和 `connections`（启用 `--headless-details full` 时还会包含可选的新增 `findings` 对象）。最终终止记录会将 `runtime.status` 设为 `stopping`、`stopped` 或 `stopped_with_errors`，并包含 `runtime.termination_reason` 和 `runtime.shutdown`。连接记录涵盖端点、进程归属、流量、各协议计时、GeoIP，以及可选的 Kubernetes 元数据。`rtt` 对象以毫秒为单位提供当前值、初始值、平滑 TCP 值，以及 DNS、LLMNR、NetBIOS、ICMP echo、STUN 和 NTP 计时。可选的增强与计时字段在被发现前保持为 null；关闭期间排空的连接可能在进程、GeoIP 或 Kubernetes 增强完成前就出现在最终记录中。使用方必须根据 `schema_version` 选择解析逻辑，并允许出现新增的未知字段。
 
 开发版本会复用未变化的无界面历史连接记录的 JSON 编码。缓存最多保留 10,000 条记录和 16 MiB 的连接 JSON 编码，以及对应的投影字段和管理数据。它会比较所有导出的连接字段，因此延迟到达的元数据和最终计数仍会更新。在 `jsonl` 和 `json` 模式下，每条输出记录仍然是版本 1 的完整快照；快照构建开销和输出大小仍会随可见连接数量增长。
 
@@ -197,7 +202,7 @@ EOF 或读取失败会请求正常关闭并输出终态记录。`--include-histo
 `--headless --output jsonl-delta` 显式启用 **schema 版本 2**。默认 `jsonl` 和 `json` 仍使用版本 1。使用方切换前必须支持以下规则：
 
 - **快照：**`type: "snapshot"` 替换全部状态。`connections` 包含所有选中的连接，`base_sequence` 为 null，`removed_connection_ids` 为空。首次、关闭时，以及距上次完整快照 60 条记录后或满 30 秒后的下一次输出时，发送完整快照，以先到者为准。
-- **增量：**原子应用 `type: "delta"`：先删除 `removed_connection_ids`，再按 `id` 插入或替换完整的 `connections` 对象。每条记录都替换 `timestamp`、`runtime`、`sandbox`、`stats`、`tcp_attempts` 和 `filter`。验证最终总数等于 `connection_count`；按 `id` 排序可匹配完整快照的顺序。
+- **增量：**原子应用 `type: "delta"`：先删除 `removed_connection_ids`，再按 `id` 插入或替换完整的 `connections` 对象。每条记录都替换 `timestamp`、`runtime`、`sandbox`、`stats`、`tcp_attempts`、`findings`（存在时）和 `filter`。验证最终总数等于 `connection_count`；按 `id` 排序可匹配完整快照的顺序。
 - **恢复：**每个新流从 `sequence: 1` 开始。增量的 `base_sequence` 必须等于最后应用的序号，`sequence` 必须是其下一序号。遇到间断、重复、无效记录或数量不符时，将状态标为过期，并忽略增量直到有效完整快照到达。不要混合不同流。恢复依靠周期性快照，不支持 stdin 重新同步请求。
 - **上限：**基线最多保留合计 10,000 条活跃及历史连接、16 MiB 的 JSON 编码，以及投影字段和管理数据。超过上限时使用完整快照，直到完整基线再次满足上限。所有导出字段都参与变化检测，包括延迟元数据和最终计数。
 
@@ -401,13 +406,29 @@ group_by_process = true
 ```
 
 **开发版。** 如需让 Graph 在启动时分别绘制 RX 和 TX，请在 `config.toml` 的
-`[view]` 下设置 `mirrored_traffic_graph = false`。默认值为 `true`。
+`[view]` 下设置 `mirrored_traffic_graph = false`。默认值为 `true`。如需设置启动时的
+速率显示单位（`bytes` 或 `bits`），可在 `[view]` 下设置 `rate_unit = "bits"`。
 在 Overview 中按 `r` 可将图表布局等视图设置恢复为配置文件中的值。
 
 如需帮助浮层阴影，在同一配置文件的 `[ui]` 下设置 `popup_shadow = true`
 （默认为 `false`）。`NO_COLOR` 或 `--no-color` 会禁用阴影。
 
 相关：`--no-color` 完全禁用所有颜色（同时尊重 `NO_COLOR` 环境变量）。
+
+#### `--rate-unit <UNIT>`
+
+**尚未发布。** 选择交互式 TUI 中实时流量速率的显示单位：
+
+- **`bytes`**（默认）：二进制 IEC 字节/秒（`B/s`、`KiB/s`、`MiB/s`、`GiB/s`）
+- **`bits`**：十进制 SI 比特/秒（`bps`、`kbps`、`Mbps`、`Gbps`）
+
+```bash
+# 以 Mbps / kbps 显示实时流量速率
+rustnet --rate-unit bits
+```
+
+优先级：命令行 `--rate-unit` 优先于 `config.toml` 中的 `[view] rate_unit`，后者优先于
+默认值 `bytes`。累计字节总数和无界面 JSON 输出始终保持以字节为单位。
 
 #### `-f, --bpf-filter <FILTER>`<a id="-f---bpf-filter-filter"></a>
 
@@ -1054,9 +1075,10 @@ Graph 使用所选捕获接口的计数器。`any` 和 macOS 默认的 `pktap` �
 **开发版。** Graph 默认使用镜像布局，RX 从共用时间轴向上延伸，TX 向下延伸。
 显示 Traffic 区域时，按 `m` 可在镜像布局和分图布局之间切换，仅对当前会话生效。
 
-Graph 和 Details 保留采样到的突发流量，RX/TX 分别使用自动线性刻度，单位为字节/秒
-（KiB/MiB/GiB 使用二进制单位）。比较方向时请看数值。空间允许时，标题显示当前速率、
-窗口峰值和 `2s avg`。`0 B/s` 表示观测到空闲，占位符表示数据不可用。
+Graph 和 Details 保留采样到的突发流量，RX/TX 分别使用自动线性刻度，单位随当前速率单位变化
+（默认为二进制字节/秒：`B/s`、`KiB/s`、`MiB/s`、`GiB/s`；指定 `--rate-unit bits` 或
+`[view] rate_unit = "bits"` 时使用十进制 SI `bps`/`Mbps`）。比较方向时请看数值。空间允许时，标题显示当前速率、
+窗口峰值和 `2s avg`。`0 B/s`（或 `0 bps`）表示观测到空闲，占位符表示数据不可用。
 Details 和 Top Processes 使用平滑后的连接速率；Graph 使用接口速率。
 
 Activity 中按 `s` 选择 `2s Avg TX/RX` 排序，按 `d` 切换 TX/RX。
@@ -1655,7 +1677,9 @@ Findings > TCP handshakes 显示固定五分钟窗口内观测到的出站 TCP �
 
 最多保留 4,096 个待完成和 8,192 个已完成尝试，每次快照最多导出 32 条近期问题。统计容量遗漏前会先回收已过期的条目。容量遗漏计入 `omitted_since_clear`，不算网络失败；清除连接历史会重置状态。如果仍有捕获的数据包等待处理，处理到期限内的完整握手后，超时记录会更新为已建立。十秒是观测期限，不是系统连接超时；已完成记录保留期间，相同的迟到 SYN 重传不会重复计数。捕获丢包、单向可见性、本地取消和捕获停止都可能导致无法观测到完整握手。解读前请检查捕获状态和丢包计数。这些观测无法定位故障路由器、NAT 或远端主机；DNS 传输与 IPv4/IPv6 应用成功率是不同指标。
 
-按 `5` 打开 **Health & Host**（当存在需要注意的发现时，标签栏会显示 `!` 表示错误或 `•` 表示警告）。**Findings** 在同一列表中显示 TCP 握手、重置与 ICMP、接口丢包、DNS 应答和捕获质量，并在标题栏显示当前窗口与问题计数。每个组标题都标有统计窗口。按 `Space`、`Enter` 或点击标题可就地展开该组的全部证据，也可以同时展开多个组；按 `e` 可一键展开所有需要关注的组或全部收起。用 `j` / `k` 或 `↓` / `↑` 依次选中各组标题和每条记录，用 Page Up/Down（或 `Ctrl+B`/`F`）翻页移动选中项，用 `g` / `G` 跳到首尾。在记录上按 `Space` 可收起该组，按 `c` 复制当前选中的地址、域名或接口，按 `←` 返回标题再按一次收起，按 `→` 或 `l` 展开标题。
+按 `5` 打开 **Health & Host**（当存在需要注意的发现时，标签栏会显示 `!` 表示错误或 `•` 表示警告）。**Findings** 始终显示五个核心分组——TCP 握手、重置与 ICMP、接口丢包、DNS 应答和捕获质量——并在观测到匹配的线路证据时额外显示七个扩展被动诊断检测项：**TCP flow quality**（零窗口停滞、重复重传/乱序、低 MSS）、**DNS NXDOMAIN bursts**、**TLS alerts & legacy versions**（明文 TLS 告警、SSL 3.0 / TLS 1.0 / 1.1）、**HTTP error responses**（明文 4xx/5xx）、**LAN & DHCP anomalies**（DHCP NAK/DECLINE 及 IP-MAC 变更）、**VPN tunnel handshakes**（反复无应答的 WireGuard/OpenVPN 握手）以及 **Cleartext & legacy protocols**（明文 HTTP Basic 认证、FTP、旧版 SNMP）。诊断结果仅描述观测到的线路行为，不做因果定论，每项最多保留 32 条观测记录，且绝不保存凭据或应用负载；关联具体流的记录可直接跳转到 **Details**。标题栏显示当前窗口与问题计数，每个组标题都标有统计窗口。按 `Space`、`Enter` 或点击标题可就地展开该组的全部证据，也可以同时展开多个组；按 `e` 可一键展开所有需要关注的组或全部收起。用 `j` / `k` 或 `↓` / `↑` 依次选中各组标题和每条记录，用 Page Up/Down（或 `Ctrl+B`/`F`）翻页移动选中项，用 `g` / `G` 跳到首尾。在记录上按 `Space` 可收起该组，按 `c` 复制当前选中的地址、域名或接口，按 `←` 返回标题再按一次收起，按 `→` 或 `l` 展开标题。
+
+无界面模式启用 `--headless-details full` 时，会在新增顶层 `findings` 对象中导出同一共享诊断引擎的结果（`summary` 包含 `errors`、`warnings`、`total_attention`；`items` 包含 `id`、`category`、`title`、`severity`、`summary`、`hint`、`window`、`affected_count` 以及有界 `observations`，含可选的 `process_name`、`pid` 和 `remote_addr`），按五分钟窗口与当前筛选条件评估。`--headless-details basic` 不输出 `findings`。在 `jsonl-delta` 中，当记录包含 `findings` 时须整体替换该对象。
 
 首次打开 Findings 时会选中优先级最高的一项。错误排在最前，其次是警告，其他项目排在最后。同一优先级内保留原有的类别顺序。新增观测记录或组的排序改变时，原先选中的记录仍保持选中。
 
