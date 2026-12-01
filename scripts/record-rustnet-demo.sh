@@ -8,7 +8,8 @@ set -euo pipefail
 #   vhs                            # required (https://github.com/charmbracelet/vhs)
 #   a Braille-capable font         # required, see below
 #   gifsicle                       # optional, for GIF size optimization
-#   dig                            # optional, no DNS rows in the capture without it
+#   dig, wget, openssl, ping       # optional, add distinct clients and protocols
+#   python3                        # optional, generate a local TCP refusal for Findings
 #   cargo build --release          # auto-run if target/release/rustnet missing
 #
 # The traffic graphs are drawn with Unicode Braille, so the recording font
@@ -28,8 +29,8 @@ set -euo pipefail
 #   3. Grants the binary capture capabilities via `sudo setcap`, so the
 #      recording runs rustnet UNPRIVILEGED — the Security sidebar shows
 #      the sandboxed non-root posture instead of a root warning.
-#   4. Spawns a background traffic generator (curl/dig/ping) so the
-#      connection table is busy and sparklines move.
+#   4. Generates traffic from several clients and a local TCP refusal
+#      for the Health & Host view.
 #   5. Runs `vhs demo.tape` -> assets/rustnet.gif.
 #   6. Runs `vhs screenshots.tape` -> assets/screenshots/*.png.
 #   7. Optimizes the GIF with gifsicle -O3 --lossy=80 if available
@@ -48,7 +49,7 @@ RELEASE_BIN="${RUSTNET_DIR}/target/release/rustnet"
 
 TRAFFIC_PID=""
 
-# Background traffic generator: HTTPS, DNS, ICMP, multiple processes.
+# Generate HTTP, TLS, DNS and ICMP traffic from different client processes.
 # Started fresh for each tape with a delay so that every generated
 # connection is born AFTER the tape's rustnet instance (and its eBPF
 # hooks) is up — connections whose process exits before rustnet starts
@@ -59,11 +60,29 @@ start_traffic() {
         while true; do
             curl -s -o /dev/null --max-time 4 https://example.com || true
             curl -s -o /dev/null --max-time 4 https://github.com || true
-            curl -s -o /dev/null --max-time 4 https://wikipedia.org || true
-            curl -s -o /dev/null --max-time 4 https://ratatui.rs || true
+            if command -v wget >/dev/null; then
+                wget -q --timeout=4 --tries=1 -O /dev/null https://ratatui.rs || true
+            fi
+            if command -v openssl >/dev/null; then
+                timeout 4 openssl s_client -connect example.com:443 -servername example.com \
+                    </dev/null >/dev/null 2>&1 || true
+            fi
             dig +short +time=2 +tries=1 example.com >/dev/null 2>&1 || true
             dig +short +time=2 +tries=1 github.com >/dev/null 2>&1 || true
             ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || true
+            if command -v python3 >/dev/null; then
+                # A bound socket without a listener produces a real TCP reset.
+                python3 - <<'PY'
+import socket
+
+with socket.socket() as endpoint, socket.socket() as client:
+    try:
+        endpoint.bind(("127.0.0.1", 8443))
+    except OSError:
+        endpoint.bind(("127.0.0.1", 0))
+    client.connect_ex(endpoint.getsockname())
+PY
+            fi
             sleep 1
         done
     ) &
