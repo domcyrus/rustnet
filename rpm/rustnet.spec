@@ -3,7 +3,7 @@
 Name:    rustnet
 # renovate: datasource=github-releases depName=domcyrus/rustnet extractVersion=true
 Version: 1.8.0
-Release: 1%{?dist}
+Release: 2%{?dist}
 Summary: Per-process network monitoring TUI with deep packet inspection
 License: Apache-2.0
 URL:     https://github.com/domcyrus/%{name}
@@ -71,11 +71,7 @@ Features:
 %endif
 
 %build
-%if 0%{?suse_version}
-%{cargo_build}
-%else
-export RUSTFLAGS="%{build_rustflags}"
-%if 0%{?fedora}
+%if 0%{?fedora} || 0%{?suse_version}
 %ifarch aarch64
 # libbpf 1.7.0 shadows linux/types.h without the types used by Linux 7.3.
 # Remove when libbpf-sys includes libbpf commit f90a9c487d75.
@@ -88,12 +84,21 @@ EOF
 export LIBBPF_SYS_EXTRA_CFLAGS="${LIBBPF_SYS_EXTRA_CFLAGS:-} -include $PWD/libbpf-u128-compat.h"
 %endif
 %endif
+%if 0%{?suse_version}
+%{cargo_build}
+%else
+export RUSTFLAGS="%{build_rustflags}"
 # eBPF is now enabled by default, no need for explicit feature flag
 cargo build --release
 %endif
 
 %install
 %if 0%{?suse_version}
+%ifarch aarch64
+# Keep LIBBPF_SYS_EXTRA_CFLAGS identical to %build so %{cargo_install} does not
+# trigger a libbpf-sys rebuild without the Linux 7.3 compat header.
+export LIBBPF_SYS_EXTRA_CFLAGS="${LIBBPF_SYS_EXTRA_CFLAGS:-} -include $PWD/libbpf-u128-compat.h"
+%endif
 %{cargo_install}
 # cargo_install may generate .crates.toml and .crates2.json, we don't want them
 rm -f %{buildroot}%{_prefix}/.crates.toml %{buildroot}%{_prefix}/.crates2.json
