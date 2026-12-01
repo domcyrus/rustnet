@@ -28,7 +28,7 @@ brew install rustnet
 
 抓包需要按平台配置权限。Linux capabilities、macOS 的 PKTAP 和 BPF 访问权限、其他包管理器及故障排查见[安装指南](INSTALL.zh-CN.md)。
 
-> **发布状态：** 下文的功能亮点对应 v1.8.0。GIF 和截图展示 v1.7.0，最新界面请参阅[使用指南](USAGE.zh-CN.md)。录制使用隔离 Linux 环境中生成的流量。`main` 分支链接的指南还可能介绍[尚未发布的变更](CHANGELOG.md#unreleased)。使用已发布版本时，请参阅 [v1.8.0 文档](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.zh-CN.md)，并运行 `rustnet --version` 和 `rustnet --help` 确认版本及选项。
+> **发布状态：** 下文的功能亮点、GIF 和截图均对应 v1.8.0。录制使用隔离 Linux 环境中生成的流量，并通过 eBPF fentry/fexit 识别进程。`main` 分支链接的指南还可能介绍[尚未发布的变更](CHANGELOG.md#unreleased)。使用已发布版本时，请参阅 [v1.8.0 文档](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.zh-CN.md)，并运行 `rustnet --version` 和 `rustnet --help` 确认版本及选项。
 
 ## 演示
 
@@ -55,6 +55,9 @@ v1.7.0 修复了 ARM DEB 与旧版 glibc 及 Debian 13 time64 库的兼容性。
 ## 截图
 
 <table>
+  <tr>
+    <td colspan="2" align="center"><strong>健康与主机</strong><br>展开诊断结果，查看哪个目标端点拒绝了 TCP 连接<br><img src="./assets/screenshots/health-host.png" width="800" alt="RustNet 健康与主机视图中的 TCP 握手详情"></td>
+  </tr>
   <tr>
     <td align="center"><strong>概览</strong><br>实时连接与流量<br><img src="./assets/screenshots/overview.png" width="400" alt="RustNet 概览"></td>
     <td align="center"><strong>详情</strong><br>进程、协议与远端信息<br><img src="./assets/screenshots/details.png" width="400" alt="RustNet 详情"></td>

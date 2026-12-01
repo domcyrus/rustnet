@@ -28,7 +28,7 @@ brew install rustnet
 
 パケットキャプチャにはプラットフォームに応じた権限設定が必要です。Linux のケーパビリティ、macOS の PKTAP と BPF へのアクセス、ほかのパッケージマネージャー、トラブルシューティングは[インストールガイド](INSTALL.md)を参照してください。
 
-> **リリース状況:** 以下の特長は v1.8.0 の内容です。GIF とスクリーンショットは v1.7.0 の表示です。最新の画面は[使用ガイド](USAGE.ja.md)を参照してください。録画には隔離した Linux 環境で生成した通信を使用しています。`main` からリンクされるガイドには[未リリースの変更](CHANGELOG.md#unreleased)も含まれる場合があります。リリース版を使う場合は [v1.8.0 のドキュメント](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.ja.md)を参照し、`rustnet --version` と `rustnet --help` でバージョンと対応オプションを確認してください。
+> **リリース状況:** 以下の特長、GIF、スクリーンショットは v1.8.0 のものです。録画には隔離した Linux 環境で生成した通信を使用し、eBPF fentry/fexit でプロセスを特定しています。`main` からリンクされるガイドには[未リリースの変更](CHANGELOG.md#unreleased)も含まれる場合があります。リリース版を使う場合は [v1.8.0 のドキュメント](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.ja.md)を参照し、`rustnet --version` と `rustnet --help` でバージョンと対応オプションを確認してください。
 
 ## デモ
 
@@ -55,6 +55,9 @@ v1.7.0 では、ARM DEB と古い glibc および Debian 13 の time64 ライブ
 ## スクリーンショット
 
 <table>
+  <tr>
+    <td colspan="2" align="center"><strong>ヘルスとホスト</strong><br>診断結果を展開し、TCP 接続を拒否した宛先を確認<br><img src="./assets/screenshots/health-host.png" width="800" alt="RustNet のヘルスとホスト画面に表示された TCP ハンドシェイクの詳細"></td>
+  </tr>
   <tr>
     <td align="center"><strong>Overview</strong><br>接続と通信量をリアルタイム表示<br><img src="./assets/screenshots/overview.png" width="400" alt="RustNet Overview"></td>
     <td align="center"><strong>Details</strong><br>プロセス、プロトコル、通信先の情報<br><img src="./assets/screenshots/details.png" width="400" alt="RustNet Details"></td>

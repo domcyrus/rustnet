@@ -28,7 +28,7 @@ brew install rustnet
 
 Packet capture needs platform-specific permissions. See the [installation guide](INSTALL.md) for Linux capabilities, macOS PKTAP and BPF access, other package managers, and troubleshooting.
 
-> **Release status:** The highlights describe v1.8.0. The GIF and screenshots show v1.7.0; see the [usage guide](USAGE.md) for the updated views. The recordings use generated traffic in an isolated Linux environment. The guides linked from `main` may also describe [unreleased changes](CHANGELOG.md#unreleased). For the installed release, use the [v1.8.0 documentation](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.md) and check `rustnet --version` and `rustnet --help`.
+> **Release status:** The highlights, GIF, and screenshots show v1.8.0. The recordings use generated traffic in an isolated Linux environment with eBPF fentry/fexit process attribution. The guides linked from `main` may also describe [unreleased changes](CHANGELOG.md#unreleased). For the installed release, use the [v1.8.0 documentation](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.md) and check `rustnet --version` and `rustnet --help`.
 
 ## Demo
 
@@ -55,6 +55,9 @@ v1.7.0 fixes ARM DEB compatibility with older glibc and Debian 13's time64 libra
 ## Screenshots
 
 <table>
+  <tr>
+    <td colspan="2" align="center"><strong>Health &amp; Host</strong><br>An expanded finding shows which destination refused a TCP connection<br><img src="./assets/screenshots/health-host.png" width="800" alt="RustNet Health &amp; Host with TCP handshake evidence"></td>
+  </tr>
   <tr>
     <td align="center"><strong>Overview</strong><br>Live connections and traffic<br><img src="./assets/screenshots/overview.png" width="400" alt="RustNet Overview"></td>
     <td align="center"><strong>Details</strong><br>Process, protocol, and peer information<br><img src="./assets/screenshots/details.png" width="400" alt="RustNet Details"></td>

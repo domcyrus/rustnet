@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- Refresh the demo GIF and screenshots for v1.8.0, including an expanded finding in Health & Host.
+
 ## [1.8.0] - 2026-11-30
 
 ### Security
