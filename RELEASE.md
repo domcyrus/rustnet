@@ -128,7 +128,7 @@ The GitHub Actions workflow will automatically:
 - Extract release notes from `CHANGELOG.md`, falling back to generated notes if needed
 - Create a draft GitHub release, upload artifacts, and publish it
 - Start crates.io, Docker, COPR, PPA, and OBS publishing after the release is published
-- Trigger Homebrew, Chocolatey, WinGet (`microsoft/winget-pkgs` PR via `wingetcreate`, requires classic PAT secret `WINGET_PAT` with `public_repo` scope), FreeBSD, and AUR updates after those publishing jobs succeed
+- Trigger Homebrew, Chocolatey, WinGet (`microsoft/winget-pkgs` PR via `wingetcreate`, requires classic PAT secret `WINGET_PAT` with `public_repo` scope — plus `workflow` scope if you want automatic fork syncing across upstream workflow changes), FreeBSD, and AUR updates after those publishing jobs succeed
 
 The `publish-release` job requires release creation and all Linux, macOS,
 and Windows installer jobs to succeed. If an installer job fails, the release
