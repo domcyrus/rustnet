@@ -220,6 +220,7 @@ jobs:
     uses: ./.github/workflows/winget-update.yml
     with:
       tag: ${{ github.ref_name }}
+      submit: true
     secrets: inherit
 
   # Dispatching a same-repo workflow via gh workflow run requires

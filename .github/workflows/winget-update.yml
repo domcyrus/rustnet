@@ -5,17 +5,24 @@ name: Update WinGet Package
 #
 # Required repository secret for submitting PRs:
 # - WINGET_PAT: Classic GitHub Personal Access Token with the `public_repo`
-#   scope (fine-grained tokens are not supported by wingetcreate for cross-org
-#   PRs to microsoft/winget-pkgs). Also requires a fork of microsoft/winget-pkgs
-#   under the token owner's account (domcyrus/winget-pkgs).
+#   scope (and optionally `workflow` so upstream `.github/workflows/*` changes
+#   in microsoft/winget-pkgs do not block automatic fork syncing; fine-grained
+#   tokens are not supported by wingetcreate for cross-org PRs to
+#   microsoft/winget-pkgs). Also requires a fork of microsoft/winget-pkgs under
+#   the token owner's account (domcyrus/winget-pkgs).
 
 on:
   workflow_call:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.8.0). Defaults to github.ref_name."
+        description: "Release tag (e.g. v1.8.0). Defaults to github.ref_name when triggered on a tag."
         type: string
         required: false
+      submit:
+        description: "Submit a PR to microsoft/winget-pkgs (false for a dry-run)."
+        type: boolean
+        required: false
+        default: true
   workflow_dispatch:
     inputs:
       tag:
@@ -44,7 +51,7 @@ jobs:
         id: version
         env:
           INPUT_TAG: ${{ inputs.tag }}
-          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -52,7 +59,7 @@ jobs:
 
           if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
             $tag = $env:INPUT_TAG.Trim()
-          } elseif ($env:EVENT_NAME -eq 'workflow_call') {
+          } elseif ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME -match '^v[0-9]+\.[0-9]+\.[0-9]+$') {
             $tag = $env:REF_NAME.Trim()
           } else {
             $tag = (gh api repos/domcyrus/rustnet/releases/latest --jq .tag_name).Trim()
@@ -86,31 +93,66 @@ jobs:
         id: exists
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          SUBMIT: ${{ inputs.submit }}
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $uri = "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/d/domcyrus/RustNet/$($env:VERSION)"
           $headers = @{
             Authorization = "Bearer $($env:GH_TOKEN)"
             Accept = 'application/vnd.github+json'
             'User-Agent' = 'rustnet-winget-update'
           }
+
+          $alreadyExists = $false
+          $openPrUrl = ''
+          $skipRun = $false
+          $skipReason = ''
+
+          $uri = "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/d/domcyrus/RustNet/$($env:VERSION)"
           try {
             Invoke-RestMethod -Uri $uri -Headers $headers -Method Get | Out-Null
             Write-Host "domcyrus.RustNet $($env:VERSION) already exists in microsoft/winget-pkgs; skipping."
-            "already_exists=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            $alreadyExists = $true
+            $skipRun = $true
+            $skipReason = 'merged'
           } catch {
-            $statusCode = $_.Exception.Response.StatusCode.value__
+            $statusCode = if ($_.Exception.Response) { $_.Exception.Response.StatusCode.value__ } else { $null }
             if ($statusCode -eq 404) {
-              Write-Host "domcyrus.RustNet $($env:VERSION) not yet in microsoft/winget-pkgs."
-              "already_exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+              Write-Host "domcyrus.RustNet $($env:VERSION) not yet merged in microsoft/winget-pkgs."
             } else {
               throw
             }
           }
 
+          if (-not $alreadyExists) {
+            try {
+              $query = [uri]::EscapeDataString("repo:microsoft/winget-pkgs is:pr is:open in:title domcyrus.RustNet $($env:VERSION)")
+              $searchUri = "https://api.github.com/search/issues?q=$query&per_page=10"
+              $searchResult = Invoke-RestMethod -Uri $searchUri -Headers $headers -Method Get
+              $versionPattern = "(?i)\bdomcyrus\.RustNet\b.*\b$([regex]::Escape($env:VERSION))(\s|$)"
+              $matchingPr = @($searchResult.items) | Where-Object { $_.title -match $versionPattern } | Select-Object -First 1
+              if ($matchingPr) {
+                $openPrUrl = $matchingPr.html_url
+                if ($env:SUBMIT -eq 'true') {
+                  Write-Host "Open PR already exists for domcyrus.RustNet $($env:VERSION): $openPrUrl; skipping submission."
+                  $skipRun = $true
+                  $skipReason = 'open_pr'
+                } else {
+                  Write-Host "Note: an open PR already exists for domcyrus.RustNet $($env:VERSION): $openPrUrl (continuing because submit=false)."
+                }
+              }
+            } catch {
+              Write-Warning "Could not check open PRs in microsoft/winget-pkgs: $($_.Exception.Message)"
+            }
+          }
+
+          "already_exists=$($alreadyExists.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "open_pr_url=$openPrUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "skip_run=$($skipRun.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "skip_reason=$skipReason" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Download and verify pinned wingetcreate
-        if: steps.exists.outputs.already_exists != 'true'
+        if: steps.exists.outputs.skip_run != 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $version = 'v1.28.1.0'
@@ -126,12 +168,12 @@ jobs:
           Write-Host "Verified wingetcreate $version ($actualSha256)"
 
       - name: Update WinGet manifest
-        if: steps.exists.outputs.already_exists != 'true'
+        if: steps.exists.outputs.skip_run != 'true'
         env:
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
           RELEASE_DATE: ${{ steps.version.outputs.release_date }}
-          SUBMIT: ${{ github.event_name == 'workflow_call' || inputs.submit }}
+          SUBMIT: ${{ inputs.submit }}
           WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_PAT }}
           FALLBACK_GH_TOKEN: ${{ github.token }}
         run: |
@@ -155,6 +197,29 @@ jobs:
             if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
               throw 'WINGET_PAT repository secret is not configured. Create a classic PAT with public_repo scope and add it as WINGET_PAT.'
             }
+
+            $patHeaders = @{
+              Authorization = "Bearer $($env:WINGET_CREATE_GITHUB_TOKEN)"
+              Accept = 'application/vnd.github+json'
+              'User-Agent' = 'rustnet-winget-update'
+            }
+            $forkRepo = 'winget-pkgs'
+            try {
+              $patUser = Invoke-RestMethod -Uri 'https://api.github.com/user' -Headers $patHeaders -Method Get
+              $forkRepo = "$($patUser.login)/winget-pkgs"
+              Write-Host "Pre-syncing $forkRepo master branch with microsoft/winget-pkgs..."
+              $syncBody = @{ branch = 'master' } | ConvertTo-Json -Compress
+              $syncResult = Invoke-RestMethod -Uri "https://api.github.com/repos/$forkRepo/merge-upstream" -Headers $patHeaders -Method Post -Body $syncBody -ContentType 'application/json'
+              Write-Host "Fork sync result: $($syncResult.message)"
+            } catch {
+              $syncStatus = if ($_.Exception.Response) { $_.Exception.Response.StatusCode.value__ } else { 'unknown' }
+              if ($syncStatus -eq 404) {
+                Write-Host "Fork $forkRepo does not exist yet; wingetcreate will create it."
+              } else {
+                Write-Warning "Could not pre-sync $forkRepo with upstream (HTTP $syncStatus): $($_.Exception.Message). If wingetcreate fails to sync the fork, sync it manually on GitHub or add the 'workflow' scope to WINGET_PAT."
+              }
+            }
+
             $wingetArgs += '--submit'
           } else {
             if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
@@ -181,11 +246,14 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
-          ALREADY_EXISTS: ${{ steps.exists.outputs.already_exists }}
-          SUBMIT: ${{ github.event_name == 'workflow_call' || inputs.submit }}
+          SKIP_REASON: ${{ steps.exists.outputs.skip_reason }}
+          OPEN_PR_URL: ${{ steps.exists.outputs.open_pr_url }}
+          SUBMIT: ${{ inputs.submit }}
         run: |
-          $status = if ($env:ALREADY_EXISTS -eq 'true') {
+          $status = if ($env:SKIP_REASON -eq 'merged') {
             'Skipped (version already exists in `microsoft/winget-pkgs`)'
+          } elseif ($env:SKIP_REASON -eq 'open_pr') {
+            "Skipped (open PR already exists: [$($env:OPEN_PR_URL)]($($env:OPEN_PR_URL)))"
           } elseif ($env:SUBMIT -eq 'true') {
             'PR submitted to `microsoft/winget-pkgs`'
           } else {
