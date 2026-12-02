@@ -1706,9 +1706,7 @@ fn tcp_attempt_lines(snapshot: &TcpAttemptSnapshot, compact: bool, rows: &mut Fi
             let expires_at = issue.finished_at + crate::network::tcp_attempts::WINDOW;
             let remaining =
                 format_remaining_compact(expires_at.duration_since(now).unwrap_or_default());
-            let time_str = chrono::DateTime::<chrono::Local>::from(issue.finished_at)
-                .format("%H:%M:%S")
-                .to_string();
+            let time_str = crate::timestamps::local_clock(issue.finished_at);
             let local_str = issue.key.local_addr.to_string();
             let anomalies = compact_anomaly_parts(issue);
 

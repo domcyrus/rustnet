@@ -86,7 +86,7 @@ log.workspace = true
 pcap.workspace = true
 clap.workspace = true
 simplelog = "0.12"
-chrono = "0.4"
+time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing"] }
 ratatui = { version = "0.30", features = ["all-widgets", "unstable-rendered-line-info"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["raw_value"] }

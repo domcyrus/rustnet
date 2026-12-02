@@ -245,7 +245,7 @@ pub(super) fn log_connection_closed(
 
 fn base_connection_json(conn: &Connection) -> Value {
     let mut event = json!({
-        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "timestamp": crate::timestamps::json_log_time(std::time::SystemTime::now()),
         "protocol": conn.protocol.to_string(),
     });
     add_process_fields(&mut event, conn);
