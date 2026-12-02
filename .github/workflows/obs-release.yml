@@ -42,7 +42,8 @@ jobs:
 
       - name: Configure OBS credentials
         run: |
-          cat <<EOF > ~/.oscrc
+          mkdir -p ~/.config/osc
+          cat <<EOF > ~/.config/osc/oscrc
           [general]
           apiurl = https://api.opensuse.org
           
@@ -50,7 +51,7 @@ jobs:
           user = ${{ secrets.OBS_USER }}
           pass = ${{ secrets.OBS_PASS }}
           EOF
-          chmod 600 ~/.oscrc
+          chmod 600 ~/.config/osc/oscrc
 
       - name: Download source tarball
         run: |

@@ -340,9 +340,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install packaging tools
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_DEVELOPER_CERTIFICATE_P12 }}
         run: |
           cargo install toml-cli
-          cargo install apple-codesign
+          if [ -n "$APPLE_CERTIFICATE_P12" ]; then
+            cargo install apple-codesign
+          fi
           brew install create-dmg
 
       - name: Download build artifact

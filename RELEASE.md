@@ -142,7 +142,7 @@ Once the GitHub Actions workflow completes:
 1. Go to the [GitHub repository releases page](https://github.com/domcyrus/rustnet/releases)
 2. Verify all build and installer jobs succeeded and the published release has all expected assets
 3. Review the automatically extracted release notes
-4. Check downstream package updates completed (Homebrew, Chocolatey, WinGet, FreeBSD, AUR, crates.io, Docker, COPR, PPA, and OBS)
+4. Check downstream package updates completed (Homebrew, Chocolatey, WinGet, Scoop, FreeBSD, AUR, crates.io/docs.rs, Docker, COPR, PPA, and OBS). Note that the PPA, COPR, and OBS workflow jobs only confirm source upload/trigger — verify the remote build status for every series/chroot/architecture on Launchpad, COPR, and OBS.
 
 ## Automated Release Workflow
 
@@ -237,14 +237,19 @@ After GitHub Actions completes:
 - [ ] Verify build and installer jobs succeeded, then confirm the release is published with all expected assets
 - [ ] Verify all platform binaries built successfully
 - [ ] Verify all installer packages created (DEB, RPM, DMG, MSI)
-- [ ] Verify Docker image pushed to ghcr.io
+- [ ] Verify Docker image pushed to ghcr.io (`x.y.z`, `x.y`, `x`, `latest`)
 - [ ] Verify all five crates published to crates.io (`rustnet-monitor`, `rustnet-core`, `rustnet-capture`, `rustnet-host`, `rustnet-sandbox`) and docs.rs built
 - [ ] Review automatically extracted release notes
 - [ ] Open the documentation-version links and confirm they resolve to the new tag and the correct language
-- [ ] Verify Homebrew formula updated at https://github.com/domcyrus/homebrew-rustnet
-- [ ] Verify Chocolatey package updated at https://github.com/domcyrus/rustnet-chocolatey
+- [ ] Verify Ubuntu PPA builds succeeded and published for all supported series and architectures (including `resolute/amd64v3`) at https://launchpad.net/~domcyrus/+archive/ubuntu/rustnet/+packages
+- [ ] Verify Fedora COPR builds succeeded across all chroots at https://copr.fedorainfracloud.org/coprs/domcyrus/rustnet/builds/
+- [ ] Verify openSUSE OBS builds succeeded for both `openSUSE_Tumbleweed` (x86_64) and `openSUSE_Factory_ARM` (aarch64) at https://build.opensuse.org/package/show/home:domcyrus:rustnet/rustnet
+- [ ] Verify AUR `rustnet-bin` updated at https://aur.archlinux.org/packages/rustnet-bin
+- [ ] Verify Homebrew Core formula PR opened/merged at https://github.com/Homebrew/homebrew-core/pulls?q=is%3Apr+rustnet (and, while still active, the soft-deprecated tap at https://github.com/domcyrus/homebrew-rustnet)
+- [ ] Verify Chocolatey package updated and approved at https://github.com/domcyrus/rustnet-chocolatey and https://community.chocolatey.org/packages/rustnet
 - [ ] Verify WinGet PR opened/merged at https://github.com/microsoft/winget-pkgs/pulls?q=is%3Apr+domcyrus.RustNet
-- [ ] Verify FreeBSD build at https://github.com/domcyrus/rustnet-bsd
+- [ ] Verify Scoop manifest auto-updated at https://github.com/ScoopInstaller/Main/blob/master/bucket/rustnet.json
+- [ ] Verify FreeBSD build published at https://github.com/domcyrus/rustnet-bsd/releases
 - [ ] Announce release (if applicable)
 
 ## Maintenance: New Ubuntu and Fedora Releases
