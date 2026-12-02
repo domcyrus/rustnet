@@ -31,7 +31,7 @@ Requires: libpcap
 Requires: hicolor-icon-theme
 %if 0%{?suse_version}
 Requires: libelf1
-# Pulled in so %post can run setcap (minimal Tumbleweed lacks it).
+# Pulled in so %%post can run setcap (minimal Tumbleweed lacks it).
 # Hard Requires (not Recommends) because zypper doesn't pull in new
 # Recommends on `zypper update`, which would silently break the cap
 # auto-setup for existing users on upgrade.
@@ -95,7 +95,7 @@ cargo build --release
 %install
 %if 0%{?suse_version}
 %ifarch aarch64
-# Keep LIBBPF_SYS_EXTRA_CFLAGS identical to %build so %{cargo_install} does not
+# Keep LIBBPF_SYS_EXTRA_CFLAGS identical to %%build so cargo_install does not
 # trigger a libbpf-sys rebuild without the Linux 7.3 compat header.
 export LIBBPF_SYS_EXTRA_CFLAGS="${LIBBPF_SYS_EXTRA_CFLAGS:-} -include $PWD/libbpf-u128-compat.h"
 %endif
