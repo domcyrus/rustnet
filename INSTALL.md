@@ -287,7 +287,7 @@ Then run `rustnet` via the wrapper path (`/run/wrappers/bin/rustnet`).
 > `security.wrappers` — the same pattern `programs.mtr` and
 > `programs.wireshark` use — letting you run `rustnet` without sudo.
 
-#### Fedora (COPR - Recommended for Fedora 42+)
+#### Fedora (COPR - Recommended for Fedora 43+)
 
 The easiest way to install RustNet on Fedora is via the official COPR repository.
 
@@ -303,7 +303,7 @@ sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' /usr/bin/rustnet
 rustnet
 ```
 
-**Important:** The COPR only supports Fedora 42 and 43 due to the Rust 1.88+ requirement. CentOS and RHEL don't have recent enough Rust compilers in their repositories. For those distributions, use the [.rpm packages](#redhatfedoracentos-rpm-packages) from GitHub releases or [build from source](#building-from-source).
+**Important:** The COPR supports Fedora 43+ (including Rawhide) due to the Rust 1.88+ requirement. CentOS and RHEL don't have recent enough Rust compilers in their repositories. For those distributions, use the [.rpm packages](#redhatfedoracentos-rpm-packages) from GitHub releases or [build from source](#building-from-source).
 
 #### openSUSE Tumbleweed (OBS)
 

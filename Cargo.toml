@@ -182,6 +182,10 @@ pkg-fmt = "zip"
 pkg-url = "{ repo }/releases/download/v{ version }/rustnet-v{ version }-{ target-arch }-linux-android-musl.tar.gz"
 bin-dir = "rustnet-v{ version }-{ target-arch }-linux-android-musl/{ bin }"
 
+# FreeBSD releases are published from the companion rustnet-bsd repository.
+[package.metadata.binstall.overrides.x86_64-unknown-freebsd]
+pkg-url = "https://github.com/domcyrus/rustnet-bsd/releases/download/v{ version }/rustnet-v{ version }-{ target }{ archive-suffix }"
+
 [package.metadata.deb]
 maintainer = "domcyrus <domcyrus@example.com>"
 copyright = "2024, domcyrus <domcyrus@example.com>"

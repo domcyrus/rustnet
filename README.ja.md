@@ -77,7 +77,7 @@ v1.7.0 では、ARM DEB と古い glibc および Debian 13 の time64 ライブ
 | プラットフォーム | コマンド |
 | --- | --- |
 | Ubuntu 22.04+ / Linux Mint 21+ | `sudo add-apt-repository ppa:domcyrus/rustnet`<br>`sudo apt update && sudo apt install rustnet` |
-| Fedora 42+ | `sudo dnf copr enable domcyrus/rustnet`<br>`sudo dnf install rustnet` |
+| Fedora 43+ | `sudo dnf copr enable domcyrus/rustnet`<br>`sudo dnf install rustnet` |
 | Arch Linux | `sudo pacman -S rustnet` |
 | Alpine Linux (edge/community) | `apk add rustnet` |
 | Windows (WinGet) | `winget install --id domcyrus.RustNet --exact --source winget` |
