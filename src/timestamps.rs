@@ -85,7 +85,7 @@ mod tests {
             "1970-01-01T00:00:00.123Z"
         );
         assert_eq!(
-            headless_time(UNIX_EPOCH - Duration::from_nanos(1)),
+            headless_time(UNIX_EPOCH - Duration::from_nanos(100)),
             "1969-12-31T23:59:59.999Z"
         );
     }
@@ -96,7 +96,7 @@ mod tests {
             (0, "1970-01-01T00:00:00+00:00"),
             (100_000_000, "1970-01-01T00:00:00.100+00:00"),
             (123_400_000, "1970-01-01T00:00:00.123400+00:00"),
-            (123_456_780, "1970-01-01T00:00:00.123456780+00:00"),
+            (123_456_700, "1970-01-01T00:00:00.123456700+00:00"),
         ] {
             assert_eq!(
                 json_log_time(UNIX_EPOCH + Duration::from_nanos(nanos)),
@@ -105,15 +105,16 @@ mod tests {
         }
     }
 
+    // Windows SystemTime represents 100 ns ticks. Use exact instants on every target.
     #[test]
     fn connection_id_timestamp_parts_preserve_nanoseconds() {
         assert_eq!(
-            unix_timestamp_parts(UNIX_EPOCH + Duration::new(42, 123_456_789)),
-            (42, 123_456_789)
+            unix_timestamp_parts(UNIX_EPOCH + Duration::new(42, 123_456_700)),
+            (42, 123_456_700)
         );
         assert_eq!(
-            unix_timestamp_parts(UNIX_EPOCH - Duration::from_nanos(1)),
-            (-1, 999_999_999)
+            unix_timestamp_parts(UNIX_EPOCH - Duration::from_nanos(100)),
+            (-1, 999_999_900)
         );
     }
 
