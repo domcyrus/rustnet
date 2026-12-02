@@ -467,7 +467,7 @@ RustNet is built with the following key dependencies:
 ### Utilities
 
 - **arboard** - Clipboard access for copying addresses
-- **chrono** - Date and time handling
+- **time** - Date and time handling
 - **ring** - Cryptographic operations (for TLS/SNI parsing)
 - **aes** - AES encryption support (for protocol detection)
 - **flate2** - Gzip decompression (for compressed embedded data)

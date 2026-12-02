@@ -58,6 +58,10 @@ pub fn run() -> Result<()> {
     #[cfg(target_os = "windows")]
     initialize_windows_npcap()?;
 
+    // Initialize the system timezone before filesystem sandboxing or workers.
+    // The local clock may still be unavailable on some platforms.
+    let _ = time::UtcOffset::current_local_offset();
+
     if let Some(log_level_str) = matches.get_one::<String>("log-level") {
         let log_level = log_level_str
             .parse::<LevelFilter>()
@@ -481,7 +485,7 @@ fn setup_logging(level: LevelFilter) -> Result<()> {
         fs::create_dir_all(log_dir)?;
     }
 
-    let timestamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let timestamp = crate::timestamps::log_filename_time(std::time::SystemTime::now());
     let log_file_path = log_dir.join(format!("rustnet_{}.log", timestamp));
 
     #[cfg(unix)]

@@ -2263,7 +2263,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25485360a54d6861439d60facef26de713b1e126bf015ec8f98239467a2b82f7"
 dependencies = [
  "bitflags 2.13.2",
- "chrono",
  "flate2",
  "procfs-core",
  "rustix",
@@ -2276,7 +2275,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6401bf7b6af22f78b563665d15a22e9aef27775b79b149a66ca022468a4e405"
 dependencies = [
  "bitflags 2.13.2",
- "chrono",
  "hex",
 ]
 
@@ -2618,7 +2616,6 @@ version = "1.8.0"
 dependencies = [
  "anyhow",
  "arboard",
- "chrono",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -2641,6 +2638,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "simplelog",
+ "time",
  "toml",
  "windows 0.62.2",
  "zip",

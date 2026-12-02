@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
@@ -941,18 +940,16 @@ fn executable_path(path: &std::path::Path) -> String {
 }
 
 fn timestamp(time: SystemTime) -> String {
-    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
+    crate::timestamps::headless_time(time)
 }
 
 fn connection_id(connection: &Connection) -> String {
     // Tracker keys distinguish active and archived entries, but a consumer
     // needs one identity throughout a flow's lifetime, including tuple reuse.
-    let created = DateTime::<Utc>::from(connection.created_at);
+    let (seconds, nanos) = crate::timestamps::unix_timestamp_parts(connection.created_at);
     format!(
-        "{}:{}.{:09}",
+        "{}:{seconds}.{nanos:09}",
         ConnectionKey::from_connection(connection),
-        created.timestamp(),
-        created.timestamp_subsec_nanos(),
     )
 }
 
@@ -1328,7 +1325,11 @@ mod tests {
             value["connections"].as_array().unwrap().len()
         );
         assert!(value["filter"].is_null());
-        DateTime::parse_from_rfc3339(value["timestamp"].as_str().unwrap()).unwrap();
+        time::OffsetDateTime::parse(
+            value["timestamp"].as_str().unwrap(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
         let ids: Vec<_> = value["connections"]
             .as_array()
             .unwrap()

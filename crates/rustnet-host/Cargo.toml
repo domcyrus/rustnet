@@ -29,7 +29,8 @@ bitflags = { version = "2", optional = true }
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-procfs = "0.18"
+# We do not need the optional DateTime APIs (chrono).
+procfs = { version = "0.18", default-features = false, features = ["flate2"] }
 libbpf-rs = { version = "0.27", optional = true }
 
 [target.'cfg(windows)'.dependencies]
