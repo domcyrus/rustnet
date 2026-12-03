@@ -13,12 +13,13 @@ expression: output
     │   Page Up/Down  Move through connections by one page                                   ▐ │    
     │   Ctrl+B/F      Move through connections by one page                                   ▐ │    
     │   c             Copy the remote address                                                ▐ │    
+    │   w             Toggle 60s and 30s traffic graph window                                ▐ │    
     │   Esc           Return to the source finding or Overview                               ▐ │    
     │                                                                                        ▐ │    
     │ ▎ Transport Health                                                                     ▐ │    
     │   Window Size     Advertised receive windows: ↓ this host's, ↑ the remote's            ▐ │    
     │   unknown window  Scaling is announced only in a handshake rustnet did not see         ▐ │    
-    │   Initial RTT     Blank without a captured handshake; Live RTT still measures          ▐ │    
+    │   Initial RTT     Blank without a captured handshake; Live RTT still measures            │    
     │                                                                                          │    
     │ ▎ Connection Display                                                                     │    
     │   Full color  Active connection                                                          │    
@@ -29,5 +30,4 @@ expression: output
     │   R3/O1       Health for TCP: retransmits and out-of-order packets                       │    
     │   R1/V0       Health for QUIC: Retry and Version Negotiation packets                     │    
     │   R2/T1       Health for UDP requests: retries and timeouts                              │    
-    │   ok, -       Healthy connection, or an ungraded protocol                                │    
     ╰──────────────────────────────────────────────────────────────────────────────────────────╯

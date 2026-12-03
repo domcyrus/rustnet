@@ -19,7 +19,7 @@ use crate::app::{App, AppStats};
 use crate::network::types::{Connection, ProtocolState, TcpState};
 
 mod terminal;
-pub use terminal::{Terminal, restore_terminal, setup_terminal};
+pub use terminal::{SynchronizedBackend, Terminal, restore_terminal, setup_terminal};
 
 mod widgets;
 use widgets::{
@@ -136,8 +136,8 @@ mod state;
 pub(crate) use crate::network::process_activity::process_group_label;
 pub use state::{
     ActivityDirection, ActivitySection, ActivitySort, ActivityView, ClickAction, ClickableRegions,
-    DetailsSection, DnsSort, GraphSection, GroupedRow, HostView, OverviewSection, PaneScroll,
-    SortColumn, UiState, compute_grouped_rows, compute_scroll_offset,
+    DetailsSection, DnsSort, GraphSection, GraphWindow, GroupedRow, HostView, OverviewSection,
+    PaneScroll, SortColumn, UiState, compute_grouped_rows, compute_scroll_offset,
 };
 pub use tabs::health::Finding as HealthFinding;
 pub(crate) use widgets::tabs_bar::TAB_COUNT;

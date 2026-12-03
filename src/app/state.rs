@@ -706,6 +706,7 @@ impl App {
                     std::time::Duration::from_secs(2),
                 ),
                 scroll_fraction: history.scroll.fraction(),
+                sample_count: history.sample_count,
                 rx_graph_ceiling: history.rx_scale.ceiling(),
                 tx_graph_ceiling: history.tx_scale.ceiling(),
             })

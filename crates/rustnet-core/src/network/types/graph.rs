@@ -193,6 +193,7 @@ impl GraphScroll {
 pub struct TrafficHistory {
     samples: VecDeque<TrafficSample>,
     max_samples: usize,
+    sample_count: u64,
     scroll: GraphScroll,
     rx_scale: GraphScale,
     tx_scale: GraphScale,
@@ -208,6 +209,7 @@ impl TrafficHistory {
         Self {
             samples: VecDeque::with_capacity(max_samples),
             max_samples,
+            sample_count: 0,
             scroll: GraphScroll::default(),
             rx_scale: GraphScale::default(),
             tx_scale: GraphScale::default(),
@@ -317,6 +319,7 @@ impl TrafficHistory {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
+        self.sample_count = self.sample_count.saturating_add(1);
         let picks: [fn(&TrafficSample) -> u64; 2] = [
             |sample| sample.smoothed_opened_connections_per_sec_tenths,
             |sample| sample.smoothed_closed_connections_per_sec_tenths,
@@ -348,6 +351,13 @@ impl TrafficHistory {
     /// Configured ring-buffer capacity (the graph's sample window).
     pub fn capacity(&self) -> usize {
         self.max_samples
+    }
+
+    /// Monotonic count of samples recorded since creation or the last clear.
+    /// Anchors scrolling graphs to a fixed sample-space grid across ring
+    /// rollovers so existing crests shift whole dots without resampling.
+    pub fn sample_count(&self) -> u64 {
+        self.sample_count
     }
 
     pub fn rx_graph_ceiling(&self) -> f64 {
@@ -519,6 +529,7 @@ impl TrafficHistory {
     /// Clear all traffic history samples
     pub fn clear(&mut self) {
         self.samples.clear();
+        self.sample_count = 0;
         self.scroll = GraphScroll::default();
         self.rx_scale.reset();
         self.tx_scale.reset();
@@ -914,5 +925,18 @@ mod tests {
         history.samples[2].avg_rtt_ms = None;
         let (_, rtt_data) = history.health_chart_data_at(now);
         assert_eq!(rtt_data, vec![(-3.0, 5.0), (-2.0, 20.0), (-1.0, 35.0)]);
+    }
+
+    #[test]
+    fn sample_count_advances_across_ring_rollover_and_resets_on_clear() {
+        let mut history = TrafficHistory::new(3);
+        assert_eq!(history.sample_count(), 0);
+        for i in 1..=5 {
+            add_sample(&mut history, i * 100, i * 50, 1, 10, 0, None);
+            assert_eq!(history.sample_count(), i);
+        }
+        assert_eq!(history.get_raw_traffic_data().0.len(), 3);
+        history.clear();
+        assert_eq!(history.sample_count(), 0);
     }
 }

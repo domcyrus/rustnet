@@ -1513,6 +1513,7 @@ fn mini_wave(
     width: u16,
     frac: f64,
     window: usize,
+    sample_count: u64,
     wave: fn(f64) -> Color,
 ) -> Vec<Line<'static>> {
     // A braille cell has two horizontal dots. Keep one traffic sample per dot
@@ -1520,13 +1521,14 @@ fn mini_wave(
     // instead of resampling them against shifting fractional boundaries.
     let visible_window = mini_wave_window(width, window);
     let ceiling = mini_wave_ceiling(samples, visible_window);
-    braille_graph::render(
+    braille_graph::render_scrolled(
         samples,
         width as usize,
         1,
         ceiling,
         frac,
         visible_window,
+        sample_count,
         |intensity| wave(MINI_WAVE_INTENSITY * intensity),
     )
 }
@@ -1541,6 +1543,7 @@ fn sidebar_rate(rate: Option<u64>, rate_unit: RateUnit) -> String {
 /// One sidebar sparkline row: the colored RX/TX label, then the
 /// smoothed mini wave. Both traffic rows differ only in label, rate
 /// source, and color ramp.
+#[allow(clippy::too_many_arguments)]
 fn draw_mini_wave_row(
     f: &mut Frame,
     area: Rect,
@@ -1548,6 +1551,7 @@ fn draw_mini_wave_row(
     rates: &[u64],
     frac: f64,
     window: usize,
+    sample_count: u64,
     wave: fn(f64) -> Color,
 ) {
     let cols = Layout::default()
@@ -1560,7 +1564,14 @@ fn draw_mini_wave_row(
 
     let data = smooth_mini_wave(rates);
     f.render_widget(
-        Paragraph::new(mini_wave(&data, cols[1].width, frac, window, wave)),
+        Paragraph::new(mini_wave(
+            &data,
+            cols[1].width,
+            frac,
+            window,
+            sample_count,
+            wave,
+        )),
         cols[1],
     );
 }
@@ -1596,6 +1607,7 @@ fn draw_interface_stats_with_graph(
     let traffic_history = app.get_traffic_history();
     let frac = traffic_history.scroll_fraction();
     let window = traffic_history.capacity();
+    let sample_count = traffic_history.sample_count();
 
     let sparkline_rows = Layout::default()
         .direction(Direction::Vertical)
@@ -1620,6 +1632,7 @@ fn draw_interface_stats_with_graph(
         &rx_rates,
         frac,
         window,
+        sample_count,
         theme::rx_wave,
     );
 
@@ -1631,6 +1644,7 @@ fn draw_interface_stats_with_graph(
         &tx_rates,
         frac,
         window,
+        sample_count,
         theme::tx_wave,
     );
 
@@ -1927,8 +1941,8 @@ mod tests {
 
     #[test]
     fn mini_wave_color_does_not_follow_latest_rate() {
-        let quiet = mini_wave(&[64, 128], 12, 0.0, 120, theme::rx_wave);
-        let busy = mini_wave(&[64, 1024], 12, 0.0, 120, theme::rx_wave);
+        let quiet = mini_wave(&[64, 128], 12, 0.0, 120, 2, theme::rx_wave);
+        let busy = mini_wave(&[64, 1024], 12, 0.0, 120, 2, theme::rx_wave);
         let expected = Some(theme::rx_wave(MINI_WAVE_INTENSITY));
 
         assert_eq!(quiet[0].spans[0].style.fg, expected);

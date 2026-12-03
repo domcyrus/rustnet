@@ -25,6 +25,7 @@ pub(in crate::ui) struct WavePanelOptions {
     summary: Option<Line<'static>>,
     frac: f64,
     window: usize,
+    sample_count: Option<u64>,
     max_val: Option<f64>,
     header_color: Option<Color>,
     average: Option<f64>,
@@ -39,6 +40,7 @@ impl WavePanelOptions {
             summary: None,
             frac,
             window,
+            sample_count: None,
             max_val: None,
             header_color: None,
             average: None,
@@ -46,6 +48,11 @@ impl WavePanelOptions {
             placeholder: None,
             rate_unit: RateUnit::default(),
         }
+    }
+
+    pub(in crate::ui) fn with_sample_count(mut self, sample_count: u64) -> Self {
+        self.sample_count = Some(sample_count);
+        self
     }
 
     pub(in crate::ui) fn with_summary(mut self, summary: Line<'static>) -> Self {
@@ -87,6 +94,7 @@ impl WavePanelOptions {
 pub(in crate::ui) struct MirroredPanelOptions {
     frac: f64,
     window: usize,
+    sample_count: Option<u64>,
     time_window_seconds: u64,
     rate_unit: RateUnit,
 }
@@ -96,9 +104,15 @@ impl MirroredPanelOptions {
         Self {
             frac,
             window,
+            sample_count: None,
             time_window_seconds,
             rate_unit: RateUnit::default(),
         }
+    }
+
+    pub(in crate::ui) fn with_sample_count(mut self, sample_count: u64) -> Self {
+        self.sample_count = Some(sample_count);
+        self
     }
 
     pub(in crate::ui) fn with_rate_unit(mut self, rate_unit: RateUnit) -> Self {
@@ -143,7 +157,9 @@ fn sample_at(samples: &[u64], pos: f64) -> f64 {
     let f = pos - i as f64;
     let f = f * f * (3.0 - 2.0 * f);
     if i < last {
-        samples[i] as f64 * (1.0 - f) + samples[i + 1] as f64 * f
+        let a = samples[i] as f64;
+        let b = samples[i + 1] as f64;
+        a + (b - a) * f
     } else {
         samples[last] as f64
     }
@@ -188,6 +204,32 @@ pub(in crate::ui) fn render(
     window: usize,
     row_color: impl Fn(f64) -> ratatui::style::Color,
 ) -> Vec<Line<'static>> {
+    render_scrolled(
+        samples,
+        width,
+        height,
+        max_val,
+        frac,
+        window,
+        samples.len() as u64,
+        row_color,
+    )
+}
+
+/// Like [`render`], but anchors the horizontal dot grid to the monotonic
+/// `sample_count` of a rolling history buffer so crests shift left by whole
+/// braille dots across both inter-sample frames and ring-buffer rollovers.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn render_scrolled(
+    samples: &[u64],
+    width: usize,
+    height: usize,
+    max_val: f64,
+    frac: f64,
+    window: usize,
+    sample_count: u64,
+    row_color: impl Fn(f64) -> ratatui::style::Color,
+) -> Vec<Line<'static>> {
     render_wave(
         samples,
         width,
@@ -196,6 +238,7 @@ pub(in crate::ui) fn render(
             max_val,
             frac,
             window,
+            sample_count,
             scale: WaveScale::Shaped,
             orientation: WaveOrientation::Up,
         },
@@ -247,6 +290,7 @@ struct WaveGeometry {
     max_val: f64,
     frac: f64,
     window: usize,
+    sample_count: u64,
     scale: WaveScale,
     orientation: WaveOrientation,
 }
@@ -262,6 +306,7 @@ fn render_wave(
         max_val,
         frac,
         window,
+        sample_count,
         scale,
         orientation,
     } = geometry;
@@ -272,9 +317,13 @@ fn render_wave(
     let dots_x = width * 2;
     let dots_y = height * 4;
 
-    // Newest sample pinned to the right edge; `frac` advances every
-    // lookup by a sub-sample amount so the wave flows left between
-    // samples. Positions before the first sample render as zero.
+    // Anchor lookups to integer multiples of `per_dot` in absolute sample space
+    // (`sample_count` + `frac`). Shifting by a sub-dot fraction cannot move a
+    // discrete braille column horizontally; instead it resamples every slope
+    // and spike against changing column boundaries, making crests shimmer and
+    // pulse in width between 1 and 2 dots. Quantizing to whole dot steps makes
+    // the entire wave glide left one dot at a time without reshaping, even
+    // across ring-buffer rollovers when `1 / per_dot` is not an integer.
     let per_dot = if dots_x > 1 {
         (window.max(2) - 1) as f64 / (dots_x - 1) as f64
     } else {
@@ -285,7 +334,14 @@ fn render_wave(
     } else {
         0.0
     };
-    let right = (samples.len() - 1) as f64 + scroll;
+    let total_samples = sample_count.max(samples.len() as u64);
+    let origin = total_samples - samples.len() as u64;
+    let newest = (total_samples - 1) as f64;
+    let dot_step = if per_dot > 0.0 {
+        ((newest + scroll) / per_dot + 0.5).floor() as i64
+    } else {
+        0
+    };
     let mut grid = vec![vec![0u8; width]; height];
     // Traffic interpolates raw samples without averaging away their peaks.
     // Compact activity and lifecycle waves retain their existing rounding.
@@ -295,7 +351,12 @@ fn render_wave(
         sample_at
     };
     for x in 0..dots_x {
-        let pos = right - (dots_x - 1 - x) as f64 * per_dot;
+        let pos = if per_dot > 0.0 {
+            let grid_index = dot_step - (dots_x - 1 - x) as i64;
+            grid_index as f64 * per_dot - origin as f64
+        } else {
+            (samples.len() - 1) as f64
+        };
         let value = column_peak(samples, pos, per_dot, sample);
         let filled = (scale.ratio(value, max_val) * dots_y as f64).ceil() as usize;
         // One contour owns the entire fill. A separate outline can leave
@@ -528,6 +589,7 @@ pub(in crate::ui) fn wave_panel(
             max_val,
             frac: options.frac,
             window: options.window,
+            sample_count: options.sample_count.unwrap_or(samples.len() as u64),
             scale: WaveScale::Linear,
             orientation: WaveOrientation::Up,
         },
@@ -612,6 +674,7 @@ pub(in crate::ui) fn mirrored_wave_panel(
     let MirroredPanelOptions {
         frac,
         window,
+        sample_count,
         time_window_seconds,
         rate_unit,
     } = options;
@@ -674,6 +737,7 @@ pub(in crate::ui) fn mirrored_wave_panel(
                 max_val: upper_max,
                 frac,
                 window,
+                sample_count: sample_count.unwrap_or(upper.samples.len() as u64),
                 scale: WaveScale::Linear,
                 orientation: WaveOrientation::Up,
             },
@@ -712,6 +776,7 @@ pub(in crate::ui) fn mirrored_wave_panel(
                 max_val: lower_max,
                 frac,
                 window,
+                sample_count: sample_count.unwrap_or(lower.samples.len() as u64),
                 scale: WaveScale::Linear,
                 orientation: WaveOrientation::Down,
             },
@@ -912,6 +977,7 @@ mod tests {
                             max_val: 65536.0,
                             frac: f64::from(step) / 20.0,
                             window: 120,
+                            sample_count: samples.len() as u64,
                             scale,
                             orientation: WaveOrientation::Up,
                         },
@@ -972,6 +1038,7 @@ mod tests {
                         max_val: 4096.0,
                         frac,
                         window: 120,
+                        sample_count: samples.len() as u64,
                         scale,
                         orientation: WaveOrientation::Up,
                     },
@@ -1012,6 +1079,7 @@ mod tests {
                     max_val: 8192.0,
                     frac: 0.3,
                     window: 120,
+                    sample_count: samples.len() as u64,
                     scale: WaveScale::Linear,
                     orientation: WaveOrientation::Up,
                 },
@@ -1127,21 +1195,23 @@ mod tests {
         use crate::ui::test_support::render_buffer;
         let mut samples = vec![0; 32];
         samples[20] = 768;
-        let draw = |values: &[u64], frac| {
+        let draw = |values: &[u64], frac, sample_count| {
             render_buffer(200, 8, |f| {
                 wave_panel(
                     f,
                     f.area(),
                     values,
                     "RX",
-                    WavePanelOptions::new(frac, 32).with_max_val(1024.0),
+                    WavePanelOptions::new(frac, 32)
+                        .with_sample_count(sample_count)
+                        .with_max_val(1024.0),
                     theme::rx_wave,
                 );
             })
         };
         let mut positions = Vec::new();
         for frame in 0..=10 {
-            let buffer = draw(&samples, f64::from(frame) / 10.0);
+            let buffer = draw(&samples, f64::from(frame) / 10.0, 32);
             let rightmost = (0..200)
                 .rev()
                 .find(|&x| {
@@ -1158,10 +1228,10 @@ mod tests {
         assert!(positions.windows(2).all(|pair| pair[1] <= pair[0]));
         positions.dedup();
         assert!(positions.len() > 5, "{positions:?}");
-        let before = draw(&samples, 1.0);
+        let before = draw(&samples, 1.0, 32);
         samples.remove(0);
         samples.push(0);
-        let after = draw(&samples, 0.0);
+        let after = draw(&samples, 0.0, 33);
         for y in 2..6 {
             for x in 0..190 {
                 assert_eq!(before[(x, y)], after[(x, y)], "at {x},{y}");
@@ -1232,14 +1302,16 @@ mod tests {
         let mut new = old[1..].to_vec();
         new.push(77);
 
-        let render_plain = |s: &[u64], frac: f64| -> Vec<String> {
-            render(s, 30, 2, 100.0, frac, 60, |_| ratatui::style::Color::Reset)
-                .into_iter()
-                .map(|l| l.spans.iter().map(|sp| sp.content.clone()).collect())
-                .collect()
+        let render_plain = |s: &[u64], frac: f64, sample_count: u64| -> Vec<String> {
+            render_scrolled(s, 30, 2, 100.0, frac, 60, sample_count, |_| {
+                ratatui::style::Color::Reset
+            })
+            .into_iter()
+            .map(|l| l.spans.iter().map(|sp| sp.content.clone()).collect())
+            .collect()
         };
-        let before = render_plain(&old, 1.0);
-        let after = render_plain(&new, 0.0);
+        let before = render_plain(&old, 1.0, 60);
+        let after = render_plain(&new, 0.0, 61);
         for (b, a) in before.iter().zip(after.iter()) {
             // Ignore the last 3 cells where the newly revealed sample
             // changes the right edge of the visible curve.
@@ -1290,6 +1362,7 @@ mod tests {
                 max_val: 8192.0,
                 frac: 0.0,
                 window: 6,
+                sample_count: samples.len() as u64,
                 scale: WaveScale::Linear,
                 orientation: WaveOrientation::Up,
             },
@@ -1303,6 +1376,7 @@ mod tests {
                 max_val: 8192.0,
                 frac: 0.0,
                 window: 6,
+                sample_count: samples.len() as u64,
                 scale: WaveScale::Linear,
                 orientation: WaveOrientation::Down,
             },
@@ -1474,6 +1548,137 @@ mod tests {
                     );
                 });
             }
+        }
+    }
+
+    fn dot_column_heights(lines: &[Line<'_>], width: usize, height: usize) -> Vec<usize> {
+        let rows: Vec<Vec<u32>> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .flat_map(|s| s.content.chars())
+                    .map(|c| u32::from(c) - 0x2800)
+                    .collect()
+            })
+            .collect();
+        let dots_y = height * 4;
+        (0..width * 2)
+            .map(|x| {
+                (0..dots_y)
+                    .filter(|&y| {
+                        rows[height - 1 - y / 4][x / 2] & u32::from(dot_mask(x % 2, 3 - y % 4)) != 0
+                    })
+                    .count()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sub_dot_scroll_shifts_whole_dots_without_shimmering_across_rollovers() {
+        let width = 96;
+        let height = 5;
+        let window = 120;
+        let dots_x = width * 2;
+        // Leave narrow margins at both ring-buffer boundaries:
+        // - left edge: samples leaving the 60s ring fall outside the kernel
+        //   footprint (±per_dot/2 for Linear, ±1 sample for Shaped's 5-tap).
+        // - right edge: newly arrived samples enter and connect to the tail.
+        let right_margin = 6;
+        let interior = dots_x - right_margin;
+
+        for scale in [WaveScale::Linear, WaveScale::Shaped] {
+            let left_margin = if scale == WaveScale::Linear { 1 } else { 3 };
+            let mut samples: Vec<u64> = (0..window)
+                .map(|i| match i % 10 {
+                    0 => 72_000,
+                    1 => 14_000,
+                    4 => 45_000,
+                    _ => 2_000,
+                })
+                .collect();
+            let initial_count = samples.len() as u64;
+            let mut previous: Option<Vec<usize>> = None;
+            let mut total_shifts = 0usize;
+
+            for (tick, sample_count) in (0..10u64).zip(initial_count..) {
+                for frame in 0..10 {
+                    let frac = f64::from(frame) / 10.0;
+                    let lines = render_wave(
+                        &samples,
+                        width,
+                        height,
+                        WaveGeometry {
+                            max_val: 131_072.0,
+                            frac,
+                            window,
+                            sample_count,
+                            scale,
+                            orientation: WaveOrientation::Up,
+                        },
+                        |_| Color::Green,
+                    );
+                    let heights = dot_column_heights(&lines, width, height);
+                    if let Some(prev) = &previous {
+                        let unchanged =
+                            prev[left_margin..interior] == heights[left_margin..interior];
+                        let shifted_one_dot =
+                            prev[left_margin + 1..=interior] == heights[left_margin..interior];
+                        if !(unchanged || shifted_one_dot) {
+                            let diffs_same: Vec<_> = (left_margin..interior)
+                                .filter(|&x| prev[x] != heights[x])
+                                .map(|x| (x, prev[x], heights[x]))
+                                .collect();
+                            let diffs_shift: Vec<_> = (left_margin..interior)
+                                .filter(|&x| prev[x + 1] != heights[x])
+                                .map(|x| (x, prev[x + 1], heights[x]))
+                                .collect();
+                            panic!(
+                                "shimmer detected at tick {tick}, frame {frame}, linear={}: same={diffs_same:?}, shift={diffs_shift:?}",
+                                scale == WaveScale::Linear
+                            );
+                        }
+                        if shifted_one_dot && !unchanged {
+                            total_shifts += 1;
+                        }
+                    }
+                    previous = Some(heights);
+                }
+                samples.remove(0);
+                samples.push(if tick % 3 == 0 { 68_000 } else { 2_000 });
+            }
+            assert!(
+                total_shifts >= 10,
+                "expected steady dot shifts across 10 samples, got {total_shifts}"
+            );
+        }
+    }
+
+    #[test]
+    fn flat_segments_keep_constant_height_at_all_scroll_phases() {
+        let samples = vec![512u64; 120];
+        let width = 96;
+        let height = 4;
+        for step in 0..40 {
+            let lines = render_wave(
+                &samples,
+                width,
+                height,
+                WaveGeometry {
+                    max_val: 1024.0,
+                    frac: f64::from(step) / 40.0,
+                    window: 120,
+                    sample_count: 120,
+                    scale: WaveScale::Linear,
+                    orientation: WaveOrientation::Up,
+                },
+                |_| Color::Green,
+            );
+            let heights = dot_column_heights(&lines, width, height);
+            assert!(
+                heights.iter().all(|&h| h == 8),
+                "unexpected height blip at step {step}: {heights:?}"
+            );
         }
     }
 }

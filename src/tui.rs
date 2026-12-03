@@ -11,12 +11,12 @@ use ui::{clear_all_with_confirmation, copy_to_clipboard, sort_connections};
 
 // Keep sampling independent from animation. Only visible scrolling graphs need
 // a 20 fps heartbeat; settled bars retain the lower terminal repaint cost.
+// Keep the heartbeat running while the Help overlay is open because the modal
+// leaves surrounding graphs visible behind it.
 fn redraw_interval(loading: bool, state: &ui::UiState) -> Duration {
     if loading {
         Duration::from_millis(100)
-    } else if (state.graph_animation_visible.get() || state.bar_animations.is_active())
-        && !state.show_help
-    {
+    } else if state.graph_animation_visible.get() || state.bar_animations.is_active() {
         Duration::from_millis(50)
     } else {
         Duration::from_millis(500)
@@ -466,13 +466,13 @@ mod tests {
     }
 
     #[test]
-    fn help_and_loading_override_the_graph_animation_heartbeat() {
+    fn help_overlay_keeps_graph_animation_smooth_while_loading_uses_splash_cadence() {
         let mut state = ui::UiState::default();
         assert_eq!(redraw_interval(false, &state), Duration::from_millis(500));
         state.graph_animation_visible.set(true);
         assert_eq!(redraw_interval(false, &state), Duration::from_millis(50));
         state.show_help = true;
-        assert_eq!(redraw_interval(false, &state), Duration::from_millis(500));
+        assert_eq!(redraw_interval(false, &state), Duration::from_millis(50));
         assert_eq!(redraw_interval(true, &state), Duration::from_millis(100));
     }
 }

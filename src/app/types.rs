@@ -386,6 +386,7 @@ pub struct ConnRateHistory {
     pub rx: VecDeque<u64>,
     pub tx: VecDeque<u64>,
     pub(super) timestamps: VecDeque<Instant>,
+    pub(super) sample_count: u64,
     pub(super) scroll: GraphScroll,
     pub(super) rx_scale: GraphScale,
     pub(super) tx_scale: GraphScale,
@@ -494,6 +495,7 @@ impl ConnRateHistory {
         self.timestamps.push_back(now);
         self.rx.push_back(rx);
         self.tx.push_back(tx);
+        self.sample_count = self.sample_count.saturating_add(1);
         self.rx_scale
             .update_peak(self.rx.iter().copied().max().unwrap_or(0));
         self.tx_scale
@@ -504,6 +506,7 @@ impl ConnRateHistory {
 #[derive(Debug, Clone)]
 pub struct ConnRateHistorySnapshot {
     pub scroll_fraction: f64,
+    pub sample_count: u64,
     pub rx: Vec<u64>,
     pub tx: Vec<u64>,
     pub recent_average: Option<(f64, f64)>,
