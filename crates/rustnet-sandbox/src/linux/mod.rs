@@ -48,6 +48,11 @@ mod landlock;
 use crate::{SandboxConfig, SandboxMode, SandboxReport, SandboxStatus, drop_root_step};
 
 #[cfg(feature = "landlock")]
+pub(crate) fn probe_landlock_abi() -> Option<u8> {
+    landlock::probe_abi()
+}
+
+#[cfg(feature = "landlock")]
 pub(crate) fn is_landlock_available() -> bool {
     landlock::is_available()
 }

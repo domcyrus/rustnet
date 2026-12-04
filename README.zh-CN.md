@@ -54,13 +54,7 @@ Windows 还需要安装 [Npcap](https://npcap.com)（自 v1.7.0 起支持默认�
 
 ## 快速开始
 
-抓包需要按平台配置权限。运行以下命令检查当前主机的权限与能力支持，并获取对应平台的配置建议：
-
-```bash
-rustnet --doctor
-```
-
-随后启动终端界面：
+抓包需要按平台配置权限。完成对应平台的权限配置后，启动终端界面：
 
 ```bash
 # Linux（使用 setcap 配置 capabilities 后，或使用 sudo）：
@@ -97,7 +91,7 @@ sudo rustnet
 ## 文档
 
 - [安装](INSTALL.zh-CN.md)：平台支持、权限配置、静态二进制与故障排查
-- [使用](USAGE.zh-CN.md)：操作、过滤、`--doctor`、无界面自动化与抓包导出
+- [使用](USAGE.zh-CN.md)：操作、过滤、无界面自动化与抓包导出
 - [安全](SECURITY.zh-CN.md)：沙箱与权限管理
 - [架构](ARCHITECTURE.zh-CN.md)：各平台后端与性能
 - [Kubernetes 与容器](KUBERNETES.zh-CN.md)：Pod/容器归属识别与抓包导出
@@ -107,7 +101,7 @@ sudo rustnet
 
 ### 发布与兼容性说明
 
-- **文档版本：** 演示 GIF 和截图均对应 v1.8.0（录制使用隔离 Linux 环境中生成的流量，并通过 eBPF `fentry`/`fexit` 识别进程）。`main` 分支文档可能包含[尚未发布的变更](CHANGELOG.md#unreleased)（例如 `--doctor`）。使用已发布版本时，请参阅对应标签文档（如 [v1.8.0 文档](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.zh-CN.md)），并运行 `rustnet --version` 与 `rustnet --help` 确认选项。
+- **文档版本：** 演示 GIF 和截图均对应 v1.8.0（录制使用隔离 Linux 环境中生成的流量，并通过 eBPF `fentry`/`fexit` 识别进程）。`main` 分支链接的指南可能包含[尚未发布的变更](CHANGELOG.md#unreleased)。使用已发布版本时，请参阅对应标签文档（如 [v1.8.0 文档](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.zh-CN.md)），并运行 `rustnet --version` 与 `rustnet --help` 确认选项。
 - **Unix 输出安全（v1.7.0+）：** RustNet 在 Unix 上要求输出目录可信，并以独占方式创建诊断日志。
 - **ARM DEB 软件包（v1.7.0+）：** 修复了 ARM DEB 与旧版 glibc 及 Debian 13 time64 库的兼容性；详见[安装指南](INSTALL.zh-CN.md#debianubuntu-deb-packages)。
 - **Windows Npcap（v1.7.0+）：** 自 v1.7.0 起支持 Npcap 默认设置；v1.6.0 需要启用“WinPcap API compatible mode”。

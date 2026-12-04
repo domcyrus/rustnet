@@ -144,7 +144,9 @@ Builds compiled with the optional `kubernetes` feature (including the official D
 
 ### Environment Diagnostics (`--doctor`)
 
-Run `rustnet --doctor` to inspect whether packet capture, optimal process attribution (`eBPF`/`PKTAP`/`ETW`/`sockstat`), platform sandboxing, `config.toml`, and optional GeoIP databases are ready on the current host without opening a live capture:
+> **Unreleased (`main` only).**
+
+Run `rustnet --doctor` to inspect whether packet capture, optimal process attribution (`eBPF`/`PKTAP`/`ETW`/`sockstat`), platform sandboxing (including `--sandbox-strict`), `config.toml`, and optional GeoIP databases are ready on the current host without opening a live capture:
 
 ```bash
 # Human-readable environment report (exits 0 if capture is ready, 1 if blocked)

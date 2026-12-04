@@ -276,6 +276,23 @@ pub(crate) fn drop_root_step(
     })
 }
 
+/// Probe the highest Landlock ABI tier the running Linux kernel supports for
+/// RustNet's sandbox policy without restricting the current process.
+///
+/// Returns `None` when Landlock is compiled out, unsupported, or disabled in
+/// the kernel.
+#[cfg(target_os = "linux")]
+pub fn probe_landlock_abi() -> Option<u8> {
+    #[cfg(feature = "landlock")]
+    {
+        linux::probe_landlock_abi()
+    }
+    #[cfg(not(feature = "landlock"))]
+    {
+        None
+    }
+}
+
 /// Report whether the running Linux kernel supports Landlock without
 /// restricting the current process.
 #[cfg(target_os = "linux")]

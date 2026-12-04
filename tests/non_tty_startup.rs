@@ -290,3 +290,41 @@ fn doctor_runs_without_a_terminal_and_emits_valid_json() {
     assert_eq!(report["ready"].as_bool(), Some(output.status.success()));
     assert!(report["checks"].as_array().is_some_and(|c| !c.is_empty()));
 }
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn doctor_reports_not_ready_and_exits_nonzero_for_missing_interface() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rustnet"))
+        .args([
+            "--doctor",
+            "--doctor-format",
+            "json",
+            "-i",
+            "rustnet_nonexistent_iface_999",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("rustnet --doctor should start");
+
+    assert!(
+        !output.status.success(),
+        "missing requested interface must make --doctor exit nonzero"
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("doctor json output should parse cleanly");
+    assert_eq!(report["ready"].as_bool(), Some(false));
+    let iface_check = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "capture_interface")
+        .expect("capture_interface check should be present");
+    assert_eq!(iface_check["status"], "fail");
+}

@@ -246,7 +246,7 @@ RustNet 已收录在 Void Linux 官方 **XBPS** 仓库中：
 sudo xbps-install -S rustnet
 ```
 
-安装完成后，可运行 `rustnet --doctor` 检查抓包权限并查看适用于当前系统的 `setcap` 建议命令。
+安装完成后，请授予 Linux capabilities（`sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' /usr/bin/rustnet`）或使用 `sudo rustnet` 运行，详见[权限配置](#permissions-setup)。
 
 #### Nix / NixOS
 
@@ -640,7 +640,7 @@ docker run --rm ghcr.io/domcyrus/rustnet:latest --help
 
 RustNet 需要提升的特权来捕获网络数据包，因为在所有现代操作系统上，访问网络接口进行数据包捕获是一项特权操作。本章节解释如何在不同平台上正确授予这些权限。
 
-> **快速检查：** 可随时运行 `rustnet --doctor`（或 `rustnet --doctor --doctor-format json`）检查当前主机的抓包权限、默认网络接口、进程归属方式（`eBPF`/`PKTAP`/`ETW`）、沙箱状态、配置文件及 GeoIP 数据库。
+> **快速检查（尚未发布，仅 `main` 分支）：** 在开发版中，可运行 `rustnet --doctor`（或 `rustnet --doctor --doctor-format json`）检查当前主机的抓包权限、默认网络接口、进程归属方式（`eBPF`/`PKTAP`/`ETW`）、沙箱状态、配置文件及 GeoIP 数据库。
 
 > ### **安全优势：Linux 上的只读网络访问**
 >

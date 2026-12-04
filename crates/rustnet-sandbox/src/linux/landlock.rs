@@ -34,8 +34,8 @@
 
 use anyhow::{Context, Result};
 use landlock::{
-    ABI, Access, AccessFs, AccessNet, BitFlags, LandlockStatus, NetPort, PathBeneath, PathFd,
-    Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
+    ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, LandlockStatus, NetPort,
+    PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
 };
 use std::path::Path;
 
@@ -126,12 +126,60 @@ fn abi_version(abi: ABI) -> u8 {
     }
 }
 
-/// Check if Landlock is available by attempting to create a minimal ruleset.
-pub(super) fn is_available() -> bool {
-    Ruleset::default()
-        .handle_access(AccessFs::Execute)
+/// Probe the highest Landlock ABI tier the running kernel actually supports
+/// for RustNet's policy, without restricting the current process.
+///
+/// Uses `CompatLevel::HardRequirement` so unsupported or disabled Landlock
+/// kernels fail the probe instead of silently succeeding via best-effort
+/// downgrade. Returns:
+/// - `Some(6)` when filesystem (`ABI_FS`), TCP network (ABI v4), and scope
+///   (`ABI_SCOPE`) restrictions are all supported
+/// - `Some(4)` when filesystem (`ABI_FS`) and TCP network restrictions are
+///   supported (scope unavailable)
+/// - `Some(1..=3)` when only earlier filesystem-only Landlock ABIs are
+///   supported
+/// - `None` when Landlock is unsupported or disabled in the kernel
+pub(super) fn probe_abi() -> Option<u8> {
+    let supports_v6 = Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(AccessFs::from_all(ABI_FS))
+        .and_then(|r| r.handle_access(AccessNet::BindTcp))
+        .and_then(|r| r.handle_access(AccessNet::ConnectTcp))
+        .and_then(|r| r.scope(Scope::from_all(ABI_SCOPE)))
         .and_then(|r| r.create())
-        .is_ok()
+        .is_ok();
+    if supports_v6 {
+        return Some(abi_version(ABI_SCOPE));
+    }
+
+    let supports_v4 = Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(AccessFs::from_all(ABI_FS))
+        .and_then(|r| r.handle_access(AccessNet::BindTcp))
+        .and_then(|r| r.handle_access(AccessNet::ConnectTcp))
+        .and_then(|r| r.create())
+        .is_ok();
+    if supports_v4 {
+        return Some(abi_version(ABI_FS));
+    }
+
+    for abi in [ABI::V3, ABI::V2, ABI::V1] {
+        let supported = Ruleset::default()
+            .set_compatibility(CompatLevel::HardRequirement)
+            .handle_access(AccessFs::from_all(abi))
+            .and_then(|r| r.create())
+            .is_ok();
+        if supported {
+            return Some(abi_version(abi));
+        }
+    }
+
+    None
+}
+
+/// Check if Landlock is supported and enabled by the running kernel.
+pub(super) fn is_available() -> bool {
+    probe_abi().is_some()
 }
 
 /// Apply Landlock restrictions based on configuration

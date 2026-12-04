@@ -54,13 +54,7 @@ Windows also requires [Npcap](https://npcap.com) (default settings are supported
 
 ## Quick Start
 
-Packet capture requires platform-specific permissions. Check what your host supports and see exact setup commands for your OS:
-
-```bash
-rustnet --doctor
-```
-
-Then start the TUI:
+Packet capture requires platform-specific permissions. After configuring permissions for your OS, start the TUI:
 
 ```bash
 # Linux (after granting capabilities with setcap, or with sudo):
@@ -97,7 +91,7 @@ On macOS, configuring BPF access also allows running without `sudo` (falling bac
 ## Documentation
 
 - [Installation](INSTALL.md): platforms, permissions, static binaries, and troubleshooting
-- [Usage](USAGE.md): controls, filtering, `--doctor`, headless automation, and capture exports
+- [Usage](USAGE.md): controls, filtering, headless automation, and capture exports
 - [Security](SECURITY.md): sandboxing and privilege management
 - [Architecture](ARCHITECTURE.md): platform backends and performance
 - [Kubernetes and containers](KUBERNETES.md): pod/container attribution and capture exports
@@ -107,7 +101,7 @@ On macOS, configuring BPF access also allows running without `sudo` (falling bac
 
 ### Release & compatibility notes
 
-- **Documentation version:** The demo GIF and screenshots show v1.8.0 (recorded with generated traffic in an isolated Linux environment using eBPF `fentry`/`fexit`). Guides on `main` may also describe [unreleased changes](CHANGELOG.md#unreleased) such as `--doctor`. For an installed release, use the matching tag (e.g. [v1.8.0 documentation](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.md)) and check `rustnet --version` / `rustnet --help`.
+- **Documentation version:** The demo GIF and screenshots show v1.8.0 (recorded with generated traffic in an isolated Linux environment using eBPF `fentry`/`fexit`). Guides linked from `main` may also describe [unreleased changes](CHANGELOG.md#unreleased). For an installed release, use the matching tag (e.g. [v1.8.0 documentation](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.md)) and check `rustnet --version` / `rustnet --help`.
 - **Unix output safety (v1.7.0+):** RustNet requires trusted directories for Unix output files and creates diagnostic logs exclusively.
 - **ARM DEB packages (v1.7.0+):** Fixes ARM DEB compatibility with older glibc and Debian 13's time64 libraries; see [INSTALL.md](INSTALL.md#debianubuntu-deb-packages).
 - **Windows Npcap (v1.7.0+):** Default Npcap settings are supported since v1.7.0; v1.6.0 requires "WinPcap API compatible mode".

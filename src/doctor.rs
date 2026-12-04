@@ -11,6 +11,19 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(test, target_os = "linux"))]
+const CAP_SETGID: u64 = 6;
+#[cfg(any(test, target_os = "linux"))]
+const CAP_SETUID: u64 = 7;
+#[cfg(any(test, target_os = "linux"))]
+const CAP_NET_RAW: u64 = 13;
+#[cfg(any(test, target_os = "linux"))]
+const CAP_SYS_ADMIN: u64 = 21;
+#[cfg(any(test, target_os = "linux"))]
+const CAP_PERFMON: u64 = 38;
+#[cfg(any(test, target_os = "linux"))]
+const CAP_BPF: u64 = 39;
+
 /// Output format for `--doctor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DoctorFormat {
@@ -39,6 +52,7 @@ pub struct DoctorOptions {
     pub geoip_city: Option<String>,
     pub no_geoip: bool,
     pub no_sandbox: bool,
+    pub sandbox_strict: bool,
     pub no_uid_drop: bool,
     #[cfg(feature = "kubernetes")]
     pub kubernetes_mode: String,
@@ -384,16 +398,133 @@ fn check_windows_npcap(npcap_error: Option<&str>) -> DoctorCheck {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn cap_is_set(mask: u64, bit: u64) -> bool {
+    (mask & (1u64 << bit)) != 0
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn evaluate_linux_capture_privileges(
+    is_root: bool,
+    cap_eff: Option<u64>,
+    in_container: bool,
+    nosuid_mount: Option<&str>,
+    exe_hint: &str,
+) -> DoctorCheck {
+    let Some(mask) = cap_eff else {
+        return DoctorCheck {
+            id: "capture_privileges",
+            category: "capture",
+            title: "Capture privileges",
+            status: CheckStatus::Warn,
+            summary: "Could not read effective capabilities from /proc/self/status".to_string(),
+            details: Vec::new(),
+            hints: Vec::new(),
+        };
+    };
+
+    if cap_is_set(mask, CAP_NET_RAW) {
+        let summary = if is_root {
+            "Packet capture allowed (root with CAP_NET_RAW)".to_string()
+        } else {
+            "Packet capture allowed (CAP_NET_RAW present)".to_string()
+        };
+        return DoctorCheck {
+            id: "capture_privileges",
+            category: "capture",
+            title: "Capture privileges",
+            status: CheckStatus::Ok,
+            summary,
+            details: Vec::new(),
+            hints: Vec::new(),
+        };
+    }
+
+    let mut details = vec!["CAP_NET_RAW capability (required for packet capture)".to_string()];
+    let mut hints = Vec::new();
+
+    if is_root {
+        if in_container {
+            hints.push(
+                "If running in Docker/Kubernetes, add capabilities:\n  \
+                 --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON --net=host --pid=host"
+                    .to_string(),
+            );
+        } else {
+            hints.push(
+                "Grant CAP_NET_RAW in the process capability set (UID 0 alone is not sufficient when capabilities are dropped)"
+                    .to_string(),
+            );
+        }
+        DoctorCheck {
+            id: "capture_privileges",
+            category: "capture",
+            title: "Capture privileges",
+            status: CheckStatus::Fail,
+            summary:
+                "Running as root (euid 0), but CAP_NET_RAW is missing from effective capabilities"
+                    .to_string(),
+            details,
+            hints,
+        }
+    } else {
+        if let Some(mount_point) = nosuid_mount {
+            details.push(format!(
+                "Binary is on a nosuid mount ({mount_point}); Linux ignores setcap file capabilities there"
+            ));
+        }
+        hints.push("Run with sudo: sudo rustnet".to_string());
+        hints.push(format!(
+            "Set capabilities (modern Linux 5.8+, with eBPF): sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' {exe_hint}"
+        ));
+        hints.push(format!(
+            "Set capabilities (packet capture only, no eBPF): sudo setcap 'cap_net_raw+eip' {exe_hint}"
+        ));
+        if in_container {
+            hints.push(
+                "If running in Docker, add these flags:\n  \
+                 --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON --net=host --pid=host"
+                    .to_string(),
+            );
+        }
+        DoctorCheck {
+            id: "capture_privileges",
+            category: "capture",
+            title: "Capture privileges",
+            status: CheckStatus::Fail,
+            summary: "Insufficient privileges for packet capture".to_string(),
+            details,
+            hints,
+        }
+    }
+}
+
 fn check_capture_privileges() -> DoctorCheck {
+    #[cfg(target_os = "linux")]
+    {
+        let is_root = network::privileges::effective_uid() == 0;
+        let cap_eff = read_linux_cap_eff();
+        let in_container = is_running_in_container();
+        let nosuid_mount = if is_root {
+            None
+        } else {
+            current_exe_nosuid_mount()
+        };
+        let exe_hint = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "$(which rustnet)".to_string());
+        return evaluate_linux_capture_privileges(
+            is_root,
+            cap_eff,
+            in_container,
+            nosuid_mount.as_deref(),
+            &exe_hint,
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
     match network::privileges::check_packet_capture_privileges() {
         Ok(status) if status.has_privileges => {
-            #[cfg(target_os = "linux")]
-            let summary = if network::privileges::effective_uid() == 0 {
-                "Packet capture allowed (root)".to_string()
-            } else {
-                "Packet capture allowed (CAP_NET_RAW present)".to_string()
-            };
-
             #[cfg(any(target_os = "macos", target_os = "freebsd"))]
             let summary = if network::privileges::effective_uid() == 0 {
                 "Packet capture allowed (root)".to_string()
@@ -404,12 +535,7 @@ fn check_capture_privileges() -> DoctorCheck {
             #[cfg(target_os = "windows")]
             let summary = "Packet capture device enumeration succeeded via Npcap".to_string();
 
-            #[cfg(not(any(
-                target_os = "linux",
-                target_os = "macos",
-                target_os = "windows",
-                target_os = "freebsd"
-            )))]
+            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "freebsd")))]
             let summary = "Packet capture privileges assumed available".to_string();
 
             DoctorCheck {
@@ -422,26 +548,15 @@ fn check_capture_privileges() -> DoctorCheck {
                 hints: Vec::new(),
             }
         }
-        Ok(status) => {
-            #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-            let mut details = status.missing;
-            #[cfg(target_os = "linux")]
-            if let Some(mount_point) = current_exe_nosuid_mount() {
-                details.push(format!(
-                    "Binary is on a nosuid mount ({mount_point}); Linux ignores setcap file capabilities there"
-                ));
-            }
-
-            DoctorCheck {
-                id: "capture_privileges",
-                category: "capture",
-                title: "Capture privileges",
-                status: CheckStatus::Fail,
-                summary: "Insufficient privileges for packet capture".to_string(),
-                details,
-                hints: status.instructions,
-            }
-        }
+        Ok(status) => DoctorCheck {
+            id: "capture_privileges",
+            category: "capture",
+            title: "Capture privileges",
+            status: CheckStatus::Fail,
+            summary: "Insufficient privileges for packet capture".to_string(),
+            details: status.missing,
+            hints: status.instructions,
+        },
         Err(err) => DoctorCheck {
             id: "capture_privileges",
             category: "capture",
@@ -572,9 +687,20 @@ fn check_process_attribution(opts: &DoctorOptions, privileges_ok: bool) -> Docto
     }
 }
 
-#[cfg(target_os = "linux")]
-fn check_linux_process_attribution() -> DoctorCheck {
-    if !cfg!(feature = "ebpf") {
+#[cfg(any(test, target_os = "linux"))]
+struct LinuxAttributionInput<'a> {
+    ebpf_compiled: bool,
+    is_root: bool,
+    cap_eff: Option<u64>,
+    has_btf: bool,
+    in_container: bool,
+    nosuid_mount: Option<&'a str>,
+    exe_hint: &'a str,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn evaluate_linux_process_attribution(input: &LinuxAttributionInput<'_>) -> DoctorCheck {
+    if !input.ebpf_compiled {
         return DoctorCheck {
             id: "process_attribution",
             category: "attribution",
@@ -586,29 +712,35 @@ fn check_linux_process_attribution() -> DoctorCheck {
         };
     }
 
-    let is_root = network::privileges::effective_uid() == 0;
-    let cap_eff = read_linux_cap_eff();
-    const CAP_SYS_ADMIN: u64 = 21;
-    const CAP_PERFMON: u64 = 38;
-    const CAP_BPF: u64 = 39;
-
-    let has_cap = |bit: u64| cap_eff.is_some_and(|v| (v & (1u64 << bit)) != 0);
-    let has_bpf = is_root || has_cap(CAP_BPF) || has_cap(CAP_SYS_ADMIN);
-    let has_perfmon = is_root || has_cap(CAP_PERFMON) || has_cap(CAP_SYS_ADMIN);
-    let has_btf = Path::new("/sys/kernel/btf/vmlinux").exists();
-
     let mut details = Vec::new();
     let mut hints = Vec::new();
 
-    if has_btf {
+    if input.has_btf {
         details.push("Kernel BTF: available (/sys/kernel/btf/vmlinux)".to_string());
     } else {
         details.push("Kernel BTF: unavailable (/sys/kernel/btf/vmlinux missing)".to_string());
     }
 
-    if !is_root
+    let Some(mask) = input.cap_eff else {
+        return DoctorCheck {
+            id: "process_attribution",
+            category: "attribution",
+            title: "Process attribution",
+            status: CheckStatus::Warn,
+            summary: "Could not read effective capabilities; eBPF availability unknown".to_string(),
+            details,
+            hints,
+        };
+    };
+
+    // Always inspect CapEff directly, even for UID 0 (containers frequently
+    // run as uid 0 without CAP_BPF / CAP_PERFMON).
+    let has_bpf = cap_is_set(mask, CAP_BPF) || cap_is_set(mask, CAP_SYS_ADMIN);
+    let has_perfmon = cap_is_set(mask, CAP_PERFMON) || cap_is_set(mask, CAP_SYS_ADMIN);
+
+    if !input.is_root
         && (!has_bpf || !has_perfmon)
-        && let Some(mount_point) = current_exe_nosuid_mount()
+        && let Some(mount_point) = input.nosuid_mount
     {
         details.push(format!(
             "Binary is on a nosuid mount ({mount_point}); file capabilities are ignored by the kernel"
@@ -619,7 +751,7 @@ fn check_linux_process_attribution() -> DoctorCheck {
         );
     }
 
-    if has_bpf && has_perfmon && has_btf {
+    if has_bpf && has_perfmon && input.has_btf {
         DoctorCheck {
             id: "process_attribution",
             category: "attribution",
@@ -632,7 +764,7 @@ fn check_linux_process_attribution() -> DoctorCheck {
         }
     } else {
         let mut reasons = Vec::new();
-        if !has_btf {
+        if !input.has_btf {
             reasons.push("kernel BTF missing");
         }
         if !has_bpf && !has_perfmon {
@@ -644,12 +776,24 @@ fn check_linux_process_attribution() -> DoctorCheck {
         }
 
         if !has_bpf || !has_perfmon {
-            let exe = std::env::current_exe()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "$(which rustnet)".to_string());
-            hints.push(format!(
-                "Enable eBPF without root: sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' {exe}"
-            ));
+            if input.is_root {
+                if input.in_container {
+                    hints.push(
+                        "Enable eBPF in containers by adding --cap-add=BPF --cap-add=PERFMON"
+                            .to_string(),
+                    );
+                } else {
+                    hints.push(
+                        "Grant CAP_BPF and CAP_PERFMON to enable eBPF process attribution"
+                            .to_string(),
+                    );
+                }
+            } else {
+                hints.push(format!(
+                    "Enable eBPF without root: sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' {}",
+                    input.exe_hint
+                ));
+            }
         }
 
         DoctorCheck {
@@ -662,6 +806,32 @@ fn check_linux_process_attribution() -> DoctorCheck {
             hints,
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn check_linux_process_attribution() -> DoctorCheck {
+    let is_root = network::privileges::effective_uid() == 0;
+    let cap_eff = read_linux_cap_eff();
+    let has_btf = Path::new("/sys/kernel/btf/vmlinux").exists();
+    let in_container = is_running_in_container();
+    let nosuid_mount = if is_root {
+        None
+    } else {
+        current_exe_nosuid_mount()
+    };
+    let exe_hint = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "$(which rustnet)".to_string());
+
+    evaluate_linux_process_attribution(&LinuxAttributionInput {
+        ebpf_compiled: cfg!(feature = "ebpf"),
+        is_root,
+        cap_eff,
+        has_btf,
+        in_container,
+        nosuid_mount: nosuid_mount.as_deref(),
+        exe_hint: &exe_hint,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -703,7 +873,16 @@ fn check_macos_process_attribution(opts: &DoctorOptions, privileges_ok: bool) ->
     }
 
     if is_root {
-        details.push("Root privileges are dropped after PKTAP initialization".to_string());
+        if opts.no_sandbox {
+            details.push(
+                "Root privileges retained because --no-sandbox disables post-init UID drop"
+                    .to_string(),
+            );
+        } else if opts.no_uid_drop {
+            details.push("Root privileges retained because --no-uid-drop is set".to_string());
+        } else {
+            details.push("Root privileges are dropped after PKTAP initialization".to_string());
+        }
         DoctorCheck {
             id: "process_attribution",
             category: "attribution",
@@ -793,8 +972,325 @@ fn check_freebsd_process_attribution() -> DoctorCheck {
     }
 }
 
-fn check_sandbox(opts: &DoctorOptions) -> DoctorCheck {
-    if opts.no_sandbox {
+#[cfg(any(test, target_os = "linux"))]
+struct LinuxSandboxInput {
+    no_sandbox: bool,
+    sandbox_strict: bool,
+    no_uid_drop: bool,
+    landlock_compiled: bool,
+    landlock_abi: Option<u8>,
+    is_root: bool,
+    cap_eff: Option<u64>,
+    drop_target: Option<(u32, u32)>,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn evaluate_linux_sandbox(input: &LinuxSandboxInput) -> DoctorCheck {
+    if input.no_sandbox {
+        let mut details = Vec::new();
+        if input.is_root {
+            details.push("Root UID drop is skipped when --no-sandbox is set".to_string());
+        }
+        return DoctorCheck {
+            id: "sandbox",
+            category: "security",
+            title: "Sandboxing",
+            status: CheckStatus::Warn,
+            summary: "Disabled by --no-sandbox (PR_SET_NO_NEW_PRIVS still applies)".to_string(),
+            details,
+            hints: Vec::new(),
+        };
+    }
+
+    let mut details = Vec::new();
+    let mut hints = Vec::new();
+
+    if input.is_root {
+        if input.no_uid_drop {
+            details
+                .push("Root UID drop disabled by --no-uid-drop (process stays uid 0)".to_string());
+        } else {
+            let Some((uid, gid)) = input.drop_target else {
+                return DoctorCheck {
+                    id: "sandbox",
+                    category: "security",
+                    title: "Sandboxing",
+                    status: CheckStatus::Fail,
+                    summary: "Post-init root UID/GID drop target could not be resolved".to_string(),
+                    details,
+                    hints: vec![
+                        "Pass --no-uid-drop only if retaining root is explicitly required"
+                            .to_string(),
+                    ],
+                };
+            };
+
+            if let Some(mask) = input.cap_eff {
+                let has_setuid = cap_is_set(mask, CAP_SETUID);
+                let has_setgid = cap_is_set(mask, CAP_SETGID);
+                if !has_setuid || !has_setgid {
+                    let missing = match (has_setuid, has_setgid) {
+                        (false, false) => "CAP_SETUID and CAP_SETGID",
+                        (false, true) => "CAP_SETUID",
+                        (true, false) => "CAP_SETGID",
+                        (true, true) => unreachable!(),
+                    };
+                    details.push(format!(
+                        "Resolved drop target uid {uid} gid {gid}, but effective capabilities lack {missing}"
+                    ));
+                    return DoctorCheck {
+                        id: "sandbox",
+                        category: "security",
+                        title: "Sandboxing",
+                        status: CheckStatus::Fail,
+                        summary: format!(
+                            "Post-init root UID/GID drop will fail ({missing} missing)"
+                        ),
+                        details,
+                        hints: vec![
+                            "Grant CAP_SETUID and CAP_SETGID, or run with --no-uid-drop to keep uid 0"
+                                .to_string(),
+                        ],
+                    };
+                }
+            }
+
+            details.push(format!("Post-init root drop target: uid {uid} gid {gid}"));
+        }
+    }
+
+    if !input.landlock_compiled {
+        let status = if input.sandbox_strict {
+            CheckStatus::Fail
+        } else {
+            CheckStatus::Warn
+        };
+        let summary = if input.sandbox_strict {
+            "Strict sandbox requested, but RustNet was built without Landlock support".to_string()
+        } else {
+            "Built without landlock feature (PR_SET_NO_NEW_PRIVS still applies)".to_string()
+        };
+        return DoctorCheck {
+            id: "sandbox",
+            category: "security",
+            title: "Sandboxing",
+            status,
+            summary,
+            details,
+            hints,
+        };
+    }
+
+    match input.landlock_abi {
+        None => {
+            let status = if input.sandbox_strict {
+                CheckStatus::Fail
+            } else {
+                CheckStatus::Warn
+            };
+            let summary = if input.sandbox_strict {
+                "Strict sandbox requires Landlock ABI v6+, but Landlock is unavailable on this kernel"
+                    .to_string()
+            } else {
+                "Landlock unavailable on this kernel (requires Linux 5.13+ with Landlock LSM)"
+                    .to_string()
+            };
+            if input.sandbox_strict {
+                hints.push(
+                    "Omit --sandbox-strict for best-effort sandboxing, or enable Landlock on Linux 6.12+"
+                        .to_string(),
+                );
+            }
+            DoctorCheck {
+                id: "sandbox",
+                category: "security",
+                title: "Sandboxing",
+                status,
+                summary,
+                details,
+                hints,
+            }
+        }
+        Some(abi) if abi < 6 => {
+            let scope_note = if abi < 4 {
+                format!(
+                    "Landlock ABI v{abi} supports filesystem rules only (TCP network requires ABI v4+, scope requires ABI v6+)"
+                )
+            } else {
+                format!(
+                    "Landlock ABI v{abi} supports filesystem + TCP network rules (scope restrictions require ABI v6+ / Linux 6.12+)"
+                )
+            };
+            details.push(scope_note);
+
+            if input.sandbox_strict {
+                hints.push(
+                    "Omit --sandbox-strict for partial Landlock enforcement, or run on Linux 6.12+ (Landlock ABI v6+)"
+                        .to_string(),
+                );
+                DoctorCheck {
+                    id: "sandbox",
+                    category: "security",
+                    title: "Sandboxing",
+                    status: CheckStatus::Fail,
+                    summary: format!(
+                        "Strict sandbox requires full Landlock ABI v6+ enforcement (kernel supports ABI v{abi})"
+                    ),
+                    details,
+                    hints,
+                }
+            } else {
+                DoctorCheck {
+                    id: "sandbox",
+                    category: "security",
+                    title: "Sandboxing",
+                    status: CheckStatus::Warn,
+                    summary: format!(
+                        "Partial Linux Landlock enforcement available (ABI v{abi}; full strict policy needs ABI v6+)"
+                    ),
+                    details,
+                    hints,
+                }
+            }
+        }
+        Some(abi) => {
+            if input.is_root && input.no_uid_drop {
+                DoctorCheck {
+                    id: "sandbox",
+                    category: "security",
+                    title: "Sandboxing",
+                    status: CheckStatus::Warn,
+                    summary: format!(
+                        "Linux Landlock ABI v{abi} (filesystem, TCP network, and scope) + capability drops available; root UID drop disabled (--no-uid-drop)"
+                    ),
+                    details,
+                    hints,
+                }
+            } else {
+                DoctorCheck {
+                    id: "sandbox",
+                    category: "security",
+                    title: "Sandboxing",
+                    status: CheckStatus::Ok,
+                    summary: format!(
+                        "Linux Landlock ABI v{abi} (filesystem, TCP network, and scope) + capability drops available"
+                    ),
+                    details,
+                    hints,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+struct MacosSandboxInput {
+    no_sandbox: bool,
+    sandbox_strict: bool,
+    no_uid_drop: bool,
+    seatbelt_compiled: bool,
+    is_root: bool,
+    drop_target: Option<(u32, u32)>,
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn evaluate_macos_sandbox(input: &MacosSandboxInput) -> DoctorCheck {
+    if input.no_sandbox {
+        let mut details = Vec::new();
+        if input.is_root {
+            details.push("Root UID drop is skipped when --no-sandbox is set".to_string());
+        }
+        return DoctorCheck {
+            id: "sandbox",
+            category: "security",
+            title: "Sandboxing",
+            status: CheckStatus::Warn,
+            summary: "Disabled by --no-sandbox".to_string(),
+            details,
+            hints: Vec::new(),
+        };
+    }
+
+    let mut details = Vec::new();
+    if input.is_root {
+        if input.no_uid_drop {
+            details
+                .push("Root UID drop disabled by --no-uid-drop (process stays uid 0)".to_string());
+        } else if let Some((uid, gid)) = input.drop_target {
+            details.push(format!("Post-init root drop target: uid {uid} gid {gid}"));
+        } else {
+            return DoctorCheck {
+                id: "sandbox",
+                category: "security",
+                title: "Sandboxing",
+                status: CheckStatus::Fail,
+                summary: "Post-init root UID/GID drop target could not be resolved".to_string(),
+                details,
+                hints: Vec::new(),
+            };
+        }
+    }
+
+    if !input.seatbelt_compiled {
+        let status = if input.sandbox_strict {
+            CheckStatus::Fail
+        } else {
+            CheckStatus::Warn
+        };
+        let summary = if input.sandbox_strict {
+            "Strict sandbox requested, but RustNet was built without macOS Seatbelt support"
+                .to_string()
+        } else {
+            "Built without macos-sandbox feature".to_string()
+        };
+        return DoctorCheck {
+            id: "sandbox",
+            category: "security",
+            title: "Sandboxing",
+            status,
+            summary,
+            details,
+            hints: Vec::new(),
+        };
+    }
+
+    if input.is_root && input.no_uid_drop {
+        DoctorCheck {
+            id: "sandbox",
+            category: "security",
+            title: "Sandboxing",
+            status: CheckStatus::Warn,
+            summary: "macOS Seatbelt profile available; root UID drop disabled (--no-uid-drop)"
+                .to_string(),
+            details,
+            hints: Vec::new(),
+        }
+    } else if input.is_root {
+        DoctorCheck {
+            id: "sandbox",
+            category: "security",
+            title: "Sandboxing",
+            status: CheckStatus::Ok,
+            summary: "macOS Seatbelt profile + post-init root UID drop available".to_string(),
+            details,
+            hints: Vec::new(),
+        }
+    } else {
+        DoctorCheck {
+            id: "sandbox",
+            category: "security",
+            title: "Sandboxing",
+            status: CheckStatus::Ok,
+            summary: "macOS Seatbelt profile available (running as non-root)".to_string(),
+            details,
+            hints: Vec::new(),
+        }
+    }
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn evaluate_windows_sandbox(no_sandbox: bool) -> DoctorCheck {
+    if no_sandbox {
         return DoctorCheck {
             id: "sandbox",
             category: "security",
@@ -806,71 +1302,77 @@ fn check_sandbox(opts: &DoctorOptions) -> DoctorCheck {
         };
     }
 
-    let mut details = Vec::new();
+    DoctorCheck {
+        id: "sandbox",
+        category: "security",
+        title: "Sandboxing",
+        status: CheckStatus::Ok,
+        summary: "Windows token privilege removal + Job Object child-process restriction available"
+            .to_string(),
+        details: vec![
+            "Note: Windows sandboxing does not restrict filesystem/network ACLs or drop Administrator group membership"
+                .to_string(),
+        ],
+        hints: Vec::new(),
+    }
+}
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
-    if network::privileges::effective_uid() == 0 {
-        if opts.no_uid_drop {
-            details.push("Root UID drop disabled by --no-uid-drop".to_string());
-        } else if let Some(target) = rustnet_sandbox::privdrop::resolve_drop_target() {
-            details.push(format!(
-                "Post-init root drop target: uid {} gid {}",
-                target.uid, target.gid
-            ));
-        } else {
-            details.push("Post-init root drop target could not be resolved".to_string());
+#[cfg(any(test, target_os = "freebsd"))]
+fn evaluate_freebsd_sandbox(
+    no_sandbox: bool,
+    sandbox_strict: bool,
+    no_uid_drop: bool,
+    is_root: bool,
+    drop_target: Option<(u32, u32)>,
+) -> DoctorCheck {
+    if no_sandbox {
+        let mut details = Vec::new();
+        if is_root {
+            details.push("Root UID drop is skipped when --no-sandbox is set".to_string());
         }
+        return DoctorCheck {
+            id: "sandbox",
+            category: "security",
+            title: "Sandboxing",
+            status: CheckStatus::Warn,
+            summary: "Disabled by --no-sandbox".to_string(),
+            details,
+            hints: Vec::new(),
+        };
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        if !cfg!(feature = "landlock") {
-            return DoctorCheck {
-                id: "sandbox",
-                category: "security",
-                title: "Sandboxing",
-                status: CheckStatus::Warn,
-                summary: "Built without landlock feature (PR_SET_NO_NEW_PRIVS still applies)"
-                    .to_string(),
-                details,
-                hints: Vec::new(),
-            };
-        }
+    let mut details = Vec::new();
+    if sandbox_strict {
+        details.push(
+            "FreeBSD currently enforces post-init root UID drop only (Capsicum is planned)"
+                .to_string(),
+        );
+    }
 
-        if rustnet_sandbox::is_landlock_available() {
-            DoctorCheck {
-                id: "sandbox",
-                category: "security",
-                title: "Sandboxing",
-                status: CheckStatus::Ok,
-                summary: "Linux Landlock + capability drops available".to_string(),
-                details,
-                hints: Vec::new(),
-            }
-        } else {
+    if is_root {
+        if no_uid_drop {
+            details
+                .push("Root UID drop disabled by --no-uid-drop (process stays uid 0)".to_string());
             DoctorCheck {
                 id: "sandbox",
                 category: "security",
                 title: "Sandboxing",
                 status: CheckStatus::Warn,
                 summary:
-                    "Landlock unavailable on this kernel (requires Linux 5.13+ with Landlock LSM)"
+                    "No FreeBSD sandbox yet (Capsicum planned); root UID drop disabled (--no-uid-drop)"
                         .to_string(),
                 details,
                 hints: Vec::new(),
             }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if cfg!(feature = "macos-sandbox") {
+        } else if let Some((uid, gid)) = drop_target {
+            details.push(format!("Post-init root drop target: uid {uid} gid {gid}"));
             DoctorCheck {
                 id: "sandbox",
                 category: "security",
                 title: "Sandboxing",
-                status: CheckStatus::Ok,
-                summary: "macOS Seatbelt profile + root UID drop available".to_string(),
+                status: CheckStatus::Info,
+                summary: "Post-init root UID drop available (full Capsicum sandboxing is planned)"
+                    .to_string(),
                 details,
                 hints: Vec::new(),
             }
@@ -879,38 +1381,89 @@ fn check_sandbox(opts: &DoctorOptions) -> DoctorCheck {
                 id: "sandbox",
                 category: "security",
                 title: "Sandboxing",
-                status: CheckStatus::Warn,
-                summary: "Built without macos-sandbox feature".to_string(),
+                status: CheckStatus::Fail,
+                summary: "Post-init root UID/GID drop target could not be resolved".to_string(),
                 details,
                 hints: Vec::new(),
             }
         }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        DoctorCheck {
-            id: "sandbox",
-            category: "security",
-            title: "Sandboxing",
-            status: CheckStatus::Ok,
-            summary: "Windows token privilege reduction + Job Object sandbox available".to_string(),
-            details,
-            hints: Vec::new(),
-        }
-    }
-
-    #[cfg(target_os = "freebsd")]
-    {
+    } else {
         DoctorCheck {
             id: "sandbox",
             category: "security",
             title: "Sandboxing",
             status: CheckStatus::Info,
-            summary: "Root UID drop available (full Capsicum sandboxing is planned)".to_string(),
+            summary: "No FreeBSD sandbox yet (Capsicum planned; running as non-root)".to_string(),
             details,
             hints: Vec::new(),
         }
+    }
+}
+
+fn check_sandbox(opts: &DoctorOptions) -> DoctorCheck {
+    #[cfg(target_os = "linux")]
+    {
+        let is_root = network::privileges::effective_uid() == 0;
+        let drop_target = if is_root && !opts.no_uid_drop {
+            rustnet_sandbox::privdrop::resolve_drop_target().map(|t| (t.uid, t.gid))
+        } else {
+            None
+        };
+        let landlock_abi = if opts.no_sandbox {
+            None
+        } else {
+            rustnet_sandbox::probe_landlock_abi()
+        };
+        evaluate_linux_sandbox(&LinuxSandboxInput {
+            no_sandbox: opts.no_sandbox,
+            sandbox_strict: opts.sandbox_strict,
+            no_uid_drop: opts.no_uid_drop,
+            landlock_compiled: cfg!(feature = "landlock"),
+            landlock_abi,
+            is_root,
+            cap_eff: read_linux_cap_eff(),
+            drop_target,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let is_root = network::privileges::effective_uid() == 0;
+        let drop_target = if is_root && !opts.no_uid_drop {
+            rustnet_sandbox::privdrop::resolve_drop_target().map(|t| (t.uid, t.gid))
+        } else {
+            None
+        };
+        evaluate_macos_sandbox(&MacosSandboxInput {
+            no_sandbox: opts.no_sandbox,
+            sandbox_strict: opts.sandbox_strict,
+            no_uid_drop: opts.no_uid_drop,
+            seatbelt_compiled: cfg!(feature = "macos-sandbox"),
+            is_root,
+            drop_target,
+        })
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        evaluate_windows_sandbox(opts.no_sandbox)
+    }
+
+    #[cfg(target_os = "freebsd")]
+    {
+        let is_root = network::privileges::effective_uid() == 0;
+        let drop_target = if is_root && !opts.no_uid_drop {
+            rustnet_sandbox::privdrop::resolve_drop_target().map(|t| (t.uid, t.gid))
+        } else {
+            None
+        };
+        evaluate_freebsd_sandbox(
+            opts.no_sandbox,
+            opts.sandbox_strict,
+            opts.no_uid_drop,
+            is_root,
+            drop_target,
+        )
     }
 
     #[cfg(not(any(
@@ -920,13 +1473,14 @@ fn check_sandbox(opts: &DoctorOptions) -> DoctorCheck {
         target_os = "freebsd"
     )))]
     {
+        let _ = opts;
         DoctorCheck {
             id: "sandbox",
             category: "security",
             title: "Sandboxing",
             status: CheckStatus::Info,
             summary: "Sandboxing is not implemented on this platform".to_string(),
-            details,
+            details: Vec::new(),
             hints: Vec::new(),
         }
     }
@@ -1253,9 +1807,203 @@ mod tests {
     fn parse_cap_eff_extracts_hex_capability_mask() {
         let status = "Name:\trustnet\nCapPrm:\t0000000000002000\nCapEff:\t000000c000002000\n";
         let mask = parse_cap_eff_from_status(status).expect("CapEff should parse");
-        assert_ne!(mask & (1u64 << 13), 0); // CAP_NET_RAW
-        assert_ne!(mask & (1u64 << 38), 0); // CAP_PERFMON
-        assert_ne!(mask & (1u64 << 39), 0); // CAP_BPF
+        assert!(cap_is_set(mask, CAP_NET_RAW));
+        assert!(cap_is_set(mask, CAP_PERFMON));
+        assert!(cap_is_set(mask, CAP_BPF));
+    }
+
+    #[test]
+    fn linux_uid0_without_cap_net_raw_fails_capture_readiness() {
+        let check =
+            evaluate_linux_capture_privileges(true, Some(0), true, None, "/usr/bin/rustnet");
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(check.summary.contains("CAP_NET_RAW"));
+        assert!(!DoctorReport::from_checks(vec![check]).ready);
+    }
+
+    #[test]
+    fn linux_uid0_with_cap_net_raw_passes_capture_but_warns_without_bpf_caps() {
+        let mask = 1u64 << CAP_NET_RAW;
+        let capture =
+            evaluate_linux_capture_privileges(true, Some(mask), true, None, "/usr/bin/rustnet");
+        assert_eq!(capture.status, CheckStatus::Ok);
+
+        let attribution = evaluate_linux_process_attribution(&LinuxAttributionInput {
+            ebpf_compiled: true,
+            is_root: true,
+            cap_eff: Some(mask),
+            has_btf: true,
+            in_container: true,
+            nosuid_mount: None,
+            exe_hint: "/usr/bin/rustnet",
+        });
+        assert_eq!(attribution.status, CheckStatus::Warn);
+        assert!(attribution.summary.contains("CAP_BPF"));
+        assert!(DoctorReport::from_checks(vec![capture, attribution]).ready);
+    }
+
+    #[test]
+    fn linux_sandbox_fails_when_uid0_cannot_drop_root() {
+        let cap_without_setuid = 1u64 << CAP_NET_RAW;
+        let check = evaluate_linux_sandbox(&LinuxSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: false,
+            no_uid_drop: false,
+            landlock_compiled: true,
+            landlock_abi: Some(6),
+            is_root: true,
+            cap_eff: Some(cap_without_setuid),
+            drop_target: Some((1000, 1000)),
+        });
+        assert_eq!(check.status, CheckStatus::Fail);
+        assert!(check.summary.contains("CAP_SETUID"));
+        assert!(!DoctorReport::from_checks(vec![check]).ready);
+    }
+
+    #[test]
+    fn linux_sandbox_honors_strict_mode_and_landlock_abi() {
+        let drop_caps = (1u64 << CAP_SETUID) | (1u64 << CAP_SETGID);
+
+        // Missing Landlock: Warn in best-effort, Fail in strict mode.
+        let best_effort_missing = evaluate_linux_sandbox(&LinuxSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: false,
+            no_uid_drop: false,
+            landlock_compiled: true,
+            landlock_abi: None,
+            is_root: false,
+            cap_eff: Some(0),
+            drop_target: None,
+        });
+        assert_eq!(best_effort_missing.status, CheckStatus::Warn);
+
+        let strict_missing = evaluate_linux_sandbox(&LinuxSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: true,
+            no_uid_drop: false,
+            landlock_compiled: true,
+            landlock_abi: None,
+            is_root: false,
+            cap_eff: Some(0),
+            drop_target: None,
+        });
+        assert_eq!(strict_missing.status, CheckStatus::Fail);
+        assert!(!DoctorReport::from_checks(vec![strict_missing]).ready);
+
+        // Partial Landlock (ABI v4: no scope v6): Warn in best-effort, Fail in strict mode.
+        let best_effort_partial = evaluate_linux_sandbox(&LinuxSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: false,
+            no_uid_drop: false,
+            landlock_compiled: true,
+            landlock_abi: Some(4),
+            is_root: false,
+            cap_eff: Some(0),
+            drop_target: None,
+        });
+        assert_eq!(best_effort_partial.status, CheckStatus::Warn);
+
+        let strict_partial = evaluate_linux_sandbox(&LinuxSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: true,
+            no_uid_drop: false,
+            landlock_compiled: true,
+            landlock_abi: Some(4),
+            is_root: false,
+            cap_eff: Some(0),
+            drop_target: None,
+        });
+        assert_eq!(strict_partial.status, CheckStatus::Fail);
+        assert!(!DoctorReport::from_checks(vec![strict_partial]).ready);
+
+        // Full Landlock (ABI v6) + drop caps: Ok in strict mode.
+        let strict_full = evaluate_linux_sandbox(&LinuxSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: true,
+            no_uid_drop: false,
+            landlock_compiled: true,
+            landlock_abi: Some(6),
+            is_root: true,
+            cap_eff: Some(drop_caps),
+            drop_target: Some((1000, 1000)),
+        });
+        assert_eq!(strict_full.status, CheckStatus::Ok);
+        assert!(DoctorReport::from_checks(vec![strict_full]).ready);
+
+        // --no-uid-drop as root must warn rather than claim root drop.
+        let no_uid_drop = evaluate_linux_sandbox(&LinuxSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: false,
+            no_uid_drop: true,
+            landlock_compiled: true,
+            landlock_abi: Some(6),
+            is_root: true,
+            cap_eff: Some(0),
+            drop_target: None,
+        });
+        assert_eq!(no_uid_drop.status, CheckStatus::Warn);
+        assert!(no_uid_drop.summary.contains("--no-uid-drop"));
+    }
+
+    #[test]
+    fn macos_sandbox_honors_strict_mode_and_does_not_overstate_uid_drop() {
+        let strict_missing = evaluate_macos_sandbox(&MacosSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: true,
+            no_uid_drop: false,
+            seatbelt_compiled: false,
+            is_root: false,
+            drop_target: None,
+        });
+        assert_eq!(strict_missing.status, CheckStatus::Fail);
+
+        let non_root = evaluate_macos_sandbox(&MacosSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: true,
+            no_uid_drop: false,
+            seatbelt_compiled: true,
+            is_root: false,
+            drop_target: None,
+        });
+        assert_eq!(non_root.status, CheckStatus::Ok);
+        assert!(!non_root.summary.contains("root UID drop"));
+
+        let root_no_drop = evaluate_macos_sandbox(&MacosSandboxInput {
+            no_sandbox: false,
+            sandbox_strict: false,
+            no_uid_drop: true,
+            seatbelt_compiled: true,
+            is_root: true,
+            drop_target: None,
+        });
+        assert_eq!(root_no_drop.status, CheckStatus::Warn);
+        assert!(root_no_drop.summary.contains("--no-uid-drop"));
+    }
+
+    #[test]
+    fn windows_and_freebsd_sandbox_report_limitations_accurately() {
+        let win_default = evaluate_windows_sandbox(false);
+        assert_eq!(win_default.status, CheckStatus::Ok);
+        assert!(
+            win_default
+                .details
+                .iter()
+                .any(|d| d.contains("does not restrict filesystem/network"))
+        );
+        assert_eq!(evaluate_windows_sandbox(true).status, CheckStatus::Warn);
+
+        let fbsd_root_drop = evaluate_freebsd_sandbox(false, true, false, true, Some((1000, 1000)));
+        assert_eq!(fbsd_root_drop.status, CheckStatus::Info);
+        assert!(
+            fbsd_root_drop
+                .details
+                .iter()
+                .any(|d| d.contains("Capsicum is planned"))
+        );
+
+        let fbsd_root_no_drop = evaluate_freebsd_sandbox(false, false, true, true, None);
+        assert_eq!(fbsd_root_no_drop.status, CheckStatus::Warn);
+        assert!(fbsd_root_no_drop.summary.contains("--no-uid-drop"));
     }
 
     #[test]

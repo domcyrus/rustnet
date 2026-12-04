@@ -54,13 +54,7 @@ Windows では [Npcap](https://npcap.com) も必要です（v1.7.0 以降はデ�
 
 ## クイックスタート
 
-パケットキャプチャにはプラットフォームに応じた権限設定が必要です。まずは現在の環境と必要な設定を確認できます:
-
-```bash
-rustnet --doctor
-```
-
-確認後、TUI を起動します:
+パケットキャプチャにはプラットフォームに応じた権限設定が必要です。権限を設定したあと、TUI を起動します:
 
 ```bash
 # Linux（setcap でケーパビリティを設定した後、または sudo で実行）:
@@ -104,14 +98,14 @@ macOS で BPF へのアクセスを設定すれば `sudo` なしでも実行で�
 以下の詳細ガイドは英語版です。各ガイドの先頭から簡体字中国語版にも移動できます。
 
 - [インストール](INSTALL.md)：対応プラットフォーム、権限設定、静的バイナリ、トラブルシューティング
-- [使用方法の詳細](USAGE.md)：全オプション、`--doctor`、フィルター、自動化、キャプチャの出力
+- [使用方法の詳細](USAGE.md)：全オプション、フィルター、自動化、キャプチャの出力
 - [セキュリティ](SECURITY.md)：サンドボックスと権限管理
 - [アーキテクチャ](ARCHITECTURE.md)：プラットフォーム別の実装と性能
 - [変更履歴](CHANGELOG.md)：リリース済みおよび今後の変更
 
 ### リリースと互換性に関する注意
 
-- **ドキュメントの対象バージョン:** デモ GIF とスクリーンショットは v1.8.0 のものです（隔離した Linux 環境で生成した通信を eBPF `fentry`/`fexit` で記録しています）。`main` ブランチのドキュメントには `--doctor` など[未リリースの変更](CHANGELOG.md#unreleased)が含まれる場合があります。インストール済みリリースを使う場合は該当タグのドキュメント（例: [v1.8.0 のドキュメント](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.ja.md)）を参照し、`rustnet --version` と `rustnet --help` を確認してください。
+- **ドキュメントの対象バージョン:** デモ GIF とスクリーンショットは v1.8.0 のものです（隔離した Linux 環境で生成した通信を eBPF `fentry`/`fexit` で記録しています）。`main` からリンクされるガイドには[未リリースの変更](CHANGELOG.md#unreleased)が含まれる場合があります。インストール済みリリースを使う場合は該当タグのドキュメント（例: [v1.8.0 のドキュメント](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.ja.md)）を参照し、`rustnet --version` と `rustnet --help` を確認してください。
 - **Unix の出力安全性（v1.7.0 以降）:** Unix の出力先に信頼できるディレクトリが必要で、診断ログは排他的に新規作成されます。
 - **ARM DEB パッケージ（v1.7.0 以降）:** 古い glibc および Debian 13 の time64 ライブラリとの互換性を修正しています。詳細は [INSTALL.md](INSTALL.md#debianubuntu-deb-packages) を参照してください。
 - **Windows Npcap（v1.7.0 以降）:** v1.7.0 以降はデフォルト設定に対応しています。v1.6.0 では「WinPcap API compatible mode」が必要です。

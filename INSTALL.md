@@ -246,7 +246,7 @@ RustNet is included in the official Void Linux **XBPS** repository:
 sudo xbps-install -S rustnet
 ```
 
-After installation, run `rustnet --doctor` to verify capture permissions and see the recommended `setcap` command for your system.
+After installation, grant Linux capabilities (`sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' /usr/bin/rustnet`) or run with `sudo rustnet`. See [Permissions Setup](#permissions-setup) for details.
 
 #### Nix / NixOS
 
@@ -649,7 +649,7 @@ Host networking (`--net=host`) is recommended for monitoring all interfaces.
 
 RustNet requires elevated privileges to capture network packets because accessing network interfaces for packet capture is a privileged operation on all modern operating systems. This section explains how to properly grant these permissions on different platforms.
 
-> **Quick check:** Run `rustnet --doctor` (or `rustnet --doctor --doctor-format json`) at any time to inspect capture privileges, default interface selection, process attribution (`eBPF`/`PKTAP`/`ETW`), sandboxing, config, and GeoIP databases on your host.
+> **Quick check (unreleased, `main` only):** On development builds, run `rustnet --doctor` (or `rustnet --doctor --doctor-format json`) to inspect capture privileges, default interface selection, process attribution (`eBPF`/`PKTAP`/`ETW`), sandboxing, config, and GeoIP databases on your host.
 
 > ### **Security Advantage: Read-Only Network Access on Linux**
 >

@@ -55,6 +55,7 @@ pub fn run() -> Result<()> {
             geoip_city: matches.get_one::<String>("geoip-city").cloned(),
             no_geoip: matches.get_flag("no-geoip"),
             no_sandbox: matches.get_flag("no-sandbox"),
+            sandbox_strict: matches.get_flag("sandbox-strict"),
             no_uid_drop: {
                 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
                 {
