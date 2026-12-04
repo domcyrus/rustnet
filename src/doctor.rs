@@ -513,13 +513,13 @@ fn check_capture_privileges() -> DoctorCheck {
         let exe_hint = std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "$(which rustnet)".to_string());
-        return evaluate_linux_capture_privileges(
+        evaluate_linux_capture_privileges(
             is_root,
             cap_eff,
             in_container,
             nosuid_mount.as_deref(),
             &exe_hint,
-        );
+        )
     }
 
     #[cfg(not(target_os = "linux"))]
