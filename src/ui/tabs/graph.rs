@@ -342,7 +342,10 @@ fn draw_traffic_chart(
     let (rx_ceiling, tx_ceiling) = braille_graph::rate_ceilings(
         rx,
         tx,
-        (history.rx_graph_ceiling(), history.tx_graph_ceiling()),
+        (
+            history.rx_graph_ceiling_for_window(window),
+            history.tx_graph_ceiling_for_window(window),
+        ),
     );
     let average = history.recent_average();
     if mirrored {
@@ -459,6 +462,8 @@ fn draw_connection_lifecycle(
         ])
         .split(waves_area);
     let window = graph_window.sample_window(history.capacity());
+    let scroll =
+        braille_graph::WaveScroll::new(history.scroll_fraction(), window, history.sample_count());
     let opened = history.get_opened_sparkline_data(window);
     let closed = history.get_closed_sparkline_data(window);
     draw_lifecycle_wave(
@@ -467,10 +472,8 @@ fn draw_connection_lifecycle(
         &opened,
         "OPENED",
         LifecycleWaveOptions {
-            max_val: history.opened_graph_ceiling(),
-            frac: history.scroll_fraction(),
-            window,
-            sample_count: history.sample_count(),
+            max_val: history.opened_graph_ceiling_for_window(window),
+            scroll,
             wave: theme::special_wave,
         },
     );
@@ -480,10 +483,8 @@ fn draw_connection_lifecycle(
         &closed,
         "CLOSED",
         LifecycleWaveOptions {
-            max_val: history.closed_graph_ceiling(),
-            frac: history.scroll_fraction(),
-            window,
-            sample_count: history.sample_count(),
+            max_val: history.closed_graph_ceiling_for_window(window),
+            scroll,
             wave: theme::muted_wave,
         },
     );
@@ -491,9 +492,7 @@ fn draw_connection_lifecycle(
 
 struct LifecycleWaveOptions {
     max_val: f64,
-    frac: f64,
-    window: usize,
-    sample_count: u64,
+    scroll: braille_graph::WaveScroll,
     wave: fn(f64) -> Color,
 }
 
@@ -542,9 +541,7 @@ fn draw_lifecycle_wave(
         graph_area.width as usize,
         graph_area.height as usize,
         options.max_val.max(1.0),
-        options.frac,
-        options.window,
-        options.sample_count,
+        options.scroll,
         options.wave,
     );
     f.render_widget(Paragraph::new(lines), graph_area);
@@ -1128,18 +1125,22 @@ mod tests {
 
     #[test]
     fn w_key_toggles_between_sixty_and_thirty_second_graph_windows() {
+        use std::time::{Duration, Instant};
+
         use crate::network::types::ConnectionLifecycleSample;
         use crate::test_support::test_app;
         use crate::ui::test_support::{empty_ctx, render};
 
         let app = test_app();
         let mut history = TrafficHistory::new(120);
-        // Old spike outside the newest 30s (60 samples), quiet recent traffic.
+        let now = Instant::now();
+        // Old spike 54.5s ago (outside the newest 30s), quiet recent traffic.
         for i in 0..120 {
+            let timestamp = now - Duration::from_millis((119 - i) as u64 * 500);
             let rx = if i == 10 { 65_536 } else { 4_096 };
-            history.add_sample_with_lifecycle(
-                rx,
-                1_024,
+            history.add_sample_at(
+                timestamp,
+                Some((rx, 1_024)),
                 ConnectionLifecycleSample::default(),
                 0,
                 0,
@@ -1159,6 +1160,7 @@ mod tests {
         assert!(sixty.contains("60s · B/s"), "{sixty}");
         assert!(sixty.contains("-60s"), "{sixty}");
         assert!(sixty.contains("peak 64.00 KiB/s"), "{sixty}");
+        assert!(sixty.contains("64Ki│"), "{sixty}");
 
         let regions = ClickableRegions::default();
         let w_key = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
@@ -1175,6 +1177,8 @@ mod tests {
             "{thirty}"
         );
         assert!(thirty.contains("peak  4.00 KiB/s"), "{thirty}");
+        assert!(thirty.contains("4Ki│"), "{thirty}");
+        assert!(!thirty.contains("64Ki│"), "{thirty}");
 
         // Compact non-Traffic sections leave `w` unclaimed.
         ui_state.graph_compact.set(true);

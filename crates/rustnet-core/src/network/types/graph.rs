@@ -99,7 +99,7 @@ impl GraphScale {
             .unwrap_or(u64::MAX)
     }
 
-    fn ceiling_at(&self, now: Instant) -> f64 {
+    pub fn ceiling_at(&self, now: Instant) -> f64 {
         let progress = now
             .saturating_duration_since(self.transition_started)
             .as_secs_f64()
@@ -109,7 +109,7 @@ impl GraphScale {
         self.transition_from + (self.target as f64 - self.transition_from) * eased
     }
 
-    fn update_peak_at(&mut self, peak: u64, now: Instant) {
+    pub fn update_peak_at(&mut self, peak: u64, now: Instant) {
         let target = self.target_for_peak(peak);
         if target >= self.target {
             self.lower_since = None;
@@ -188,6 +188,32 @@ impl GraphScroll {
     }
 }
 
+#[derive(Debug, Clone)]
+struct TrafficWindowScales {
+    rx: GraphScale,
+    tx: GraphScale,
+    opened: GraphScale,
+    closed: GraphScale,
+}
+
+impl TrafficWindowScales {
+    fn new() -> Self {
+        Self {
+            rx: GraphScale::default(),
+            tx: GraphScale::default(),
+            opened: GraphScale::new(10),
+            closed: GraphScale::new(10),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.rx.reset();
+        self.tx.reset();
+        self.opened.reset();
+        self.closed.reset();
+    }
+}
+
 /// Ring buffer for aggregate traffic history (used for graphs)
 #[derive(Debug, Clone)]
 pub struct TrafficHistory {
@@ -199,6 +225,7 @@ pub struct TrafficHistory {
     tx_scale: GraphScale,
     opened_scale: GraphScale,
     closed_scale: GraphScale,
+    half_window_scales: TrafficWindowScales,
 }
 
 const OPENED_RATE_SMOOTHING_SAMPLES: usize = 3;
@@ -215,6 +242,7 @@ impl TrafficHistory {
             tx_scale: GraphScale::default(),
             opened_scale: GraphScale::new(10),
             closed_scale: GraphScale::new(10),
+            half_window_scales: TrafficWindowScales::new(),
         }
     }
 
@@ -240,6 +268,26 @@ impl TrafficHistory {
     /// Record capture metrics even when interface byte counters are unavailable.
     pub fn add_sample(
         &mut self,
+        traffic: Option<(u64, u64)>,
+        lifecycle: ConnectionLifecycleSample,
+        packets_per_sec: u64,
+        retransmits_per_sec: u64,
+        avg_rtt_ms: Option<f64>,
+    ) {
+        self.add_sample_at(
+            Instant::now(),
+            traffic,
+            lifecycle,
+            packets_per_sec,
+            retransmits_per_sec,
+            avg_rtt_ms,
+        );
+    }
+
+    /// Record capture metrics stamped at `timestamp`.
+    pub fn add_sample_at(
+        &mut self,
+        timestamp: Instant,
         traffic: Option<(u64, u64)>,
         lifecycle: ConnectionLifecycleSample,
         packets_per_sec: u64,
@@ -295,7 +343,6 @@ impl TrafficHistory {
             true,
         );
 
-        let timestamp = Instant::now();
         self.scroll.record_at(timestamp);
         let sample = TrafficSample {
             timestamp,
@@ -320,27 +367,48 @@ impl TrafficHistory {
         }
         self.samples.push_back(sample);
         self.sample_count = self.sample_count.saturating_add(1);
-        let picks: [fn(&TrafficSample) -> u64; 2] = [
-            |sample| sample.smoothed_opened_connections_per_sec_tenths,
-            |sample| sample.smoothed_closed_connections_per_sec_tenths,
-        ];
-        let mut peaks = [0u64; 2];
-        for sample in &self.samples {
-            for (peak, pick) in peaks.iter_mut().zip(picks) {
-                *peak = (*peak).max(pick(sample));
-            }
+
+        let (rx_peak, tx_peak, opened_peak, closed_peak) = self.window_peaks(self.max_samples);
+        self.rx_scale.update_peak_at(rx_peak, timestamp);
+        self.tx_scale.update_peak_at(tx_peak, timestamp);
+        self.opened_scale.update_peak_at(opened_peak, timestamp);
+        self.closed_scale.update_peak_at(closed_peak, timestamp);
+
+        let half_window = (self.max_samples / 2).max(2);
+        let (rx_half, tx_half, opened_half, closed_half) = self.window_peaks(half_window);
+        self.half_window_scales
+            .rx
+            .update_peak_at(rx_half, timestamp);
+        self.half_window_scales
+            .tx
+            .update_peak_at(tx_half, timestamp);
+        self.half_window_scales
+            .opened
+            .update_peak_at(opened_half, timestamp);
+        self.half_window_scales
+            .closed
+            .update_peak_at(closed_half, timestamp);
+    }
+
+    fn window_peaks(&self, window: usize) -> (u64, u64, u64, u64) {
+        let skip_all = self.samples.len().saturating_sub(window);
+        let (mut opened_peak, mut closed_peak) = (0u64, 0u64);
+        for sample in self.samples.iter().skip(skip_all) {
+            opened_peak = opened_peak.max(sample.smoothed_opened_connections_per_sec_tenths);
+            closed_peak = closed_peak.max(sample.smoothed_closed_connections_per_sec_tenths);
         }
-        let (rx_peak, tx_peak) = self.traffic_samples().fold((0, 0), |(rx, tx), sample| {
-            (
-                rx.max(sample.rx_bytes_per_sec),
-                tx.max(sample.tx_bytes_per_sec),
-            )
-        });
-        let [opened_peak, closed_peak] = peaks;
-        self.rx_scale.update_peak(rx_peak);
-        self.tx_scale.update_peak(tx_peak);
-        self.opened_scale.update_peak(opened_peak);
-        self.closed_scale.update_peak(closed_peak);
+        let traffic = self.traffic_samples();
+        let skip_traffic = traffic.len().saturating_sub(window);
+        let (rx_peak, tx_peak) =
+            traffic
+                .skip(skip_traffic)
+                .fold((0u64, 0u64), |(rx, tx), sample| {
+                    (
+                        rx.max(sample.rx_bytes_per_sec),
+                        tx.max(sample.tx_bytes_per_sec),
+                    )
+                });
+        (rx_peak, tx_peak, opened_peak, closed_peak)
     }
 
     /// Get the latest packets/sec value, or 0 if no samples
@@ -374,6 +442,32 @@ impl TrafficHistory {
 
     pub fn closed_graph_ceiling(&self) -> f64 {
         self.closed_scale.ceiling()
+    }
+
+    /// Stabilized RX ceiling for a zoomed sample window (tracks the half-window
+    /// peak independently when `window <= capacity / 2`).
+    pub fn rx_graph_ceiling_for_window(&self, window: usize) -> f64 {
+        self.scale_for_window(window, &self.rx_scale, &self.half_window_scales.rx)
+    }
+
+    pub fn tx_graph_ceiling_for_window(&self, window: usize) -> f64 {
+        self.scale_for_window(window, &self.tx_scale, &self.half_window_scales.tx)
+    }
+
+    pub fn opened_graph_ceiling_for_window(&self, window: usize) -> f64 {
+        self.scale_for_window(window, &self.opened_scale, &self.half_window_scales.opened)
+    }
+
+    pub fn closed_graph_ceiling_for_window(&self, window: usize) -> f64 {
+        self.scale_for_window(window, &self.closed_scale, &self.half_window_scales.closed)
+    }
+
+    fn scale_for_window(&self, window: usize, full: &GraphScale, half: &GraphScale) -> f64 {
+        if window <= (self.max_samples / 2).max(2) {
+            half.ceiling()
+        } else {
+            full.ceiling()
+        }
     }
 
     /// Continuous progress relative to the newest sample.
@@ -535,6 +629,7 @@ impl TrafficHistory {
         self.tx_scale.reset();
         self.opened_scale.reset();
         self.closed_scale.reset();
+        self.half_window_scales.reset();
     }
 }
 
@@ -938,5 +1033,42 @@ mod tests {
         assert_eq!(history.get_raw_traffic_data().0.len(), 3);
         history.clear();
         assert_eq!(history.sample_count(), 0);
+    }
+
+    #[test]
+    fn half_window_scales_decay_after_old_burst_leaves_thirty_second_window() {
+        let mut history = TrafficHistory::new(120);
+        let now = Instant::now();
+        for i in 0..120 {
+            let timestamp = now - Duration::from_millis((119 - i) as u64 * 500);
+            let is_old_burst = i == 10; // 54.5s ago: inside 60s, well outside 30s
+            history.add_sample_at(
+                timestamp,
+                Some(if is_old_burst {
+                    (65_536, 32_768)
+                } else {
+                    (4_096, 2_048)
+                }),
+                ConnectionLifecycleSample {
+                    active: 5,
+                    retained: 1,
+                    opened_per_sec_tenths: if is_old_burst { 200 } else { 10 },
+                    closed_per_sec_tenths: if is_old_burst { 200 } else { 10 },
+                },
+                100,
+                0,
+                None,
+            );
+        }
+        // Full 60s window retains the old burst on every channel.
+        assert_eq!(history.rx_graph_ceiling_for_window(120), 65_536.0);
+        assert_eq!(history.tx_graph_ceiling_for_window(120), 32_768.0);
+        assert!(history.opened_graph_ceiling_for_window(120) >= 64.0);
+        assert!(history.closed_graph_ceiling_for_window(120) >= 16.0);
+        // Zoomed 30s window has already decayed down to recent traffic.
+        assert_eq!(history.rx_graph_ceiling_for_window(60), 4_096.0);
+        assert_eq!(history.tx_graph_ceiling_for_window(60), 2_048.0);
+        assert_eq!(history.opened_graph_ceiling_for_window(60), 16.0);
+        assert_eq!(history.closed_graph_ceiling_for_window(60), 16.0);
     }
 }

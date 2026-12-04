@@ -709,6 +709,8 @@ impl App {
                 sample_count: history.sample_count,
                 rx_graph_ceiling: history.rx_scale.ceiling(),
                 tx_graph_ceiling: history.tx_scale.ceiling(),
+                rx_graph_ceiling_30s: history.rx_scale_30s.ceiling(),
+                tx_graph_ceiling_30s: history.tx_scale_30s.ceiling(),
             })
     }
 
@@ -1050,14 +1052,10 @@ impl App {
     #[cfg(test)]
     pub(crate) fn set_connection_rates_for_test(&self, conn: &Connection, rates: &[(u64, u64)]) {
         let mut history = super::types::ConnRateHistory::default();
-        for &(rx, tx) in rates {
-            history.push_for_generation(conn.created_at, rx, tx, 120);
-        }
         let now = std::time::Instant::now();
-        history.scroll = crate::network::types::GraphScroll::default();
-        for (index, time) in history.timestamps.iter_mut().enumerate() {
-            *time = now - Duration::from_millis((rates.len() - 1 - index) as u64 * 500);
-            history.scroll.record_at(*time);
+        for (index, &(rx, tx)) in rates.iter().enumerate() {
+            let time = now - Duration::from_millis((rates.len() - 1 - index) as u64 * 500);
+            history.push_for_generation_at(conn.created_at, time, rx, tx, 120);
         }
         self.conn_rate_history
             .write()

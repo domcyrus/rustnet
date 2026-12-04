@@ -1790,11 +1790,17 @@ fn draw_traffic(
     };
     let rx_graph_ceiling = history.as_ref().map_or_else(
         || fallback_rx[0].max(1024) as f64,
-        |history| history.rx_graph_ceiling,
+        |history| match graph_window {
+            crate::ui::GraphWindow::SixtySeconds => history.rx_graph_ceiling,
+            crate::ui::GraphWindow::ThirtySeconds => history.rx_graph_ceiling_30s,
+        },
     );
     let tx_graph_ceiling = history.as_ref().map_or_else(
         || fallback_tx[0].max(1024) as f64,
-        |history| history.tx_graph_ceiling,
+        |history| match graph_window {
+            crate::ui::GraphWindow::SixtySeconds => history.tx_graph_ceiling,
+            crate::ui::GraphWindow::ThirtySeconds => history.tx_graph_ceiling_30s,
+        },
     );
 
     let rx_total = format_bytes(conn.bytes_received);
@@ -2216,6 +2222,7 @@ mod window_size_tests {
         assert!(sixty.contains("Traffic Statistics · 60s · B/s"), "{sixty}");
         assert!(sixty.contains("-60s"), "{sixty}");
         assert!(sixty.contains("peak 64.00 KiB/s"), "{sixty}");
+        assert!(sixty.contains("64Ki│"), "{sixty}");
 
         let regions = ClickableRegions::default();
         let w_key = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
@@ -2233,6 +2240,8 @@ mod window_size_tests {
             "{thirty}"
         );
         assert!(thirty.contains("peak  4.00 KiB/s"), "{thirty}");
+        assert!(thirty.contains("4Ki│"), "{thirty}");
+        assert!(!thirty.contains("64Ki│"), "{thirty}");
 
         // Compact non-Traffic sections leave `w` unclaimed.
         ui_state.details_compact.set(true);

@@ -195,6 +195,25 @@ fn curve_at(samples: &[u64], pos: f64) -> f64 {
 ///
 /// Each row is one solid-colored `Line`; `row_color` maps `intensity`
 /// (1.0 at the crest row, →0 at the base) to a gradient color.
+/// Horizontal scroll position and monotonic sample anchor shared by scrolling
+/// braille waves so crests shift whole dots without resampling.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::ui) struct WaveScroll {
+    pub frac: f64,
+    pub window: usize,
+    pub sample_count: u64,
+}
+
+impl WaveScroll {
+    pub(in crate::ui) fn new(frac: f64, window: usize, sample_count: u64) -> Self {
+        Self {
+            frac,
+            window,
+            sample_count,
+        }
+    }
+}
+
 pub(in crate::ui) fn render(
     samples: &[u64],
     width: usize,
@@ -209,9 +228,7 @@ pub(in crate::ui) fn render(
         width,
         height,
         max_val,
-        frac,
-        window,
-        samples.len() as u64,
+        WaveScroll::new(frac, window, samples.len() as u64),
         row_color,
     )
 }
@@ -219,15 +236,12 @@ pub(in crate::ui) fn render(
 /// Like [`render`], but anchors the horizontal dot grid to the monotonic
 /// `sample_count` of a rolling history buffer so crests shift left by whole
 /// braille dots across both inter-sample frames and ring-buffer rollovers.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::ui) fn render_scrolled(
     samples: &[u64],
     width: usize,
     height: usize,
     max_val: f64,
-    frac: f64,
-    window: usize,
-    sample_count: u64,
+    scroll: WaveScroll,
     row_color: impl Fn(f64) -> ratatui::style::Color,
 ) -> Vec<Line<'static>> {
     render_wave(
@@ -236,9 +250,9 @@ pub(in crate::ui) fn render_scrolled(
         height,
         WaveGeometry {
             max_val,
-            frac,
-            window,
-            sample_count,
+            frac: scroll.frac,
+            window: scroll.window,
+            sample_count: scroll.sample_count,
             scale: WaveScale::Shaped,
             orientation: WaveOrientation::Up,
         },
@@ -1303,9 +1317,14 @@ mod tests {
         new.push(77);
 
         let render_plain = |s: &[u64], frac: f64, sample_count: u64| -> Vec<String> {
-            render_scrolled(s, 30, 2, 100.0, frac, 60, sample_count, |_| {
-                ratatui::style::Color::Reset
-            })
+            render_scrolled(
+                s,
+                30,
+                2,
+                100.0,
+                WaveScroll::new(frac, 60, sample_count),
+                |_| ratatui::style::Color::Reset,
+            )
             .into_iter()
             .map(|l| l.spans.iter().map(|sp| sp.content.clone()).collect())
             .collect()

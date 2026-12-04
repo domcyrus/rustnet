@@ -16,6 +16,7 @@
 //! [view]
 //! group_by_process = true
 //! mirrored_traffic_graph = true
+//! graph_window = "30s"
 //! rate_unit = "bits"
 //! ```
 //!

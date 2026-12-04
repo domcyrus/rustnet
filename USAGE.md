@@ -432,6 +432,11 @@ group_by_process = true
 `rate_unit = "bits"` under `[view]` in `config.toml`. Pressing `r` in Overview
 resets view settings, including the graph layout, to their configured values.
 
+**Unreleased (`main` branch).** To start Graph and Details with the zoomed 30-second
+traffic window instead of 60 seconds, set `graph_window = "30s"` under `[view]` in
+`config.toml` (valid values: `"60s"` default, `"30s"`). Pressing `r` in Overview
+restores this setting alongside the other `[view]` defaults.
+
 For an optional Help shadow, add `[ui]` with `popup_shadow = true` to the same
 config file (default: `false`). `NO_COLOR` or `--no-color` disables the shadow.
 
@@ -588,6 +593,11 @@ Missing counters leave RX/TX plots unavailable until sampling resumes.
 **Available since v1.8.0.** Graph defaults to a mirrored traffic chart. RX rises above the
 shared time axis and TX extends below it. While Traffic is visible, press `m`
 to switch between mirrored and split layouts for the current session.
+
+**Unreleased (`main` branch).** While Traffic is visible on **Graph** or **Details**,
+press `w` to toggle the scrolling window between `60s` (default) and a zoomed `30s`
+view. Each window tracks its own peak readout and automatic linear vertical scale
+so recent traffic is not flattened by older bursts outside the `30s` view.
 
 Graph and Details preserve sampled bursts on independent automatic linear RX/TX
 scales in the active rate unit (defaulting to binary bytes per second: `B/s`,

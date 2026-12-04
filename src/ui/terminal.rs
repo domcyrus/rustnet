@@ -15,25 +15,49 @@ use ratatui::layout::{Position, Size};
 
 pub type Terminal<B> = RatatuiTerminal<B>;
 
-/// Buffer capacity for one full terminal frame so `flush()` lands in a single
-/// `write(2)` syscall rather than splitting across Rust stdout's 1 KiB line buffer.
+/// Buffer capacity for terminal frames so typical updates land in a single
+/// `write(2)` syscall rather than splitting across Rust stdout's 1 KiB line
+/// buffer (full redraws exceeding 64 KiB may still flush in multiple writes).
 const FRAME_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Whether the terminal accepts ANSI escape sequences for DEC Mode 2026
+/// synchronized updates. Always true on Unix; on Windows, legacy Console Host
+/// falls back to WinAPI for cursor/color commands while printing raw ANSI
+/// sequences literally, so gate Mode 2026 on Crossterm's ANSI check.
+fn supports_synchronized_updates() -> bool {
+    #[cfg(windows)]
+    {
+        crossterm::ansi_support::supports_ansi()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
 
 /// Buffered [`CrosstermBackend`] wrapper that brackets non-empty frame diffs
 /// with DEC Mode 2026 synchronized updates (`BeginSynchronizedUpdate` /
-/// `EndSynchronizedUpdate`). Terminals that support Mode 2026 composite the
-/// entire frame atomically (no mid-frame tearing); terminals that do not
-/// silently ignore the private mode sequence. Empty diffs emit zero bytes.
+/// `EndSynchronizedUpdate`) when the terminal supports ANSI escape sequences.
+/// Terminals that support Mode 2026 composite the frame atomically (no
+/// mid-frame tearing); ANSI-capable terminals that do not silently ignore the
+/// private mode sequence, and legacy Windows consoles skip the markers
+/// entirely. Empty diffs emit zero bytes.
 pub struct SynchronizedBackend<W: Write> {
     inner: CrosstermBackend<BufWriter<W>>,
+    sync_supported: bool,
     sync_active: bool,
     cursor_hidden: bool,
 }
 
 impl<W: Write> SynchronizedBackend<W> {
     pub fn new(writer: W) -> Self {
+        Self::with_synchronized_updates(writer, supports_synchronized_updates())
+    }
+
+    fn with_synchronized_updates(writer: W, sync_supported: bool) -> Self {
         Self {
             inner: CrosstermBackend::new(BufWriter::with_capacity(FRAME_BUFFER_BYTES, writer)),
+            sync_supported,
             sync_active: false,
             cursor_hidden: false,
         }
@@ -50,7 +74,7 @@ impl<W: Write> Backend for SynchronizedBackend<W> {
         let Some(first) = content.next() else {
             return Ok(());
         };
-        if !self.sync_active {
+        if self.sync_supported && !self.sync_active {
             queue!(self.inner, BeginSynchronizedUpdate)?;
             self.sync_active = true;
         }
@@ -170,13 +194,22 @@ where
 /// called from the panic hook since we are already unwinding.
 fn restore_terminal_raw() -> Result<()> {
     crossterm::terminal::disable_raw_mode()?;
-    crossterm::execute!(
-        std::io::stdout(),
-        EndSynchronizedUpdate,
-        crossterm::terminal::LeaveAlternateScreen,
-        crossterm::event::DisableMouseCapture,
-        crossterm::cursor::Show
-    )?;
+    if supports_synchronized_updates() {
+        crossterm::execute!(
+            std::io::stdout(),
+            EndSynchronizedUpdate,
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::event::DisableMouseCapture,
+            crossterm::cursor::Show
+        )?;
+    } else {
+        crossterm::execute!(
+            std::io::stdout(),
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::event::DisableMouseCapture,
+            crossterm::cursor::Show
+        )?;
+    }
     Ok(())
 }
 
@@ -223,7 +256,7 @@ mod tests {
     #[test]
     fn non_empty_diff_is_bracketed_by_synchronized_update() {
         let buf = SharedBuf::default();
-        let mut backend = SynchronizedBackend::new(buf.clone());
+        let mut backend = SynchronizedBackend::with_synchronized_updates(buf.clone(), true);
         let cell = Cell::new("⣿");
         backend.draw(std::iter::once((0, 0, &cell))).unwrap();
         backend.hide_cursor().unwrap();
@@ -241,5 +274,18 @@ mod tests {
         backend.hide_cursor().unwrap();
         backend.flush().unwrap();
         assert!(buf.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn synchronized_markers_are_omitted_without_ansi_support() {
+        let buf = SharedBuf::default();
+        let mut backend = SynchronizedBackend::with_synchronized_updates(buf.clone(), false);
+        let cell = Cell::new("⣿");
+        backend.draw(std::iter::once((0, 0, &cell))).unwrap();
+        backend.flush().unwrap();
+        let output = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(!output.contains("\x1b[?2026h"), "{output:?}");
+        assert!(!output.contains("\x1b[?2026l"), "{output:?}");
+        assert!(output.contains("⣿"), "{output:?}");
     }
 }

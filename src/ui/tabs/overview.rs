@@ -1511,24 +1511,20 @@ fn mini_wave_ceiling(samples: &[u64], visible_window: usize) -> f64 {
 fn mini_wave(
     samples: &[u64],
     width: u16,
-    frac: f64,
-    window: usize,
-    sample_count: u64,
+    scroll: braille_graph::WaveScroll,
     wave: fn(f64) -> Color,
 ) -> Vec<Line<'static>> {
     // A braille cell has two horizontal dots. Keep one traffic sample per dot
     // in this compact graph so advancing the ring translates existing crests
     // instead of resampling them against shifting fractional boundaries.
-    let visible_window = mini_wave_window(width, window);
+    let visible_window = mini_wave_window(width, scroll.window);
     let ceiling = mini_wave_ceiling(samples, visible_window);
     braille_graph::render_scrolled(
         samples,
         width as usize,
         1,
         ceiling,
-        frac,
-        visible_window,
-        sample_count,
+        braille_graph::WaveScroll::new(scroll.frac, visible_window, scroll.sample_count),
         |intensity| wave(MINI_WAVE_INTENSITY * intensity),
     )
 }
@@ -1543,15 +1539,12 @@ fn sidebar_rate(rate: Option<u64>, rate_unit: RateUnit) -> String {
 /// One sidebar sparkline row: the colored RX/TX label, then the
 /// smoothed mini wave. Both traffic rows differ only in label, rate
 /// source, and color ramp.
-#[allow(clippy::too_many_arguments)]
 fn draw_mini_wave_row(
     f: &mut Frame,
     area: Rect,
     label: &'static str,
     rates: &[u64],
-    frac: f64,
-    window: usize,
-    sample_count: u64,
+    scroll: braille_graph::WaveScroll,
     wave: fn(f64) -> Color,
 ) {
     let cols = Layout::default()
@@ -1564,14 +1557,7 @@ fn draw_mini_wave_row(
 
     let data = smooth_mini_wave(rates);
     f.render_widget(
-        Paragraph::new(mini_wave(
-            &data,
-            cols[1].width,
-            frac,
-            window,
-            sample_count,
-            wave,
-        )),
+        Paragraph::new(mini_wave(&data, cols[1].width, scroll, wave)),
         cols[1],
     );
 }
@@ -1605,9 +1591,11 @@ fn draw_interface_stats_with_graph(
 
     // Single-row braille waves, same gradient style as the Graph tab.
     let traffic_history = app.get_traffic_history();
-    let frac = traffic_history.scroll_fraction();
-    let window = traffic_history.capacity();
-    let sample_count = traffic_history.sample_count();
+    let scroll = braille_graph::WaveScroll::new(
+        traffic_history.scroll_fraction(),
+        traffic_history.capacity(),
+        traffic_history.sample_count(),
+    );
 
     let sparkline_rows = Layout::default()
         .direction(Direction::Vertical)
@@ -1630,9 +1618,7 @@ fn draw_interface_stats_with_graph(
         sparkline_rows[0],
         "RX",
         &rx_rates,
-        frac,
-        window,
-        sample_count,
+        scroll,
         theme::rx_wave,
     );
 
@@ -1642,9 +1628,7 @@ fn draw_interface_stats_with_graph(
         sparkline_rows[1],
         "TX",
         &tx_rates,
-        frac,
-        window,
-        sample_count,
+        scroll,
         theme::tx_wave,
     );
 
@@ -1941,8 +1925,9 @@ mod tests {
 
     #[test]
     fn mini_wave_color_does_not_follow_latest_rate() {
-        let quiet = mini_wave(&[64, 128], 12, 0.0, 120, 2, theme::rx_wave);
-        let busy = mini_wave(&[64, 1024], 12, 0.0, 120, 2, theme::rx_wave);
+        let scroll = super::braille_graph::WaveScroll::new(0.0, 120, 2);
+        let quiet = mini_wave(&[64, 128], 12, scroll, theme::rx_wave);
+        let busy = mini_wave(&[64, 1024], 12, scroll, theme::rx_wave);
         let expected = Some(theme::rx_wave(MINI_WAVE_INTENSITY));
 
         assert_eq!(quiet[0].spans[0].style.fg, expected);

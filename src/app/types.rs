@@ -390,6 +390,8 @@ pub struct ConnRateHistory {
     pub(super) scroll: GraphScroll,
     pub(super) rx_scale: GraphScale,
     pub(super) tx_scale: GraphScale,
+    pub(super) rx_scale_30s: GraphScale,
+    pub(super) tx_scale_30s: GraphScale,
     generation: Option<SystemTime>,
     last_bytes_received: u64,
     last_bytes_sent: u64,
@@ -467,13 +469,25 @@ impl ConnRateHistory {
         tx: u64,
         cap: usize,
     ) {
+        self.push_for_generation_at(created_at, Instant::now(), rx, tx, cap);
+    }
+
+    #[cfg(test)]
+    pub(super) fn push_for_generation_at(
+        &mut self,
+        created_at: SystemTime,
+        now: Instant,
+        rx: u64,
+        tx: u64,
+        cap: usize,
+    ) {
         if self.generation != Some(created_at) {
             *self = Self {
                 generation: Some(created_at),
                 ..Self::default()
             };
         }
-        self.push_at(Instant::now(), rx, tx, cap);
+        self.push_at(now, rx, tx, cap);
     }
 
     #[cfg(test)]
@@ -497,9 +511,26 @@ impl ConnRateHistory {
         self.tx.push_back(tx);
         self.sample_count = self.sample_count.saturating_add(1);
         self.rx_scale
-            .update_peak(self.rx.iter().copied().max().unwrap_or(0));
+            .update_peak_at(self.rx.iter().copied().max().unwrap_or(0), now);
         self.tx_scale
-            .update_peak(self.tx.iter().copied().max().unwrap_or(0));
+            .update_peak_at(self.tx.iter().copied().max().unwrap_or(0), now);
+        let half = (cap / 2).max(2);
+        let rx_half = self
+            .rx
+            .iter()
+            .skip(self.rx.len().saturating_sub(half))
+            .copied()
+            .max()
+            .unwrap_or(0);
+        let tx_half = self
+            .tx
+            .iter()
+            .skip(self.tx.len().saturating_sub(half))
+            .copied()
+            .max()
+            .unwrap_or(0);
+        self.rx_scale_30s.update_peak_at(rx_half, now);
+        self.tx_scale_30s.update_peak_at(tx_half, now);
     }
 }
 
@@ -512,6 +543,8 @@ pub struct ConnRateHistorySnapshot {
     pub recent_average: Option<(f64, f64)>,
     pub rx_graph_ceiling: f64,
     pub tx_graph_ceiling: f64,
+    pub rx_graph_ceiling_30s: f64,
+    pub tx_graph_ceiling_30s: f64,
 }
 
 #[cfg(test)]
