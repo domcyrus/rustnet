@@ -276,6 +276,20 @@ pub(crate) fn drop_root_step(
     })
 }
 
+/// Report whether the running Linux kernel supports Landlock without
+/// restricting the current process.
+#[cfg(target_os = "linux")]
+pub fn is_landlock_available() -> bool {
+    #[cfg(feature = "landlock")]
+    {
+        linux::is_landlock_available()
+    }
+    #[cfg(not(feature = "landlock"))]
+    {
+        false
+    }
+}
+
 /// Apply the sandbox with the given configuration.
 ///
 /// See the crate docs for the required application order. Returns

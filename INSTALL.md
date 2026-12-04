@@ -220,12 +220,12 @@ The package installs capture capabilities automatically. See [Permissions Setup]
 
 #### Arch Linux
 
-This package is included in the Arch Linux Extra repository ([link](https://archlinux.org/packages/extra/x86_64/rustnet/)). It can be installed using pacman:
+RustNet is included in the official Arch Linux **`extra`** repository ([link](https://archlinux.org/packages/extra/x86_64/rustnet/)). Install it directly with `pacman` (no AUR helper required):
 ```bash
 sudo pacman -S rustnet
 ```
 
-Alternatively, two AUR packages are available:
+Alternatively, two community-maintained AUR packages are available:
 - [`rustnet-bin`](https://aur.archlinux.org/packages/rustnet-bin) - Pre-compiled binary from GitHub Releases
 - [`rustnet-git`](https://aur.archlinux.org/packages/rustnet-git) - Build from source and use the latest commit (maintained by [@DeepChirp](https://github.com/DeepChirp))
 
@@ -237,6 +237,16 @@ yay -S rustnet-bin
 # OR source build from the latest commit
 yay -S rustnet-git
 ```
+
+#### Void Linux
+
+RustNet is included in the official Void Linux **XBPS** repository:
+
+```bash
+sudo xbps-install -S rustnet
+```
+
+After installation, run `rustnet --doctor` to verify capture permissions and see the recommended `setcap` command for your system.
 
 #### Nix / NixOS
 
@@ -638,6 +648,8 @@ Host networking (`--net=host`) is recommended for monitoring all interfaces.
 ## Permissions Setup
 
 RustNet requires elevated privileges to capture network packets because accessing network interfaces for packet capture is a privileged operation on all modern operating systems. This section explains how to properly grant these permissions on different platforms.
+
+> **Quick check:** Run `rustnet --doctor` (or `rustnet --doctor --doctor-format json`) at any time to inspect capture privileges, default interface selection, process attribution (`eBPF`/`PKTAP`/`ETW`), sandboxing, config, and GeoIP databases on your host.
 
 > ### **Security Advantage: Read-Only Network Access on Linux**
 >

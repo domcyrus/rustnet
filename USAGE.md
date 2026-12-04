@@ -99,6 +99,9 @@ Options:
       --show-localhost                   Show localhost connections (overrides default filtering)
       --headless                         Run without the interactive terminal UI
       --list-interfaces                  List capture interfaces as JSON and exit without starting capture
+      --doctor                           Check capture privileges, process attribution, sandboxing, and setup, then exit
+      --doctor-format <FORMAT>           Doctor output format: text (default) or json
+                                         [default: text]
       --stop-on-stdin-close              Stop headless capture when the controlling stdin pipe closes
       --include-historic                 Include retained closed connections in headless snapshots
       --headless-details <LEVEL>         Headless detail level: basic or full protocol, health and network metadata
@@ -138,6 +141,23 @@ Options:
 ```
 
 Builds compiled with the optional `kubernetes` feature (including the official Docker image) additionally expose `--kubernetes <MODE>`. See [`--kubernetes`](#--kubernetes-mode-optional-feature) below.
+
+### Environment Diagnostics (`--doctor`)
+
+Run `rustnet --doctor` to inspect whether packet capture, optimal process attribution (`eBPF`/`PKTAP`/`ETW`/`sockstat`), platform sandboxing, `config.toml`, and optional GeoIP databases are ready on the current host without opening a live capture:
+
+```bash
+# Human-readable environment report (exits 0 if capture is ready, 1 if blocked)
+rustnet --doctor
+
+# Machine-readable JSON report (useful for scripts or bug reports)
+rustnet --doctor --doctor-format json
+
+# Check a specific interface or option combination
+rustnet --doctor -i eth0
+```
+
+`--doctor` conflicts with `--headless` and `--list-interfaces`, respects `--no-color` and `NO_COLOR`, and never modifies system permissions or starts packet capture.
 
 ### Headless Mode
 

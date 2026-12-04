@@ -69,6 +69,22 @@ pub fn build_cli() -> Command {
                 .action(clap::ArgAction::SetTrue),
         )
         .arg(
+            Arg::new("doctor")
+                .long("doctor")
+                .help("Check capture privileges, process attribution, sandboxing, and setup, then exit")
+                .conflicts_with_all(["headless", "list-interfaces"])
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("doctor-format")
+                .long("doctor-format")
+                .value_name("FORMAT")
+                .help("Doctor output format: text (default) or json")
+                .value_parser(["text", "json"])
+                .default_value("text")
+                .requires("doctor"),
+        )
+        .arg(
             Arg::new("stop-on-stdin-close")
                 .long("stop-on-stdin-close")
                 .help("Stop headless capture when the controlling stdin pipe closes")
@@ -530,5 +546,48 @@ mod tests {
             .expect_err("strict and disabled sandboxing should conflict");
 
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn doctor_flag_and_format_parse_and_enforce_conflicts() {
+        let default = build_cli().try_get_matches_from(["rustnet"]).unwrap();
+        assert!(!default.get_flag("doctor"));
+        assert_eq!(
+            default
+                .get_one::<String>("doctor-format")
+                .map(String::as_str),
+            Some("text")
+        );
+
+        let text = build_cli()
+            .try_get_matches_from(["rustnet", "--doctor"])
+            .unwrap();
+        assert!(text.get_flag("doctor"));
+        assert_eq!(
+            text.get_one::<String>("doctor-format").map(String::as_str),
+            Some("text")
+        );
+
+        let json = build_cli()
+            .try_get_matches_from(["rustnet", "--doctor", "--doctor-format", "json"])
+            .unwrap();
+        assert!(json.get_flag("doctor"));
+        assert_eq!(
+            json.get_one::<String>("doctor-format").map(String::as_str),
+            Some("json")
+        );
+
+        let missing_doctor = build_cli()
+            .try_get_matches_from(["rustnet", "--doctor-format", "json"])
+            .unwrap_err();
+        assert_eq!(missing_doctor.kind(), ErrorKind::MissingRequiredArgument);
+
+        for conflict_args in [
+            ["rustnet", "--doctor", "--headless"],
+            ["rustnet", "--doctor", "--list-interfaces"],
+        ] {
+            let err = build_cli().try_get_matches_from(conflict_args).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+        }
     }
 }

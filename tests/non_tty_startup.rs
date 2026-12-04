@@ -268,3 +268,25 @@ fn interface_inventory_is_json_without_a_terminal_or_capture_privileges() {
         assert!(interface["addresses"].is_array());
     }
 }
+
+#[test]
+fn doctor_runs_without_a_terminal_and_emits_valid_json() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rustnet"))
+        .args(["--doctor", "--doctor-format", "json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("rustnet --doctor should start");
+
+    assert!(
+        output.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.stdout.contains(&0x1b));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("doctor json output should parse cleanly");
+    assert_eq!(report["ready"].as_bool(), Some(output.status.success()));
+    assert!(report["checks"].as_array().is_some_and(|c| !c.is_empty()));
+}

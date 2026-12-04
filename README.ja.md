@@ -16,41 +16,63 @@
 
 <p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <strong>日本語</strong></p>
 
-RustNet は、TCP、UDP、QUIC の接続と、取得できる場合はその所有プロセスをリアルタイムで表示するターミナル向けネットワークモニターです。Linux、macOS、Windows、FreeBSD に対応しています。
+**どのアプリが外部と通信しているか、どこへ通信しているか、いつ接続が壊れたかをターミナル上でリアルタイムに把握できます。**
 
-## インストール
-
-macOS または Linux で Homebrew を使う場合:
-
-```bash
-brew install rustnet
-```
-
-パケットキャプチャにはプラットフォームに応じた権限設定が必要です。Linux のケーパビリティ、macOS の PKTAP と BPF へのアクセス、ほかのパッケージマネージャー、トラブルシューティングは[インストールガイド](INSTALL.md)を参照してください。
-
-> **リリース状況:** 以下の特長、GIF、スクリーンショットは v1.8.0 のものです。録画には隔離した Linux 環境で生成した通信を使用し、eBPF fentry/fexit でプロセスを特定しています。`main` からリンクされるガイドには[未リリースの変更](CHANGELOG.md#unreleased)も含まれる場合があります。リリース版を使う場合は [v1.8.0 のドキュメント](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.ja.md)を参照し、`rustnet --version` と `rustnet --help` でバージョンと対応オプションを確認してください。
-
-## デモ
+RustNet は `ss`/`iftop` と Wireshark の間を埋めるターミナル向けネットワークモニターです。Linux、macOS、Windows、FreeBSD 上で TCP、UDP、QUIC の接続をパッシブに観測し、カーネルレベルのプロセス特定、深いプロトコル解析、起動後サンドボックスを提供します。SSH 越しでも軽快に動作し、ネットワークへ能動的なプローブパケットを一切送信しません。
 
 <p align="center">
   <img src="./assets/rustnet.gif" alt="RustNet デモ" width="800">
 </p>
 
-## 特長
+## RustNet を選ぶ理由
 
-- SSH 越しでも使えるターミナル UI で、接続の状態、通信量、アプリケーションプロトコルと、取得できたプロセス情報を表示します。
-- パケット解析で HTTP、TLS/SNI、DNS、SSH、QUIC などを識別します。
-- プロセス、アドレス、ポート、プロトコルなどで接続を絞り込みます。
-- ヘッドレスモードでバージョン付き JSON スナップショット（増分更新やパッシブ診断結果を含む）を出力し、スクリプトや監視に利用できます。
-- ホストのソケット、パッシブ DNS 分析、TCP ハンドシェイクの健全性、診断結果を表示します。
-- PCAP や、取得できた情報を注釈に含む PCAPNG を出力し、Wireshark で分析できます。
-- 起動後に不要な権限を削除し、対応プラットフォームではサンドボックスを使います。
+- **プロセスとコンテナの特定:** Linux eBPF（`fentry`/`fexit` と `kprobe`）、macOS PKTAP、Windows ETW/IP Helper、FreeBSD `sockstat` により短命なプロセスも含めて接続元を特定します。さらにデーモンソケット不要で Docker、Podman、LXC、Kubernetes の Pod / Namespace 帰属にも対応しています。
+- **内蔵パッシブ診断:** 展開可能な **Health & Host** ビューで、TCP ハンドシェイク失敗、リセット、ゼロウィンドウによる停滞、DNS の失敗・タイムアウト、平文 HTTP 4xx/5xx エラー、レガシー・平文プロトコルをひと目で把握できます。
+- **深いプロトコル解析と高速フィルタリング:** HTTP、HTTPS/TLS（SNI/ALPN）、QUIC、DNS、SSH、MySQL、Redis、PostgreSQL、WireGuard、OpenVPN、MQTT、802.1Q VLAN を識別。vim/fzf 風のクエリ（`process:`、`sni:`、`port:`、`state:`、`container:`、`/regex/`）でリアルタイムに絞り込めます。
+- **完全パッシブかつサンドボックス化:** 能動的なプローブ通信を行わず、初期化後に root とキャプチャ権限を破棄したうえで Linux Landlock、macOS Seatbelt、または Windows Job Object によるサンドボックスを適用します。
+- **スクリプト向けヘッドレスモードと Wireshark 出力:** バージョン付き JSON/JSONL 差分ストリーム（`--headless`）で自動化や別プロセスの非特権メトリクスエクスポーターと連携でき、PCAP や注釈付き PCAPNG として出力できます。
+- **公式リポジトリで広く提供:** **Homebrew Core**、**Arch Linux 公式 `extra`**、**Void Linux 公式リポジトリ**、**Alpine `community`**、**Nixpkgs**、**WinGet**、**Scoop Main** に収録されており、可搬性の高い Linux 静的バイナリも提供しています。
 
-機能の詳細は[使用ガイド](USAGE.ja.md)、[アーキテクチャガイド](ARCHITECTURE.md)、[セキュリティガイド](SECURITY.md)を参照してください。
+## インストール
 
-v1.7.0 以降、Unix の出力先に信頼できるディレクトリが必要で、診断ログは排他的に新規作成されます。
+RustNet は各ディストリビューションやパッケージマネージャーの公式リポジトリ、およびビルド済みバイナリからインストールできます:
 
-v1.7.0 では、ARM DEB と古い glibc および Debian 13 の time64 ライブラリとの互換性も修正しています。対応するディストリビューションは[インストールガイド](INSTALL.md#debianubuntu-deb-packages)を参照してください。v1.6.0 の配布物には適用されません。
+| プラットフォーム / リポジトリ | コマンド |
+| --- | --- |
+| macOS / Linux（**Homebrew Core**） | `brew install rustnet` |
+| Arch Linux（**公式 `extra` リポジトリ**） | `sudo pacman -S rustnet` |
+| Void Linux（**公式 XBPS リポジトリ**） | `sudo xbps-install -S rustnet` |
+| Alpine Linux（**`edge/community`**） | `apk add rustnet` |
+| Nix / NixOS（**Nixpkgs**） | `nix-shell -p rustnet` |
+| Ubuntu 22.04+ / Linux Mint 21+（PPA） | `sudo add-apt-repository ppa:domcyrus/rustnet`<br>`sudo apt update && sudo apt install rustnet` |
+| Fedora 43+（COPR） | `sudo dnf copr enable domcyrus/rustnet`<br>`sudo dnf install rustnet` |
+| Windows（**WinGet**） | `winget install --id domcyrus.RustNet --exact --source winget` |
+| Windows（**Scoop Main** / **Chocolatey**） | `scoop install rustnet` または `choco install rustnet` |
+| Cargo（**ビルド済みバイナリ** / ソース） | `cargo binstall rustnet-monitor` または `cargo install rustnet-monitor` |
+
+Windows では [Npcap](https://npcap.com) も必要です（v1.7.0 以降はデフォルト設定に対応）。Linux 向け静的 musl バイナリ、`.deb`/`.rpm`、openSUSE、Pop!_OS、FreeBSD、Docker、Android（Termux）、ソースビルドについては[インストールガイド](INSTALL.md)を参照してください。
+
+## クイックスタート
+
+パケットキャプチャにはプラットフォームに応じた権限設定が必要です。まずは現在の環境と必要な設定を確認できます:
+
+```bash
+rustnet --doctor
+```
+
+確認後、TUI を起動します:
+
+```bash
+# Linux（setcap でケーパビリティを設定した後、または sudo で実行）:
+rustnet
+
+# macOS（sudo で PKTAP のプロセス情報を有効化。初期化後に root 権限は破棄されます）:
+sudo rustnet
+```
+
+macOS で BPF へのアクセスを設定すれば `sudo` なしでも実行できます（プロセス特定は `lsof` にフォールバックします）。Linux のケーパビリティや macOS の BPF 設定、トラブルシューティングは [INSTALL.md](INSTALL.md#permissions-setup) を参照してください。
+
+**主な操作:** `/` で接続を絞り込み、`Enter` で詳細表示、`a` でプロセスごとにグループ化、`t` で履歴表示を切り替え、`h` でヘルプ、`q` で終了。基本操作と表示の見方は[使用ガイド](USAGE.ja.md)を参照してください。
 
 ## スクリーンショット
 
@@ -72,47 +94,27 @@ v1.7.0 では、ARM DEB と古い glibc および Debian 13 の time64 ライブ
   </tr>
 </table>
 
-## その他のインストール方法
-
-| プラットフォーム | コマンド |
-| --- | --- |
-| Ubuntu 22.04+ / Linux Mint 21+ | `sudo add-apt-repository ppa:domcyrus/rustnet`<br>`sudo apt update && sudo apt install rustnet` |
-| Fedora 43+ | `sudo dnf copr enable domcyrus/rustnet`<br>`sudo dnf install rustnet` |
-| Arch Linux | `sudo pacman -S rustnet` |
-| Alpine Linux (edge/community) | `apk add rustnet` |
-| Windows (WinGet) | `winget install --id domcyrus.RustNet --exact --source winget` |
-| Windows (Chocolatey / Scoop) | `choco install rustnet` または `scoop install rustnet` |
-| Cargo | [ビルド済みバイナリまたはソースからインストール](INSTALL.md#install-via-cargo) |
-| Nix / NixOS | `nix-shell -p rustnet` |
-
-Windows では [Npcap](https://npcap.com) も必要です。v1.7.0 以降はデフォルト設定に対応しています。v1.6.0 では「WinPcap API compatible mode」が必要です。openSUSE、Pop!_OS、FreeBSD、Docker、ソースからのビルドについては[インストールガイド](INSTALL.md)を参照してください。
-
-## 実行
-
-Linux でケーパビリティを設定した後:
-
-```bash
-rustnet
-```
-
-macOS で PKTAP を使用するには `sudo` が必要です。BPF へのアクセスを設定すれば sudo なしでも実行できますが、プロセスの検出には `lsof` を使います。
-
-`/` で絞り込み、`Enter` で詳細を表示し、`q` で終了します。基本操作と表示の見方は[使用ガイド](USAGE.ja.md)を参照してください。
-
 ## ドキュメント
 
 - [使用方法](USAGE.ja.md)：基本操作、表示、設定
-- [QUIC 検査](QUIC.ja.md)：ハンドシェイク保持とライブラリ互換性（v1.7.0 以降で利用可能）。
+- [QUIC 検査](QUIC.ja.md)：ハンドシェイク保持とライブラリ互換性（v1.7.0 以降で利用可能）
+- [Kubernetes とコンテナ](KUBERNETES.ja.md)：所有者特定とキャプチャの出力
+- [貢献](CONTRIBUTING.ja.md)：コントリビューションガイド
 
 以下の詳細ガイドは英語版です。各ガイドの先頭から簡体字中国語版にも移動できます。
 
-- [インストール](INSTALL.md): 対応プラットフォーム、権限設定、トラブルシューティング
-- [使用方法の詳細](USAGE.md): 全オプション、フィルター、自動化、キャプチャの出力
-- [セキュリティ](SECURITY.md): サンドボックスと権限管理
-- [アーキテクチャ](ARCHITECTURE.md): プラットフォーム別の実装と性能
-- [Kubernetes とコンテナ](KUBERNETES.ja.md): 所有者特定とキャプチャの出力
-- [変更履歴](CHANGELOG.md): リリース済みおよび今後の変更
-- [貢献](CONTRIBUTING.ja.md): コントリビューションガイド
+- [インストール](INSTALL.md)：対応プラットフォーム、権限設定、静的バイナリ、トラブルシューティング
+- [使用方法の詳細](USAGE.md)：全オプション、`--doctor`、フィルター、自動化、キャプチャの出力
+- [セキュリティ](SECURITY.md)：サンドボックスと権限管理
+- [アーキテクチャ](ARCHITECTURE.md)：プラットフォーム別の実装と性能
+- [変更履歴](CHANGELOG.md)：リリース済みおよび今後の変更
+
+### リリースと互換性に関する注意
+
+- **ドキュメントの対象バージョン:** デモ GIF とスクリーンショットは v1.8.0 のものです（隔離した Linux 環境で生成した通信を eBPF `fentry`/`fexit` で記録しています）。`main` ブランチのドキュメントには `--doctor` など[未リリースの変更](CHANGELOG.md#unreleased)が含まれる場合があります。インストール済みリリースを使う場合は該当タグのドキュメント（例: [v1.8.0 のドキュメント](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.ja.md)）を参照し、`rustnet --version` と `rustnet --help` を確認してください。
+- **Unix の出力安全性（v1.7.0 以降）:** Unix の出力先に信頼できるディレクトリが必要で、診断ログは排他的に新規作成されます。
+- **ARM DEB パッケージ（v1.7.0 以降）:** 古い glibc および Debian 13 の time64 ライブラリとの互換性を修正しています。詳細は [INSTALL.md](INSTALL.md#debianubuntu-deb-packages) を参照してください。
+- **Windows Npcap（v1.7.0 以降）:** v1.7.0 以降はデフォルト設定に対応しています。v1.6.0 では「WinPcap API compatible mode」が必要です。
 
 サポート対象の製品は `rustnet` バイナリです。ワークスペース内の crate の API は内部用であり、互換性を維持するための処理を残さずに変更される場合があります。
 

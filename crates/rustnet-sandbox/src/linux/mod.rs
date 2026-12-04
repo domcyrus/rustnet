@@ -47,6 +47,11 @@ mod landlock;
 
 use crate::{SandboxConfig, SandboxMode, SandboxReport, SandboxStatus, drop_root_step};
 
+#[cfg(feature = "landlock")]
+pub(crate) fn is_landlock_available() -> bool {
+    landlock::is_available()
+}
+
 /// Set PR_SET_NO_NEW_PRIVS: execve() can never grant new privileges
 /// (setuid/setgid bits, file capabilities). Irreversible and inherited by
 /// children/threads. The landlock crate sets this again in `restrict_self()`;

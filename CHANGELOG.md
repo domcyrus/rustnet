@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Add `--doctor` (with `--doctor-format text|json`) to perform a read-only check of packet capture privileges, interface selection, process attribution (`eBPF`/`PKTAP`/`ETW`/`sockstat`), platform sandboxing, `config.toml`, and optional GeoIP/Kubernetes setup without opening a live capture
 - Add a `w` shortcut on the Graph and Details tabs to toggle scrolling traffic and lifecycle waves between `60s` (default) and zoomed `30s` windows with independent per-window vertical scaling, plus `[view] graph_window` (`"60s"` or `"30s"`) in `config.toml` (#776)
 
 ### Fixed
@@ -16,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep scrolling graphs animating at the 20 fps heartbeat while the Help overlay is open instead of throttling visible background graphs to 500 ms (#776)
 
 ### Documentation
+- Refresh the README positioning (English, Simplified Chinese, Japanese), surface official distribution repositories (including Arch Linux `extra`, Void Linux, Homebrew Core, Alpine `community`, Nixpkgs, WinGet, Scoop Main, and `cargo binstall`), and document Void Linux and `--doctor` in the installation and usage guides
 - Refresh the demo GIF and screenshots for v1.8.0, including an expanded finding in Health & Host.
 
 ## [1.8.0] - 2026-11-30

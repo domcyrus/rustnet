@@ -21,6 +21,7 @@ pub mod bootstrap;
 pub mod cli;
 pub mod config;
 mod connection_details;
+pub mod doctor;
 pub(crate) mod export;
 pub mod headless;
 pub mod network;

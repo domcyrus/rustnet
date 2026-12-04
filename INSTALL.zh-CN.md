@@ -220,12 +220,12 @@ apk add rustnet
 
 #### Arch Linux
 
-该包已包含在 Arch Linux Extra 仓库中（[链接](https://archlinux.org/packages/extra/x86_64/rustnet/)）。可使用 pacman 安装：
+该包已收录在 Arch Linux 官方 **`extra`** 仓库中（[链接](https://archlinux.org/packages/extra/x86_64/rustnet/)），可直接使用 `pacman` 安装（无需 AUR 助手）：
 ```bash
 sudo pacman -S rustnet
 ```
 
-此外，还有两个 AUR 包可用：
+此外，还有两个社区维护的 AUR 包可用：
 - [`rustnet-bin`](https://aur.archlinux.org/packages/rustnet-bin) —— 来自 GitHub Releases 的预编译二进制文件
 - [`rustnet-git`](https://aur.archlinux.org/packages/rustnet-git) —— 从源码构建并使用最新提交（由 [@DeepChirp](https://github.com/DeepChirp) 维护）
 
@@ -237,6 +237,16 @@ yay -S rustnet-bin
 # 或使用最新提交的源码构建
 yay -S rustnet-git
 ```
+
+#### Void Linux
+
+RustNet 已收录在 Void Linux 官方 **XBPS** 仓库中：
+
+```bash
+sudo xbps-install -S rustnet
+```
+
+安装完成后，可运行 `rustnet --doctor` 检查抓包权限并查看适用于当前系统的 `setcap` 建议命令。
 
 #### Nix / NixOS
 
@@ -629,6 +639,8 @@ docker run --rm ghcr.io/domcyrus/rustnet:latest --help
 ## 权限配置<a id="permissions-setup"></a>
 
 RustNet 需要提升的特权来捕获网络数据包，因为在所有现代操作系统上，访问网络接口进行数据包捕获是一项特权操作。本章节解释如何在不同平台上正确授予这些权限。
+
+> **快速检查：** 可随时运行 `rustnet --doctor`（或 `rustnet --doctor --doctor-format json`）检查当前主机的抓包权限、默认网络接口、进程归属方式（`eBPF`/`PKTAP`/`ETW`）、沙箱状态、配置文件及 GeoIP 数据库。
 
 > ### **安全优势：Linux 上的只读网络访问**
 >

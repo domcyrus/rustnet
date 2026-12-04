@@ -3,7 +3,7 @@
 //! Capture and process lookup prepare synchronously before sandboxing.
 //! Only the sandbox handoff permits long-lived workers to start.
 
-use crate::{app, cli, config, network, ui};
+use crate::{app, cli, config, doctor, network, ui};
 use anyhow::{Context, Result};
 use log::{LevelFilter, info, warn};
 use simplelog::{ConfigBuilder, WriteLogger};
@@ -27,6 +27,70 @@ pub fn run() -> Result<()> {
             }))
             .collect();
         serde_json::to_writer(io::stdout().lock(), &interfaces)?;
+        return Ok(());
+    }
+    if matches.get_flag("doctor") {
+        use std::io::Write as _;
+
+        #[cfg(target_os = "windows")]
+        let windows_npcap_error = try_initialize_windows_npcap()
+            .err()
+            .map(|e| format!("{e:#}"));
+
+        let format = matches
+            .get_one::<String>("doctor-format")
+            .and_then(|s| doctor::DoctorFormat::parse(s))
+            .unwrap_or(doctor::DoctorFormat::Text);
+        let no_color =
+            matches.get_flag("no-color") || std::env::var("NO_COLOR").is_ok_and(|v| !v.is_empty());
+
+        let opts = doctor::DoctorOptions {
+            interface: matches.get_one::<String>("interface").cloned(),
+            bpf_filter: matches
+                .get_one::<String>("bpf-filter")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            geoip_country: matches.get_one::<String>("geoip-country").cloned(),
+            geoip_asn: matches.get_one::<String>("geoip-asn").cloned(),
+            geoip_city: matches.get_one::<String>("geoip-city").cloned(),
+            no_geoip: matches.get_flag("no-geoip"),
+            no_sandbox: matches.get_flag("no-sandbox"),
+            no_uid_drop: {
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+                {
+                    matches.get_flag("no-uid-drop")
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+                {
+                    false
+                }
+            },
+            #[cfg(feature = "kubernetes")]
+            kubernetes_mode: matches
+                .get_one::<String>("kubernetes")
+                .cloned()
+                .unwrap_or_else(|| "auto".to_string()),
+            no_color,
+            format,
+            #[cfg(target_os = "windows")]
+            windows_npcap_error,
+        };
+
+        let report = doctor::collect_report(&opts);
+        let rendered = match opts.format {
+            doctor::DoctorFormat::Text => {
+                let use_color = !opts.no_color && io::stdout().is_terminal();
+                doctor::format_text(&report, use_color)
+            }
+            doctor::DoctorFormat::Json => format!("{}\n", doctor::format_json(&report)?),
+        };
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(rendered.as_bytes())?;
+        stdout.flush()?;
+
+        if !report.ready {
+            std::process::exit(1);
+        }
         return Ok(());
     }
     let headless = matches.get_flag("headless");
@@ -632,6 +696,7 @@ fn check_privileges_early() -> Result<()> {
             );
             eprintln!();
             eprintln!("{}", status.error_message());
+            eprintln!("Tip: Run 'rustnet --doctor' for a full environment and setup check.");
 
             return Err(anyhow::anyhow!(
                 "Insufficient privileges for packet capture"
@@ -648,7 +713,7 @@ fn check_privileges_early() -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn initialize_windows_npcap() -> Result<()> {
+fn try_initialize_windows_npcap() -> Result<()> {
     use anyhow::{Context, anyhow};
     use windows::Win32::System::LibraryLoader::{LoadLibraryW, SetDllDirectoryW};
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -688,6 +753,19 @@ fn initialize_windows_npcap() -> Result<()> {
     // Keep the module loaded for the life of the process. When the first pcap
     // function is called, the delay-load helper reuses this module by name.
     if let Err(error) = unsafe { LoadLibraryW(w!("wpcap.dll")) } {
+        return Err(anyhow!(
+            "Could not load wpcap.dll from {npcap_directory}: {error}"
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn initialize_windows_npcap() -> Result<()> {
+    use anyhow::anyhow;
+
+    if let Err(error) = try_initialize_windows_npcap() {
         eprintln!(
             "\n╔═══════════════════════════════════════════════════════════════════════════╗"
         );
@@ -696,8 +774,7 @@ fn initialize_windows_npcap() -> Result<()> {
         eprintln!();
         eprintln!("RustNet requires Npcap for packet capture on Windows.");
         eprintln!();
-        eprintln!("  ✗ Could not load wpcap.dll from {npcap_directory}");
-        eprintln!("    {error}");
+        eprintln!("  ✗ {error}");
         eprintln!();
         eprintln!("To fix this:");
         eprintln!();

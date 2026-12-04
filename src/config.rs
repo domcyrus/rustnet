@@ -102,6 +102,44 @@ impl Default for UserConfig {
     }
 }
 
+/// Read-only inspection result for the user config file (`--doctor`).
+#[derive(Debug, PartialEq)]
+pub enum ConfigInspection {
+    /// Could not determine a config path from environment variables.
+    NoPath,
+    /// No config file exists at the expected location (defaults apply).
+    NotFound { path: PathBuf },
+    /// Config file exists and parses cleanly.
+    Valid { path: PathBuf, config: UserConfig },
+    /// Config file exists but could not be read.
+    Unreadable { path: PathBuf, error: String },
+    /// Config file exists but failed TOML parsing (without echoing contents).
+    Invalid { path: PathBuf, error: String },
+}
+
+/// Inspect the user config file without printing warnings to stderr.
+pub fn inspect() -> ConfigInspection {
+    let Some(path) = config_path() else {
+        return ConfigInspection::NoPath;
+    };
+    let contents = match read_config(&path) {
+        Ok(contents) => contents,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return ConfigInspection::NotFound { path };
+        }
+        Err(e) => {
+            return ConfigInspection::Unreadable {
+                path,
+                error: e.to_string(),
+            };
+        }
+    };
+    match parse(&contents) {
+        Ok(config) => ConfigInspection::Valid { path, config },
+        Err(error) => ConfigInspection::Invalid { path, error },
+    }
+}
+
 /// Load the user configuration. Never panics, never fails: missing file is
 /// a silent default; an unreadable file or parse error prints one stderr
 /// warning naming the path and falls back to the default.
