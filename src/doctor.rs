@@ -606,16 +606,17 @@ fn check_linux_process_attribution() -> DoctorCheck {
         details.push("Kernel BTF: unavailable (/sys/kernel/btf/vmlinux missing)".to_string());
     }
 
-    if !is_root && (!has_bpf || !has_perfmon) {
-        if let Some(mount_point) = current_exe_nosuid_mount() {
-            details.push(format!(
-                "Binary is on a nosuid mount ({mount_point}); file capabilities are ignored by the kernel"
-            ));
-            hints.push(
-                "Move the rustnet binary to a mount without nosuid (e.g. /usr/local/bin) before running setcap"
-                    .to_string(),
-            );
-        }
+    if !is_root
+        && (!has_bpf || !has_perfmon)
+        && let Some(mount_point) = current_exe_nosuid_mount()
+    {
+        details.push(format!(
+            "Binary is on a nosuid mount ({mount_point}); file capabilities are ignored by the kernel"
+        ));
+        hints.push(
+            "Move the rustnet binary to a mount without nosuid (e.g. /usr/local/bin) before running setcap"
+                .to_string(),
+        );
     }
 
     if has_bpf && has_perfmon && has_btf {
