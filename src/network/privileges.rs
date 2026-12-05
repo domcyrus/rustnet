@@ -113,53 +113,66 @@ pub fn check_packet_capture_privileges() -> Result<PrivilegeStatus> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn check_linux_privileges() -> Result<PrivilegeStatus> {
-    use std::fs;
+/// Linux `CAP_NET_RAW` capability bit (required for read-only packet capture).
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) const CAP_NET_RAW: u64 = 13;
 
-    let is_root = is_root_user();
-
-    if is_root {
-        info!("Running as root - all privileges available");
-        return Ok(PrivilegeStatus::sufficient());
-    }
-
-    debug!("Not running as root, checking capabilities");
-
-    let status = fs::read_to_string("/proc/self/status")
-        .map_err(|e| anyhow!("Failed to read /proc/self/status: {}", e))?;
-
-    // Parse CapEff (effective capabilities) line
-    let cap_value = status
+/// Parse the hexadecimal `CapEff` bitmask from Linux `/proc/self/status` contents.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn parse_cap_eff_from_status(status: &str) -> Option<u64> {
+    status
         .lines()
         .find(|line| line.starts_with("CapEff:"))
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|cap_hex| u64::from_str_radix(cap_hex, 16).ok())
-        .ok_or_else(|| anyhow!("Failed to parse effective capabilities"))?;
+}
 
-    debug!("Current effective capabilities: 0x{:x}", cap_value);
+/// Read the current process's effective Linux capability mask from `/proc/self/status`.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_linux_cap_eff() -> Result<u64> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|e| anyhow!("Failed to read /proc/self/status: {}", e))?;
+    parse_cap_eff_from_status(&status)
+        .ok_or_else(|| anyhow!("Failed to parse effective capabilities"))
+}
 
-    // Required capability for read-only packet capture (no promiscuous mode)
-    const CAP_NET_RAW: u64 = 13; // For packet capture
-
-    let mut missing = Vec::new();
-
+#[cfg(any(test, target_os = "linux"))]
+fn evaluate_linux_privileges(is_root: bool, cap_value: u64, in_container: bool) -> PrivilegeStatus {
+    // Always verify CAP_NET_RAW in CapEff, even for UID 0: containers
+    // frequently run as root with raw-socket capabilities dropped.
     if (cap_value & (1u64 << CAP_NET_RAW)) != 0 {
-        debug!("CAP_NET_RAW: present");
-        return Ok(PrivilegeStatus::sufficient());
-    } else {
-        debug!("CAP_NET_RAW: missing");
-        missing.push("CAP_NET_RAW capability (required for packet capture)".to_string());
+        return PrivilegeStatus::sufficient();
     }
 
+    if is_root {
+        let missing = vec![
+            "CAP_NET_RAW capability (required for packet capture; running as UID 0 without CAP_NET_RAW)"
+                .to_string(),
+        ];
+        let instructions = if in_container {
+            vec![
+                "If running in Docker/Kubernetes, add capabilities:\n  \
+                 --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON \
+                 --net=host --pid=host"
+                    .to_string(),
+            ]
+        } else {
+            vec![
+                "Grant CAP_NET_RAW in the process capability set (UID 0 alone is not sufficient when capabilities are dropped)"
+                    .to_string(),
+            ]
+        };
+        return PrivilegeStatus::insufficient(missing, instructions);
+    }
+
+    let missing = vec!["CAP_NET_RAW capability (required for packet capture)".to_string()];
     let mut instructions = vec![
         "Run with sudo: sudo rustnet".to_string(),
         "Set capabilities (modern Linux 5.8+, with eBPF): sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' $(which rustnet)".to_string(),
         "Set capabilities (packet capture only, no eBPF): sudo setcap 'cap_net_raw+eip' $(which rustnet)".to_string(),
     ];
 
-    // Add Docker-specific instructions if it looks like we're in a container
-    if is_running_in_container() {
+    if in_container {
         instructions.push(
             "If running in Docker, add these flags:\n  \
              --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON \
@@ -168,11 +181,32 @@ fn check_linux_privileges() -> Result<PrivilegeStatus> {
         );
     }
 
-    Ok(PrivilegeStatus::insufficient(missing, instructions))
+    PrivilegeStatus::insufficient(missing, instructions)
 }
 
 #[cfg(target_os = "linux")]
-fn is_running_in_container() -> bool {
+fn check_linux_privileges() -> Result<PrivilegeStatus> {
+    let is_root = is_root_user();
+    let cap_value = read_linux_cap_eff()?;
+
+    debug!("Current effective capabilities: 0x{:x}", cap_value);
+
+    let status = evaluate_linux_privileges(is_root, cap_value, is_running_in_container());
+    if status.has_privileges {
+        if is_root {
+            info!("Running as root with CAP_NET_RAW - packet capture privileges available");
+        } else {
+            debug!("CAP_NET_RAW: present");
+        }
+    } else {
+        debug!("CAP_NET_RAW: missing (is_root={})", is_root);
+    }
+
+    Ok(status)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn is_running_in_container() -> bool {
     use std::fs;
 
     if fs::metadata("/.dockerenv").is_ok() {
@@ -341,5 +375,49 @@ mod tests {
         let status = PrivilegeStatus::sufficient();
         assert!(status.has_privileges);
         assert!(status.error_message().is_empty());
+    }
+
+    #[test]
+    fn linux_uid0_without_cap_net_raw_is_insufficient() {
+        let container = evaluate_linux_privileges(true, 0, true);
+        assert!(!container.has_privileges);
+        assert!(container.missing.iter().any(|m| m.contains("UID 0")));
+        assert!(
+            container
+                .instructions
+                .iter()
+                .any(|i| i.contains("--cap-add=NET_RAW"))
+        );
+
+        let host = evaluate_linux_privileges(true, 0, false);
+        assert!(!host.has_privileges);
+        assert!(
+            host.instructions
+                .iter()
+                .any(|i| i.contains("UID 0 alone is not sufficient"))
+        );
+    }
+
+    #[test]
+    fn linux_cap_net_raw_allows_capture_for_root_and_non_root() {
+        let cap_net_raw = 1u64 << CAP_NET_RAW;
+        assert!(evaluate_linux_privileges(true, cap_net_raw, true).has_privileges);
+        assert!(evaluate_linux_privileges(false, cap_net_raw, false).has_privileges);
+
+        let non_root_missing = evaluate_linux_privileges(false, 0, false);
+        assert!(!non_root_missing.has_privileges);
+        assert!(
+            non_root_missing
+                .instructions
+                .iter()
+                .any(|i| i.contains("sudo setcap"))
+        );
+    }
+
+    #[test]
+    fn parse_cap_eff_handles_valid_and_missing_lines() {
+        let status = "Name:\trustnet\nCapEff:\t0000000000002000\n";
+        assert_eq!(parse_cap_eff_from_status(status), Some(1u64 << CAP_NET_RAW));
+        assert_eq!(parse_cap_eff_from_status("Name:\trustnet\n"), None);
     }
 }
