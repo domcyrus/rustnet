@@ -1125,18 +1125,19 @@ sudo yum install make pkgconfig libpcap-devel elfutils-libelf-devel zlib-devel c
 
 #### Windows：图表在 PowerShell 中显示不正确<a id="windows-graphs-display-incorrectly-in-powershell"></a>
 
-如果图表和 sparkline 在 PowerShell 中显示损坏（显示问号或乱码字符），这是**字体问题**，不是 RustNet 的 bug。默认的控制台字体（Consolas、Lucida Console）缺少图表渲染使用的 Unicode Braille 字符支持。
+RustNet 用盲文点阵绘制流量图，用 `▎` 标记标题，用 `↗ → ↘` 表示趋势，并用不同宽度的方块绘制条形图末端。如果点阵显示正常，但标题前、速率旁或条形末端出现方框，终端可能只缺少其中一部分字形。
 
-**解决方案：** 安装支持 Unicode Braille 的字体：
+在 Windows 11 上使用 PowerShell 7 时，打开 **Windows 终端**，选择运行 RustNet 时使用的 PowerShell 配置文件。在 Windows 终端 1.21 或更高版本中：
 
-1. 下载并安装 [Iosevka](https://typeof.net/Iosevka/) 或任意 [Nerd Font](https://www.nerdfonts.com/)
-2. 打开 PowerShell 属性（右键标题栏 → 属性）
-3. 在字体选项卡中选择已安装的字体
-4. 重启 PowerShell
+1. 打开**设置 → 配置文件 → 对应的 PowerShell 配置文件 → 外观**。
+2. 将字体设置为 `Cascadia Mono, Segoe UI Symbol`，并启用 **Built-in Glyphs（内置字形）**。终端可自行绘制方块，并从第二种字体中补全缺少的箭头。[Windows 终端的字体回退和内置字形](https://devblogs.microsoft.com/commandline/windows-terminal-preview-1-21-release/#font-fallback)
+3. 保存后，用该配置文件打开新标签页，在启动 `rustnet` 前运行以下命令，检查各组字符是否显示完整：
 
-**替代方案：** 使用 [Windows Terminal](https://aka.ms/terminal)，它开箱即用地提供更好的 Unicode 支持。
+   ```powershell
+   '标题 ▎   趋势 ↗ → ↘   条形 ▏▎▍▌▋▊▉█   点阵 ⠁⣀⣿'
+   ```
 
-参见：[ratatui#457](https://github.com/ratatui/ratatui/issues/457)、[gtop#21](https://github.com/aksakalli/gtop/issues/21)
+如果使用经典的 **Windows 控制台主机**，可右键单击标题栏，打开**属性 → 字体**，选择覆盖示例字符的等宽字体，例如 [Iosevka](https://typeof.net/Iosevka/)。也可在 Windows 终端中打开 PowerShell，使用上述字体回退设置。
 
 #### macOS：终端 CPU 占用高或图表有缺口（iTerm2）<a id="macos-high-terminal-cpu-or-gappy-graphs-iterm2"></a>
 
