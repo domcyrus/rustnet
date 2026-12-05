@@ -15,11 +15,14 @@ use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(any(test, target_os = "linux"))]
+use crate::network::privileges::CAP_NET_RAW;
+#[cfg(target_os = "linux")]
+use crate::network::privileges::is_running_in_container;
+
+#[cfg(any(test, target_os = "linux"))]
 const CAP_SETGID: u64 = 6;
 #[cfg(any(test, target_os = "linux"))]
 const CAP_SETUID: u64 = 7;
-#[cfg(any(test, target_os = "linux"))]
-const CAP_NET_RAW: u64 = 13;
 #[cfg(any(test, target_os = "linux"))]
 const CAP_SYS_ADMIN: u64 = 21;
 #[cfg(any(test, target_os = "linux"))]
@@ -1694,27 +1697,8 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn is_running_in_container() -> bool {
-    if std::fs::metadata("/.dockerenv").is_ok() {
-        return true;
-    }
-    std::fs::read_to_string("/proc/self/cgroup")
-        .is_ok_and(|c| c.contains("docker") || c.contains("kubepods") || c.contains("lxc"))
-}
-
-#[cfg(target_os = "linux")]
 fn read_linux_cap_eff() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    parse_cap_eff_from_status(&status)
-}
-
-#[cfg(any(test, target_os = "linux"))]
-fn parse_cap_eff_from_status(status: &str) -> Option<u64> {
-    status
-        .lines()
-        .find(|line| line.starts_with("CapEff:"))
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+    network::privileges::read_linux_cap_eff().ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -1833,7 +1817,8 @@ mod tests {
     #[test]
     fn parse_cap_eff_extracts_hex_capability_mask() {
         let status = "Name:\trustnet\nCapPrm:\t0000000000002000\nCapEff:\t000000c000002000\n";
-        let mask = parse_cap_eff_from_status(status).expect("CapEff should parse");
+        let mask =
+            network::privileges::parse_cap_eff_from_status(status).expect("CapEff should parse");
         assert!(cap_is_set(mask, CAP_NET_RAW));
         assert!(cap_is_set(mask, CAP_PERFMON));
         assert!(cap_is_set(mask, CAP_BPF));
