@@ -113,9 +113,9 @@ fn parent_dir(path: &Path, invoking_uid: Option<u32>) -> io::Result<(File, OsStr
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "output path has no file name")
     })?;
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "output path has no parent")
-    })?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output path has no parent"))?;
     let mut pending = components(parent);
     // Anchor relative paths to the process's existing working directory.
     // Resolving its absolute name would revisit ancestors above that directory.
