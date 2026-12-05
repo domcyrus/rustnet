@@ -1174,18 +1174,19 @@ sudo yum install make pkgconfig libpcap-devel elfutils-libelf-devel zlib-devel c
 
 #### Windows: Graphs Display Incorrectly in PowerShell
 
-If graphs and sparklines appear corrupted (showing question marks or garbled characters) in PowerShell, this is a **font issue**, not a RustNet bug. The default console fonts (Consolas, Lucida Console) lack support for Unicode Braille characters used for graph rendering.
+RustNet draws traffic plots with Braille dots, section headings with `▎`, trends with `↗ → ↘`, and bar tips with fractional blocks. If the dots look right but you see boxes before headings, beside rates, or at the ends of bars, your terminal may only be missing some of these characters.
 
-**Solution:** Install a font with Unicode Braille support:
+On Windows 11 with PowerShell 7, open **Windows Terminal** and select the PowerShell profile you use for RustNet. In Windows Terminal 1.21 or later:
 
-1. Download and install [Iosevka](https://typeof.net/Iosevka/) or any [Nerd Font](https://www.nerdfonts.com/)
-2. Open PowerShell Properties (right-click title bar → Properties)
-3. Select the installed font in the Font tab
-4. Restart PowerShell
+1. Open **Settings → Profiles → your PowerShell profile → Appearance**.
+2. Set **Font face** to `Cascadia Mono, Segoe UI Symbol` and enable **Built-in Glyphs**. Terminal can draw the blocks itself and use the second font for missing arrows. [Windows Terminal font fallback and built-in glyphs](https://devblogs.microsoft.com/commandline/windows-terminal-preview-1-21-release/#font-fallback)
+3. Save, open a new tab with that profile, and run this check before starting `rustnet`:
 
-**Alternative:** Use [Windows Terminal](https://aka.ms/terminal) which has better Unicode support out of the box.
+   ```powershell
+   'Heading ▎   Trend ↗ → ↘   Bar ▏▎▍▌▋▊▉█   Plot ⠁⣀⣿'
+   ```
 
-See also: [ratatui#457](https://github.com/ratatui/ratatui/issues/457), [gtop#21](https://github.com/aksakalli/gtop/issues/21)
+If you use the classic **Windows Console Host**, its title bar has **Properties → Font**. Select a monospace font with coverage for the sample, such as [Iosevka](https://typeof.net/Iosevka/), or open your PowerShell profile in Windows Terminal to use the fallback setting above.
 
 #### macOS: High Terminal CPU or Gappy Graphs (iTerm2)
 
