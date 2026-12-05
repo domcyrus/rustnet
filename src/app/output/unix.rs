@@ -54,10 +54,10 @@ fn directory_flags() -> libc::c_int {
     access | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC
 }
 
-fn open_root_dir() -> io::Result<File> {
-    let root = c_name(OsStr::new("/"))?;
-    // SAFETY: root is a terminated C string and open returns an owned descriptor.
-    let fd = unsafe { libc::open(root.as_ptr(), directory_flags()) };
+fn open_dir(path: &str) -> io::Result<File> {
+    let path = c_name(OsStr::new(path))?;
+    // SAFETY: path is a terminated C string and open returns an owned descriptor.
+    let fd = unsafe { libc::open(path.as_ptr(), directory_flags()) };
     if fd < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -113,21 +113,19 @@ fn parent_dir(path: &Path, invoking_uid: Option<u32>) -> io::Result<(File, OsStr
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "output path has no file name")
     })?;
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let mut pending =
-        components(absolute.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "output path has no parent")
-        })?);
-    let mut dir = open_root_dir()?;
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "output path has no parent")
+    })?;
+    let mut pending = components(parent);
+    // Anchor relative paths to the process's existing working directory.
+    // Resolving its absolute name would revisit ancestors above that directory.
+    let mut dir = open_dir(if path.is_absolute() { "/" } else { "." })?;
     validate_directory(&dir, invoking_uid)?;
     let mut links = 0;
     while let Some(part) = pending.pop_front() {
         if part == OsStr::new("/") {
-            dir = open_root_dir()?;
+            dir = open_dir("/")?;
+            validate_directory(&dir, invoking_uid)?;
             continue;
         }
         let name = c_name(&part)?;
@@ -271,6 +269,49 @@ mod tests {
     use std::fs::{self, Permissions};
     use std::io::{self, Write};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn relative_output_is_anchored_to_working_directory() {
+        const CHILD: &str = "RUSTNET_TEST_RELATIVE_OUTPUT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let path = std::path::Path::new("events.jsonl");
+            let absolute = std::env::current_dir().unwrap().join(path);
+            let error = open_private(&absolute, true, false, None).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            open_private(path, true, false, None)
+                .unwrap()
+                .write_all(b"event")
+                .unwrap();
+            return;
+        }
+
+        let root = ScratchDir::new("output", "relative-anchor");
+        let ancestor = root.join("shared");
+        let cwd = ancestor.join("working");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::set_permissions(&ancestor, Permissions::from_mode(0o777)).unwrap();
+
+        // Set the working directory on a child to avoid affecting parallel tests.
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::relative_output_is_anchored_to_working_directory"
+                ),
+            ])
+            .env(CHILD, "1")
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        assert_eq!(fs::read(cwd.join("events.jsonl")).unwrap(), b"event");
+    }
 
     #[test]
     fn search_only_ancestor_allows_output_and_diagnostic_creation() {
