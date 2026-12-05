@@ -292,14 +292,10 @@ mod tests {
         fs::set_permissions(&ancestor, Permissions::from_mode(0o777)).unwrap();
 
         // Set the working directory on a child to avoid affecting parallel tests.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = format!("{module}::relative_output_is_anchored_to_working_directory");
         let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                concat!(
-                    module_path!(),
-                    "::relative_output_is_anchored_to_working_directory"
-                ),
-            ])
+            .args(["--exact", &test])
             .env(CHILD, "1")
             .current_dir(&cwd)
             .output()
