@@ -707,10 +707,10 @@ impl App {
                 ),
                 scroll_fraction: history.scroll.fraction(),
                 sample_count: history.sample_count,
-                rx_graph_ceiling: history.rx_scale.ceiling(),
-                tx_graph_ceiling: history.tx_scale.ceiling(),
-                rx_graph_ceiling_30s: history.rx_scale_30s.ceiling(),
-                tx_graph_ceiling_30s: history.tx_scale_30s.ceiling(),
+                rx_graph_ceiling: history.rx_scale.full_ceiling(),
+                tx_graph_ceiling: history.tx_scale.full_ceiling(),
+                rx_graph_ceiling_half: history.rx_scale.half_ceiling(),
+                tx_graph_ceiling_half: history.tx_scale.half_ceiling(),
             })
     }
 

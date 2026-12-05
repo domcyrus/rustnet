@@ -242,7 +242,7 @@ impl GraphWindow {
     pub fn sample_window(self, capacity: usize) -> usize {
         match self {
             Self::SixtySeconds => capacity,
-            Self::ThirtySeconds => (capacity / 2).max(2),
+            Self::ThirtySeconds => crate::network::types::half_window_samples(capacity),
         }
     }
 

@@ -1399,8 +1399,10 @@ fn draw_stats_panel(
         lines.push(section_separator(inner_area.width.saturating_sub(2)));
         lines.push(Line::styled("Traffic", theme::bold_fg(theme::heading())));
         let history = app.get_traffic_history();
-        let rx = history.get_rx_sparkline_data(1).last().copied();
-        let tx = history.get_tx_sparkline_data(1).last().copied();
+        let (rx, tx) = match history.latest_smoothed_rates() {
+            Some((rx, tx)) => (Some(rx), Some(tx)),
+            None => (None, None),
+        };
         lines.push(Line::from(vec![
             Span::styled(
                 format!("RX {}", sidebar_rate(rx, state.rate_unit)),

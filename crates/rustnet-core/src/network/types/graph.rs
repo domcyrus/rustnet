@@ -1,8 +1,14 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// Chart data points as (time_offset, value) pairs
-pub type ChartData = Vec<(f64, f64)>;
+/// Smoothed network health summary over the retained history window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HealthSummary {
+    pub current_loss_pct: f64,
+    pub avg_loss_pct: f64,
+    pub current_rtt_ms: Option<f64>,
+    pub avg_rtt_ms: Option<f64>,
+}
 
 /// Connection counts and lifecycle rates captured with one traffic sample.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -15,23 +21,23 @@ pub struct ConnectionLifecycleSample {
 
 /// A single sample of aggregate traffic data for graphing.
 #[derive(Debug, Clone)]
-pub struct TrafficSample {
-    pub timestamp: Instant,
+struct TrafficSample {
+    timestamp: Instant,
     traffic_available: bool,
-    pub rx_bytes_per_sec: u64,
-    pub tx_bytes_per_sec: u64,
+    rx_bytes_per_sec: u64,
+    tx_bytes_per_sec: u64,
     smoothed_rx_bytes_per_sec: u64,
     smoothed_tx_bytes_per_sec: u64,
-    pub connection_count: usize,
-    pub retained_connection_count: usize,
+    connection_count: usize,
+    retained_connection_count: usize,
     opened_connections_per_sec_tenths: u64,
     closed_connections_per_sec_tenths: u64,
     smoothed_opened_connections_per_sec_tenths: u64,
     smoothed_closed_connections_per_sec_tenths: u64,
     // Network health metrics
-    pub packets_per_sec: u64,
-    pub packet_loss_pct: f32,
-    pub avg_rtt_ms: Option<f64>,
+    packets_per_sec: u64,
+    packet_loss_pct: f32,
+    avg_rtt_ms: Option<f64>,
 }
 
 /// Average sampled rates over a trailing time window. Each sample describes
@@ -99,7 +105,7 @@ impl GraphScale {
             .unwrap_or(u64::MAX)
     }
 
-    pub fn ceiling_at(&self, now: Instant) -> f64 {
+    fn ceiling_at(&self, now: Instant) -> f64 {
         let progress = now
             .saturating_duration_since(self.transition_started)
             .as_secs_f64()
@@ -132,10 +138,6 @@ impl GraphScale {
         } else {
             GRAPH_SCALE_DOWN_TRANSITION
         };
-    }
-
-    pub fn update_peak(&mut self, peak: u64) {
-        self.update_peak_at(peak, Instant::now());
     }
 
     pub fn ceiling(&self) -> f64 {
@@ -179,7 +181,7 @@ impl GraphScroll {
         self.fraction_at(Instant::now())
     }
 
-    pub fn fraction_at(&self, now: Instant) -> f64 {
+    fn fraction_at(&self, now: Instant) -> f64 {
         let Some(newest) = self.newest.filter(|_| !self.interval.is_zero()) else {
             return 0.0;
         };
@@ -188,29 +190,56 @@ impl GraphScroll {
     }
 }
 
-#[derive(Debug, Clone)]
-struct TrafficWindowScales {
-    rx: GraphScale,
-    tx: GraphScale,
-    opened: GraphScale,
-    closed: GraphScale,
+/// Sample count for the zoomed half-window view (`30s` on a `60s` ring).
+pub fn half_window_samples(capacity: usize) -> usize {
+    (capacity / 2).max(2)
 }
 
-impl TrafficWindowScales {
-    fn new() -> Self {
+/// Independent full-window and half-window ceilings for a single series.
+#[derive(Debug, Clone)]
+pub struct WindowedScale {
+    full: GraphScale,
+    half: GraphScale,
+}
+
+impl WindowedScale {
+    pub fn new(minimum: u64) -> Self {
         Self {
-            rx: GraphScale::default(),
-            tx: GraphScale::default(),
-            opened: GraphScale::new(10),
-            closed: GraphScale::new(10),
+            full: GraphScale::new(minimum),
+            half: GraphScale::new(minimum),
         }
     }
 
-    fn reset(&mut self) {
-        self.rx.reset();
-        self.tx.reset();
-        self.opened.reset();
-        self.closed.reset();
+    pub fn update_peaks_at(&mut self, full_peak: u64, half_peak: u64, now: Instant) {
+        self.full.update_peak_at(full_peak, now);
+        self.half.update_peak_at(half_peak, now);
+    }
+
+    pub fn full_ceiling(&self) -> f64 {
+        self.full.ceiling()
+    }
+
+    pub fn half_ceiling(&self) -> f64 {
+        self.half.ceiling()
+    }
+
+    pub fn ceiling_for_window(&self, window: usize, capacity: usize) -> f64 {
+        if window <= half_window_samples(capacity) {
+            self.half.ceiling()
+        } else {
+            self.full.ceiling()
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.full.reset();
+        self.half.reset();
+    }
+}
+
+impl Default for WindowedScale {
+    fn default() -> Self {
+        Self::new(1024)
     }
 }
 
@@ -221,11 +250,10 @@ pub struct TrafficHistory {
     max_samples: usize,
     sample_count: u64,
     scroll: GraphScroll,
-    rx_scale: GraphScale,
-    tx_scale: GraphScale,
-    opened_scale: GraphScale,
-    closed_scale: GraphScale,
-    half_window_scales: TrafficWindowScales,
+    rx_scale: WindowedScale,
+    tx_scale: WindowedScale,
+    opened_scale: WindowedScale,
+    closed_scale: WindowedScale,
 }
 
 const OPENED_RATE_SMOOTHING_SAMPLES: usize = 3;
@@ -238,31 +266,11 @@ impl TrafficHistory {
             max_samples,
             sample_count: 0,
             scroll: GraphScroll::default(),
-            rx_scale: GraphScale::default(),
-            tx_scale: GraphScale::default(),
-            opened_scale: GraphScale::new(10),
-            closed_scale: GraphScale::new(10),
-            half_window_scales: TrafficWindowScales::new(),
+            rx_scale: WindowedScale::default(),
+            tx_scale: WindowedScale::default(),
+            opened_scale: WindowedScale::new(10),
+            closed_scale: WindowedScale::new(10),
         }
-    }
-
-    /// Add a traffic sample with connection lifecycle activity.
-    pub fn add_sample_with_lifecycle(
-        &mut self,
-        rx_bytes_per_sec: u64,
-        tx_bytes_per_sec: u64,
-        lifecycle: ConnectionLifecycleSample,
-        packets_per_sec: u64,
-        retransmits_per_sec: u64,
-        avg_rtt_ms: Option<f64>,
-    ) {
-        self.add_sample(
-            Some((rx_bytes_per_sec, tx_bytes_per_sec)),
-            lifecycle,
-            packets_per_sec,
-            retransmits_per_sec,
-            avg_rtt_ms,
-        );
     }
 
     /// Record capture metrics even when interface byte counters are unavailable.
@@ -369,25 +377,14 @@ impl TrafficHistory {
         self.sample_count = self.sample_count.saturating_add(1);
 
         let (rx_peak, tx_peak, opened_peak, closed_peak) = self.window_peaks(self.max_samples);
-        self.rx_scale.update_peak_at(rx_peak, timestamp);
-        self.tx_scale.update_peak_at(tx_peak, timestamp);
-        self.opened_scale.update_peak_at(opened_peak, timestamp);
-        self.closed_scale.update_peak_at(closed_peak, timestamp);
-
-        let half_window = (self.max_samples / 2).max(2);
-        let (rx_half, tx_half, opened_half, closed_half) = self.window_peaks(half_window);
-        self.half_window_scales
-            .rx
-            .update_peak_at(rx_half, timestamp);
-        self.half_window_scales
-            .tx
-            .update_peak_at(tx_half, timestamp);
-        self.half_window_scales
-            .opened
-            .update_peak_at(opened_half, timestamp);
-        self.half_window_scales
-            .closed
-            .update_peak_at(closed_half, timestamp);
+        let (rx_half, tx_half, opened_half, closed_half) =
+            self.window_peaks(half_window_samples(self.max_samples));
+        self.rx_scale.update_peaks_at(rx_peak, rx_half, timestamp);
+        self.tx_scale.update_peaks_at(tx_peak, tx_half, timestamp);
+        self.opened_scale
+            .update_peaks_at(opened_peak, opened_half, timestamp);
+        self.closed_scale
+            .update_peaks_at(closed_peak, closed_half, timestamp);
     }
 
     fn window_peaks(&self, window: usize) -> (u64, u64, u64, u64) {
@@ -428,46 +425,24 @@ impl TrafficHistory {
         self.sample_count
     }
 
-    pub fn rx_graph_ceiling(&self) -> f64 {
-        self.rx_scale.ceiling()
-    }
-
-    pub fn tx_graph_ceiling(&self) -> f64 {
-        self.tx_scale.ceiling()
-    }
-
-    pub fn opened_graph_ceiling(&self) -> f64 {
-        self.opened_scale.ceiling()
-    }
-
-    pub fn closed_graph_ceiling(&self) -> f64 {
-        self.closed_scale.ceiling()
-    }
-
     /// Stabilized RX ceiling for a zoomed sample window (tracks the half-window
     /// peak independently when `window <= capacity / 2`).
     pub fn rx_graph_ceiling_for_window(&self, window: usize) -> f64 {
-        self.scale_for_window(window, &self.rx_scale, &self.half_window_scales.rx)
+        self.rx_scale.ceiling_for_window(window, self.max_samples)
     }
 
     pub fn tx_graph_ceiling_for_window(&self, window: usize) -> f64 {
-        self.scale_for_window(window, &self.tx_scale, &self.half_window_scales.tx)
+        self.tx_scale.ceiling_for_window(window, self.max_samples)
     }
 
     pub fn opened_graph_ceiling_for_window(&self, window: usize) -> f64 {
-        self.scale_for_window(window, &self.opened_scale, &self.half_window_scales.opened)
+        self.opened_scale
+            .ceiling_for_window(window, self.max_samples)
     }
 
     pub fn closed_graph_ceiling_for_window(&self, window: usize) -> f64 {
-        self.scale_for_window(window, &self.closed_scale, &self.half_window_scales.closed)
-    }
-
-    fn scale_for_window(&self, window: usize, full: &GraphScale, half: &GraphScale) -> f64 {
-        if window <= (self.max_samples / 2).max(2) {
-            half.ceiling()
-        } else {
-            full.ceiling()
-        }
+        self.closed_scale
+            .ceiling_for_window(window, self.max_samples)
     }
 
     /// Continuous progress relative to the newest sample.
@@ -517,26 +492,29 @@ impl TrafficHistory {
         )
     }
 
+    fn traffic_sparkline(&self, count: usize, pick: fn(&TrafficSample) -> u64) -> Vec<u64> {
+        let samples = self.traffic_samples();
+        let skip = samples.len().saturating_sub(count);
+        samples.skip(skip).map(pick).collect()
+    }
+
+    /// Latest smoothed RX/TX bytes/sec if traffic counters are available.
+    pub fn latest_smoothed_rates(&self) -> Option<(u64, u64)> {
+        self.traffic_samples()
+            .next_back()
+            .map(|s| (s.smoothed_rx_bytes_per_sec, s.smoothed_tx_bytes_per_sec))
+    }
+
     /// Get RX bytes/sec values for sparkline (newest last). Each value is
     /// smoothed when sampled so trimming the ring cannot rewrite its left edge.
     pub fn get_rx_sparkline_data(&self, count: usize) -> Vec<u64> {
-        let samples = self.traffic_samples();
-        let skip = samples.len().saturating_sub(count);
-        samples
-            .skip(skip)
-            .map(|s| s.smoothed_rx_bytes_per_sec)
-            .collect()
+        self.traffic_sparkline(count, |s| s.smoothed_rx_bytes_per_sec)
     }
 
     /// Get TX bytes/sec values for sparkline (newest last). Each value is
     /// smoothed when sampled so trimming the ring cannot rewrite its left edge.
     pub fn get_tx_sparkline_data(&self, count: usize) -> Vec<u64> {
-        let samples = self.traffic_samples();
-        let skip = samples.len().saturating_sub(count);
-        samples
-            .skip(skip)
-            .map(|s| s.smoothed_tx_bytes_per_sec)
-            .collect()
+        self.traffic_sparkline(count, |s| s.smoothed_tx_bytes_per_sec)
     }
 
     pub fn get_opened_sparkline_data(&self, count: usize) -> Vec<u64> {
@@ -554,65 +532,53 @@ impl TrafficHistory {
             .unwrap_or((0, 0))
     }
 
-    /// Average age in seconds of the samples in a smoothing window.
-    fn avg_age(now: Instant, window: &[&TrafficSample]) -> f64 {
-        window
-            .iter()
-            .map(|s| now.duration_since(s.timestamp).as_secs_f64())
-            .sum::<f64>()
-            / window.len() as f64
-    }
-
-    /// Moving-average series of `value` as (negative age, value) pairs,
-    /// falling back to raw points when there are fewer than `window` samples.
+    /// Moving-average series of `value`, falling back to raw points when
+    /// there are fewer than `window` samples.
     ///
     /// `value` may be absent for an interval (RTT needs a handshake to
     /// measure), so the moving average runs over the values present in each
     /// window rather than a fixed divisor; a window with none yields no point.
-    fn windowed_series(
-        &self,
-        now: Instant,
-        window: usize,
-        value: fn(&TrafficSample) -> Option<f64>,
-    ) -> ChartData {
+    fn windowed_series(&self, window: usize, value: fn(&TrafficSample) -> Option<f64>) -> Vec<f64> {
         if self.samples.len() < window {
-            // Not enough data for smoothing, return raw
-            return self
-                .samples
-                .iter()
-                .filter_map(|s| {
-                    let value = value(s)?;
-                    let age = now.duration_since(s.timestamp).as_secs_f64();
-                    Some((-age, value))
-                })
-                .collect();
+            return self.samples.iter().filter_map(value).collect();
         }
 
         let samples: Vec<_> = self.samples.iter().collect();
         samples
             .windows(window)
             .filter_map(|w| {
-                let count = w.iter().filter_map(|s| value(s)).count();
-                if count == 0 {
-                    return None;
+                let mut count = 0usize;
+                let mut sum = 0.0;
+                for s in w {
+                    if let Some(v) = value(s) {
+                        sum += v;
+                        count += 1;
+                    }
                 }
-                let sum: f64 = w.iter().filter_map(|s| value(s)).sum();
-                Some((-Self::avg_age(now, w), sum / count as f64))
+                (count > 0).then(|| sum / count as f64)
             })
             .collect()
     }
 
-    /// Get network health chart data: (packet_loss_pct, rtt_ms) as ChartData pairs
-    /// Time offset is negative seconds from now
-    pub fn get_health_chart_data(&self) -> (ChartData, ChartData) {
-        self.health_chart_data_at(Instant::now())
+    fn health_series(&self) -> (Vec<f64>, Vec<f64>) {
+        let window = 3;
+        let loss = self.windowed_series(window, |s| Some(s.packet_loss_pct as f64));
+        let rtt = self.windowed_series(window, |s| s.avg_rtt_ms);
+        (loss, rtt)
     }
 
-    fn health_chart_data_at(&self, now: Instant) -> (ChartData, ChartData) {
-        let window = 3;
-        let loss = self.windowed_series(now, window, |s| Some(s.packet_loss_pct as f64));
-        let rtt = self.windowed_series(now, window, |s| s.avg_rtt_ms);
-        (loss, rtt)
+    /// Latest and window-average smoothed packet loss and RTT metrics.
+    pub fn get_health_summary(&self) -> HealthSummary {
+        let (loss, rtt) = self.health_series();
+        let mean = |values: &[f64]| {
+            (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+        };
+        HealthSummary {
+            current_loss_pct: loss.last().copied().unwrap_or(0.0),
+            avg_loss_pct: mean(&loss).unwrap_or(0.0),
+            current_rtt_ms: rtt.last().copied(),
+            avg_rtt_ms: mean(&rtt),
+        }
     }
 
     /// Check if we have enough data to display
@@ -629,7 +595,6 @@ impl TrafficHistory {
         self.tx_scale.reset();
         self.opened_scale.reset();
         self.closed_scale.reset();
-        self.half_window_scales.reset();
     }
 }
 
@@ -661,12 +626,13 @@ mod tests {
         assert_eq!(history.latest_connection_counts(), (5, 2));
         assert_eq!(history.get_opened_sparkline_data(3), [30, 30, 30]);
         assert_eq!(history.get_closed_sparkline_data(3), [10, 10, 10]);
-        let (loss, rtt) = history.get_health_chart_data();
-        assert_eq!(loss.last().unwrap().1, 2.0);
-        assert_eq!(rtt.last().unwrap().1, 12.0);
+        let health = history.get_health_summary();
+        assert_eq!(health.current_loss_pct, 2.0);
+        assert_eq!(health.current_rtt_ms, Some(12.0));
         assert_eq!(history.get_raw_traffic_data(), (vec![], vec![]));
         assert!(history.get_rx_sparkline_data(120).is_empty());
         assert!(history.get_tx_sparkline_data(120).is_empty());
+        assert_eq!(history.latest_smoothed_rates(), None);
         assert_eq!(history.recent_average(), None);
 
         history.add_sample(Some((100, 200)), lifecycle, 100, 2, Some(12.0));
@@ -674,6 +640,7 @@ mod tests {
         assert_eq!(history.get_raw_traffic_data(), (vec![100], vec![200]));
         assert_eq!(history.get_rx_sparkline_data(120), [100]);
         assert_eq!(history.get_tx_sparkline_data(120), [200]);
+        assert_eq!(history.latest_smoothed_rates(), Some((100, 200)));
         assert_eq!(history.recent_average(), None);
         history.add_sample(Some((100, 200)), lifecycle, 100, 2, Some(12.0));
         // Use fixed intervals so the average does not depend on execution timing.
@@ -694,9 +661,8 @@ mod tests {
         retransmits_per_sec: u64,
         avg_rtt_ms: Option<f64>,
     ) {
-        history.add_sample_with_lifecycle(
-            rx_bytes_per_sec,
-            tx_bytes_per_sec,
+        history.add_sample(
+            Some((rx_bytes_per_sec, tx_bytes_per_sec)),
             ConnectionLifecycleSample {
                 active: connection_count,
                 ..ConnectionLifecycleSample::default()
@@ -751,9 +717,8 @@ mod tests {
     fn raw_traffic_keeps_spikes_and_directions_intact() {
         let mut history = TrafficHistory::new(3);
         for (rx, tx) in [(0, 1), (9000, 2), (0, 3), (42, 4)] {
-            history.add_sample_with_lifecycle(
-                rx,
-                tx,
+            history.add_sample(
+                Some((rx, tx)),
                 ConnectionLifecycleSample::default(),
                 0,
                 0,
@@ -808,9 +773,8 @@ mod tests {
     fn lifecycle_history_tracks_counts_and_spreads_cleanup_bursts() {
         let mut history = TrafficHistory::new(12);
         for retained in 0..9 {
-            history.add_sample_with_lifecycle(
-                0,
-                0,
+            history.add_sample(
+                Some((0, 0)),
                 ConnectionLifecycleSample {
                     active: 4,
                     retained,
@@ -822,9 +786,8 @@ mod tests {
             );
         }
 
-        history.add_sample_with_lifecycle(
-            0,
-            0,
+        history.add_sample(
+            Some((0, 0)),
             ConnectionLifecycleSample {
                 active: 3,
                 retained: 10,
@@ -839,8 +802,8 @@ mod tests {
         assert_eq!(history.latest_connection_counts(), (3, 10));
         assert_eq!(history.get_opened_sparkline_data(1), [7]);
         assert_eq!(history.get_closed_sparkline_data(1), [2]);
-        assert_eq!(history.opened_scale.target, 16);
-        assert_eq!(history.closed_scale.target, 16);
+        assert_eq!(history.opened_scale.full.target, 16);
+        assert_eq!(history.closed_scale.full.target, 16);
     }
 
     #[test]
@@ -941,14 +904,14 @@ mod tests {
             history.get_rx_sparkline_data(6),
             [0, 0, 3_000, 3_000, 3_000, 0]
         );
-        assert_eq!(history.rx_scale.target, 16_384);
+        assert_eq!(history.rx_scale.full.target, 16_384);
     }
 
     #[test]
     fn traffic_scale_forgets_peaks_after_they_leave_the_window() {
         let mut history = TrafficHistory::new(3);
         add_sample(&mut history, 10_000, 10_000, 1, 0, 0, None);
-        assert_eq!(history.rx_scale.target, 16_384);
+        assert_eq!(history.rx_scale.full.target, 16_384);
 
         for _ in 0..5 {
             add_sample(&mut history, 1_000, 1_000, 1, 0, 0, None);
@@ -957,10 +920,10 @@ mod tests {
         assert_eq!(history.get_rx_sparkline_data(usize::MAX), [1_000; 3]);
         // The lower history peak must persist through the hold before decay.
         let after_hold = Instant::now() + GRAPH_SCALE_DOWN_HOLD;
-        history.rx_scale.update_peak_at(1_000, after_hold);
-        history.tx_scale.update_peak_at(1_000, after_hold);
-        assert_eq!(history.rx_scale.target, 1_024);
-        assert_eq!(history.tx_scale.target, 1_024);
+        history.rx_scale.update_peaks_at(1_000, 1_000, after_hold);
+        history.tx_scale.update_peaks_at(1_000, 1_000, after_hold);
+        assert_eq!(history.rx_scale.full.target, 1_024);
+        assert_eq!(history.tx_scale.full.target, 1_024);
     }
 
     #[test]
@@ -970,13 +933,12 @@ mod tests {
         // Add sample with 100 packets and 5 retransmits (5% loss)
         add_sample(&mut history, 1000, 500, 10, 100, 5, Some(25.0));
 
-        let (loss_data, rtt_data) = history.get_health_chart_data();
+        let health = history.get_health_summary();
 
-        assert!(!loss_data.is_empty());
-        assert!((loss_data[0].1 - 5.0).abs() < 0.01);
-
-        assert!(!rtt_data.is_empty());
-        assert!((rtt_data[0].1 - 25.0).abs() < 0.01);
+        assert!((health.current_loss_pct - 5.0).abs() < 0.01);
+        assert!((health.avg_loss_pct - 5.0).abs() < 0.01);
+        assert!((health.current_rtt_ms.unwrap() - 25.0).abs() < 0.01);
+        assert!((health.avg_rtt_ms.unwrap() - 25.0).abs() < 0.01);
     }
 
     #[test]
@@ -986,18 +948,16 @@ mod tests {
         // Add sample with 0 packets (no loss calculation possible)
         add_sample(&mut history, 1000, 500, 10, 0, 0, None);
 
-        let (loss_data, rtt_data) = history.get_health_chart_data();
+        let health = history.get_health_summary();
 
-        assert!(!loss_data.is_empty());
-        assert!((loss_data[0].1).abs() < 0.01);
-
-        assert!(rtt_data.is_empty());
+        assert!(health.current_loss_pct.abs() < 0.01);
+        assert_eq!(health.current_rtt_ms, None);
+        assert_eq!(health.avg_rtt_ms, None);
     }
 
     #[test]
     fn test_traffic_history_health_smoothing() {
         let mut history = TrafficHistory::new(60);
-        let now = Instant::now();
 
         for i in 0..5 {
             add_sample(
@@ -1009,17 +969,22 @@ mod tests {
                 i * 2,
                 Some((i * 10) as f64),
             );
-            history.samples.back_mut().unwrap().timestamp = now - Duration::from_secs(4 - i);
         }
 
-        let (loss_data, rtt_data) = history.health_chart_data_at(now);
-        assert_eq!(loss_data, vec![(-3.0, 2.0), (-2.0, 4.0), (-1.0, 6.0)]);
-        assert_eq!(rtt_data, vec![(-3.0, 10.0), (-2.0, 20.0), (-1.0, 30.0)]);
+        let (loss_data, rtt_data) = history.health_series();
+        assert_eq!(loss_data, vec![2.0, 4.0, 6.0]);
+        assert_eq!(rtt_data, vec![10.0, 20.0, 30.0]);
+
+        let health = history.get_health_summary();
+        assert_eq!(health.current_loss_pct, 6.0);
+        assert_eq!(health.avg_loss_pct, 4.0);
+        assert_eq!(health.current_rtt_ms, Some(30.0));
+        assert_eq!(health.avg_rtt_ms, Some(20.0));
 
         // Missing RTT samples must not be averaged as zeros.
         history.samples[2].avg_rtt_ms = None;
-        let (_, rtt_data) = history.health_chart_data_at(now);
-        assert_eq!(rtt_data, vec![(-3.0, 5.0), (-2.0, 20.0), (-1.0, 35.0)]);
+        let (_, rtt_data) = history.health_series();
+        assert_eq!(rtt_data, vec![5.0, 20.0, 35.0]);
     }
 
     #[test]

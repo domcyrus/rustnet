@@ -21,52 +21,37 @@ use crate::ui::{RateUnit, format::format_rate, theme};
 /// formatted values cross digit and unit boundaries.
 const HEADER_RATE_WIDTH: usize = 11;
 
+/// One rate direction plotted by [`wave_panel`] or [`mirrored_wave_panel`].
+pub(in crate::ui) struct RateSeries<'a> {
+    pub samples: &'a [u64],
+    pub label: &'static str,
+    pub max_val: f64,
+    pub average: Option<f64>,
+    pub header_color: Color,
+    pub wave: fn(f64) -> Color,
+}
+
 pub(in crate::ui) struct WavePanelOptions {
+    scroll: WaveScroll,
     summary: Option<Line<'static>>,
-    frac: f64,
-    window: usize,
-    sample_count: Option<u64>,
-    max_val: Option<f64>,
-    header_color: Option<Color>,
-    average: Option<f64>,
     time_window_seconds: Option<u64>,
     placeholder: Option<&'static str>,
     rate_unit: RateUnit,
 }
 
 impl WavePanelOptions {
-    pub(in crate::ui) fn new(frac: f64, window: usize) -> Self {
+    pub(in crate::ui) fn new(scroll: WaveScroll) -> Self {
         Self {
+            scroll,
             summary: None,
-            frac,
-            window,
-            sample_count: None,
-            max_val: None,
-            header_color: None,
-            average: None,
             time_window_seconds: None,
             placeholder: None,
             rate_unit: RateUnit::default(),
         }
     }
 
-    pub(in crate::ui) fn with_sample_count(mut self, sample_count: u64) -> Self {
-        self.sample_count = Some(sample_count);
-        self
-    }
-
     pub(in crate::ui) fn with_summary(mut self, summary: Line<'static>) -> Self {
         self.summary = Some(summary);
-        self
-    }
-
-    pub(in crate::ui) fn with_header_color(mut self, color: Color) -> Self {
-        self.header_color = Some(color);
-        self
-    }
-
-    pub(in crate::ui) fn with_average(mut self, average: Option<f64>) -> Self {
-        self.average = average;
         self
     }
 
@@ -80,11 +65,6 @@ impl WavePanelOptions {
         self
     }
 
-    pub(in crate::ui) fn with_max_val(mut self, max_val: f64) -> Self {
-        self.max_val = Some(max_val);
-        self
-    }
-
     pub(in crate::ui) fn with_rate_unit(mut self, rate_unit: RateUnit) -> Self {
         self.rate_unit = rate_unit;
         self
@@ -92,27 +72,18 @@ impl WavePanelOptions {
 }
 
 pub(in crate::ui) struct MirroredPanelOptions {
-    frac: f64,
-    window: usize,
-    sample_count: Option<u64>,
+    scroll: WaveScroll,
     time_window_seconds: u64,
     rate_unit: RateUnit,
 }
 
 impl MirroredPanelOptions {
-    pub(in crate::ui) fn new(frac: f64, window: usize, time_window_seconds: u64) -> Self {
+    pub(in crate::ui) fn new(scroll: WaveScroll, time_window_seconds: u64) -> Self {
         Self {
-            frac,
-            window,
-            sample_count: None,
+            scroll,
             time_window_seconds,
             rate_unit: RateUnit::default(),
         }
-    }
-
-    pub(in crate::ui) fn with_sample_count(mut self, sample_count: u64) -> Self {
-        self.sample_count = Some(sample_count);
-        self
     }
 
     pub(in crate::ui) fn with_rate_unit(mut self, rate_unit: RateUnit) -> Self {
@@ -250,9 +221,7 @@ pub(in crate::ui) fn render_scrolled(
         height,
         WaveGeometry {
             max_val,
-            frac: scroll.frac,
-            window: scroll.window,
-            sample_count: scroll.sample_count,
+            scroll,
             scale: WaveScale::Shaped,
             orientation: WaveOrientation::Up,
         },
@@ -302,9 +271,7 @@ fn column_peak(samples: &[u64], pos: f64, per_dot: f64, sample: fn(&[u64], f64) 
 
 struct WaveGeometry {
     max_val: f64,
-    frac: f64,
-    window: usize,
-    sample_count: u64,
+    scroll: WaveScroll,
     scale: WaveScale,
     orientation: WaveOrientation,
 }
@@ -318,9 +285,12 @@ fn render_wave(
 ) -> Vec<Line<'static>> {
     let WaveGeometry {
         max_val,
-        frac,
-        window,
-        sample_count,
+        scroll:
+            WaveScroll {
+                frac,
+                window,
+                sample_count,
+            },
         scale,
         orientation,
     } = geometry;
@@ -442,48 +412,34 @@ pub(in crate::ui) fn rate_ceilings(rx: &[u64], tx: &[u64], scales: (f64, f64)) -
     (rx, tx)
 }
 
-struct RateHeader<'a> {
-    samples: &'a [u64],
-    label: &'a str,
-    max_val: f64,
-    header_color: Option<Color>,
-    average: Option<f64>,
-    wave: fn(f64) -> Color,
+fn render_rate_header(
+    f: &mut Frame,
+    area: Rect,
+    series: &RateSeries<'_>,
     rate_unit: RateUnit,
-}
+) -> (Option<String>, bool) {
+    let current = *series.samples.last().unwrap() as f64;
+    let peak = series.samples.iter().copied().max().unwrap_or(0) as f64;
 
-fn render_rate_header(f: &mut Frame, area: Rect, header: RateHeader<'_>) -> (Option<String>, bool) {
-    let RateHeader {
-        samples,
-        label,
-        max_val,
-        header_color,
-        average,
-        wave,
-        rate_unit,
-    } = header;
-    let current = *samples.last().unwrap() as f64;
-    let peak = samples.iter().copied().max().unwrap_or(0) as f64;
-    let speed_ratio = (current / max_val).clamp(0.0, 1.0);
-
-    let value_color = header_color.unwrap_or_else(|| wave(0.35 + 0.65 * speed_ratio));
     let mut left = vec![
         Span::styled(
-            format!("{label} Now "),
-            theme::bold_fg(header_color.unwrap_or_else(|| wave(0.4))),
+            format!("{} Now ", series.label),
+            theme::bold_fg(series.header_color),
         ),
         Span::styled(
             format_header_rate(current, rate_unit),
-            theme::bold_fg(value_color),
+            theme::bold_fg(series.header_color),
         ),
     ];
     if area.width >= 48 {
         left.push(Span::styled(
-            format!(" {}", trend_glyph(samples)),
+            format!(" {}", trend_glyph(series.samples)),
             theme::fg(theme::muted()),
         ));
     }
-    let average_text = average.map(|avg| format!("2s avg {}", format_header_rate(avg, rate_unit)));
+    let average_text = series
+        .average
+        .map(|avg| format!("2s avg {}", format_header_rate(avg, rate_unit)));
     let inline_average = area.width >= 72;
     if inline_average && let Some(average) = &average_text {
         left.push(Span::styled(
@@ -499,6 +455,122 @@ fn render_rate_header(f: &mut Frame, area: Rect, header: RateHeader<'_>) -> (Opt
     (average_text, inline_average)
 }
 
+struct LinearPlot {
+    scroll: WaveScroll,
+    orientation: WaveOrientation,
+    show_zero: bool,
+    rate_unit: RateUnit,
+}
+
+fn render_linear_plot(
+    f: &mut Frame,
+    area: Rect,
+    axis_width: u16,
+    series: &RateSeries<'_>,
+    plot: LinearPlot,
+) {
+    let plot_area = Rect::new(
+        area.x + axis_width,
+        area.y,
+        area.width.saturating_sub(axis_width),
+        area.height,
+    );
+    if plot_area.width == 0 || plot_area.height == 0 {
+        return;
+    }
+    let max_val = series.max_val.max(1024.0);
+    let lines = render_wave(
+        series.samples,
+        usize::from(plot_area.width),
+        usize::from(plot_area.height),
+        WaveGeometry {
+            max_val,
+            scroll: plot.scroll,
+            scale: WaveScale::Linear,
+            orientation: plot.orientation,
+        },
+        series.wave,
+    );
+    f.render_widget(Paragraph::new(lines), plot_area);
+    render_y_axis(
+        f,
+        Rect::new(area.x, area.y, axis_width, plot_area.height),
+        max_val,
+        plot.orientation,
+        plot.show_zero,
+        plot.rate_unit,
+    );
+}
+
+fn render_y_axis(
+    f: &mut Frame,
+    area: Rect,
+    max_val: f64,
+    orientation: WaveOrientation,
+    show_zero: bool,
+    rate_unit: RateUnit,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let label_width = usize::from(area.width - 1);
+    let zero = rate_unit.compact_zero();
+    let ceiling = crate::ui::format::format_rate_compact(max_val, zero, rate_unit);
+    let ceiling = crate::ui::format::truncate_with_ellipsis(&ceiling, label_width);
+    let midpoint_row = area.height / 2;
+    let midpoint_value = if show_zero {
+        let ratio = 1.0 - f64::from(midpoint_row) / f64::from(area.height.saturating_sub(1).max(1));
+        max_val * ratio
+    } else {
+        max_val / 2.0
+    };
+    let midpoint = crate::ui::format::format_rate_compact(midpoint_value, zero, rate_unit);
+    let midpoint = crate::ui::format::truncate_with_ellipsis(&midpoint, label_width);
+    let (ceiling_row, zero_row) = match orientation {
+        WaveOrientation::Up => (0, area.height - 1),
+        WaveOrientation::Down => (area.height - 1, 0),
+    };
+    let labels: Vec<_> = (0..area.height)
+        .map(|row| {
+            let label = if row == ceiling_row {
+                ceiling.as_str()
+            } else if show_zero && row == zero_row {
+                "0"
+            } else if area.height >= 5 && row == midpoint_row {
+                midpoint.as_str()
+            } else {
+                ""
+            };
+            Line::styled(format!("{label:>label_width$}│"), theme::fg(theme::muted()))
+        })
+        .collect();
+    f.render_widget(Paragraph::new(labels), area);
+}
+
+fn render_time_axis(f: &mut Frame, area: Rect, seconds: u64) {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+    let mut labels = vec![b' '; width];
+    let left = format!("-{seconds}s");
+    let middle = format!("-{}s", seconds / 2);
+    for (offset, label) in [(0, left.as_str()), (width.saturating_sub(3), "Now")] {
+        for (cell, ch) in labels.iter_mut().skip(offset).zip(label.bytes()) {
+            *cell = ch;
+        }
+    }
+    if width >= left.len() + middle.len() + 7 {
+        let offset = (width - middle.len()) / 2;
+        labels[offset..offset + middle.len()].copy_from_slice(middle.as_bytes());
+    }
+    f.render_widget(
+        Paragraph::new(labels.into_iter().map(char::from).collect::<String>())
+            .style(theme::fg(theme::muted())),
+        area,
+    );
+}
+
 /// One rate direction as a complete panel: a header line (label, the
 /// current rate, a trend arrow, and the window peak), an optional summary
 /// line, then an area chart with a labeled bytes-per-second scale.
@@ -506,30 +578,14 @@ fn render_rate_header(f: &mut Frame, area: Rect, header: RateHeader<'_>) -> (Opt
 pub(in crate::ui) fn wave_panel(
     f: &mut Frame,
     area: Rect,
-    samples: &[u64],
-    label: &str,
+    series: RateSeries<'_>,
     options: WavePanelOptions,
-    wave: fn(f64) -> Color,
 ) {
-    if area.height < 2 || samples.is_empty() {
+    if area.height < 2 || series.samples.is_empty() {
         return;
     }
 
-    let peak = samples.iter().copied().max().unwrap_or(0) as f64;
-    let max_val = options.max_val.unwrap_or(peak).max(1024.0);
-    let (average_text, inline_average) = render_rate_header(
-        f,
-        area,
-        RateHeader {
-            samples,
-            label,
-            max_val,
-            header_color: options.header_color,
-            average: options.average,
-            wave,
-            rate_unit: options.rate_unit,
-        },
-    );
+    let (average_text, inline_average) = render_rate_header(f, area, &series, options.rate_unit);
 
     let summary_height = u16::from(options.summary.is_some() && area.height >= 3);
     let combine_average = !inline_average
@@ -589,89 +645,33 @@ pub(in crate::ui) fn wave_panel(
         options.time_window_seconds.is_some() && graph_area.height >= 3 && graph_area.width >= 22,
     );
     let axis_width = 6.min(graph_area.width.saturating_sub(1));
-    let plot = Rect::new(
-        graph_area.x + axis_width,
+    let plot_band = Rect::new(
+        graph_area.x,
         graph_area.y,
-        graph_area.width.saturating_sub(axis_width),
+        graph_area.width,
         graph_area.height.saturating_sub(time_axis_height),
     );
-    let lines = render_wave(
-        samples,
-        usize::from(plot.width),
-        usize::from(plot.height),
-        WaveGeometry {
-            max_val,
-            frac: options.frac,
-            window: options.window,
-            sample_count: options.sample_count.unwrap_or(samples.len() as u64),
-            scale: WaveScale::Linear,
+    render_linear_plot(
+        f,
+        plot_band,
+        axis_width,
+        &series,
+        LinearPlot {
+            scroll: options.scroll,
             orientation: WaveOrientation::Up,
+            show_zero: true,
+            rate_unit: options.rate_unit,
         },
-        wave,
     );
-    f.render_widget(Paragraph::new(lines), plot);
-    if axis_width > 0 && plot.height > 0 {
-        let label_width = usize::from(axis_width - 1);
-        let zero = options.rate_unit.compact_zero();
-        let ceiling = crate::ui::format::format_rate_compact(max_val, zero, options.rate_unit);
-        let ceiling = crate::ui::format::truncate_with_ellipsis(&ceiling, label_width);
-        let midpoint_row = plot.height / 2;
-        let midpoint_ratio =
-            1.0 - f64::from(midpoint_row) / f64::from(plot.height.saturating_sub(1).max(1));
-        let midpoint_value = max_val * midpoint_ratio;
-        let midpoint =
-            crate::ui::format::format_rate_compact(midpoint_value, zero, options.rate_unit);
-        let midpoint = crate::ui::format::truncate_with_ellipsis(&midpoint, label_width);
-        let labels: Vec<_> = (0..plot.height)
-            .map(|row| {
-                let label = if row == 0 {
-                    ceiling.as_str()
-                } else if row + 1 == plot.height {
-                    "0"
-                } else if plot.height >= 5 && row == midpoint_row {
-                    midpoint.as_str()
-                } else {
-                    ""
-                };
-                Line::styled(format!("{label:>label_width$}│"), theme::fg(theme::muted()))
-            })
-            .collect();
-        f.render_widget(
-            Paragraph::new(labels),
-            Rect::new(graph_area.x, graph_area.y, axis_width, plot.height),
-        );
-    }
     if time_axis_height > 0 {
-        let seconds = options.time_window_seconds.unwrap_or_default();
-        let width = usize::from(plot.width);
-        let mut labels = vec![b' '; width];
-        let left = format!("-{seconds}s");
-        let middle = format!("-{}s", seconds / 2);
-        for (offset, label) in [(0, left.as_str()), (width.saturating_sub(3), "Now")] {
-            for (cell, ch) in labels.iter_mut().skip(offset).zip(label.bytes()) {
-                *cell = ch;
-            }
-        }
-        if width >= left.len() + middle.len() + 7 {
-            let offset = (width - middle.len()) / 2;
-            labels[offset..offset + middle.len()].copy_from_slice(middle.as_bytes());
-        }
-        f.render_widget(
-            Paragraph::new(labels.into_iter().map(char::from).collect::<String>())
-                .style(theme::fg(theme::muted())),
-            Rect::new(plot.x, plot.bottom(), plot.width, 1),
+        let plot_x = graph_area.x + axis_width;
+        let plot_width = graph_area.width.saturating_sub(axis_width);
+        render_time_axis(
+            f,
+            Rect::new(plot_x, plot_band.bottom(), plot_width, 1),
+            options.time_window_seconds.unwrap_or_default(),
         );
     }
-}
-
-/// One half of a mirrored RX/TX traffic graph.
-pub(in crate::ui) struct MirroredSeries<'a> {
-    pub samples: &'a [u64],
-    pub label: &'static str,
-    pub max_val: f64,
-    pub average: Option<f64>,
-    pub header_color: Color,
-    pub wave: fn(f64) -> Color,
 }
 
 /// Render two rate histories mirrored around a shared center time horizon:
@@ -681,14 +681,12 @@ pub(in crate::ui) struct MirroredSeries<'a> {
 pub(in crate::ui) fn mirrored_wave_panel(
     f: &mut Frame,
     area: Rect,
-    upper: MirroredSeries<'_>,
-    lower: MirroredSeries<'_>,
+    upper: RateSeries<'_>,
+    lower: RateSeries<'_>,
     options: MirroredPanelOptions,
 ) {
     let MirroredPanelOptions {
-        frac,
-        window,
-        sample_count,
+        scroll,
         time_window_seconds,
         rate_unit,
     } = options;
@@ -696,35 +694,18 @@ pub(in crate::ui) fn mirrored_wave_panel(
         return;
     }
 
-    let upper_max = upper.max_val.max(1024.0);
-    let lower_max = lower.max_val.max(1024.0);
-
     // Top row: RX header; bottom row: TX header.
     render_rate_header(
         f,
         Rect::new(area.x, area.y, area.width, 1),
-        RateHeader {
-            samples: upper.samples,
-            label: upper.label,
-            max_val: upper_max,
-            header_color: Some(upper.header_color),
-            average: upper.average,
-            wave: upper.wave,
-            rate_unit,
-        },
+        &upper,
+        rate_unit,
     );
     render_rate_header(
         f,
         Rect::new(area.x, area.bottom() - 1, area.width, 1),
-        RateHeader {
-            samples: lower.samples,
-            label: lower.label,
-            max_val: lower_max,
-            header_color: Some(lower.header_color),
-            average: lower.average,
-            wave: lower.wave,
-            rate_unit,
-        },
+        &lower,
+        rate_unit,
     );
 
     let body_height = area.height.saturating_sub(2);
@@ -736,39 +717,21 @@ pub(in crate::ui) fn mirrored_wave_panel(
     let wave_rows = body_height.saturating_sub(u16::from(has_horizon));
     let upper_height = wave_rows.div_ceil(2);
     let lower_height = wave_rows / 2;
-
     let axis_width = 6.min(area.width.saturating_sub(1));
-    let plot_x = area.x + axis_width;
-    let plot_width = area.width.saturating_sub(axis_width);
 
     let upper_y = area.y + 1;
-    if upper_height > 0 && plot_width > 0 {
-        let lines = render_wave(
-            upper.samples,
-            usize::from(plot_width),
-            usize::from(upper_height),
-            WaveGeometry {
-                max_val: upper_max,
-                frac,
-                window,
-                sample_count: sample_count.unwrap_or(upper.samples.len() as u64),
-                scale: WaveScale::Linear,
-                orientation: WaveOrientation::Up,
-            },
-            upper.wave,
-        );
-        f.render_widget(
-            Paragraph::new(lines),
-            Rect::new(plot_x, upper_y, plot_width, upper_height),
-        );
-        render_mirrored_y_axis(
-            f,
-            Rect::new(area.x, upper_y, axis_width, upper_height),
-            upper_max,
-            WaveOrientation::Up,
+    render_linear_plot(
+        f,
+        Rect::new(area.x, upper_y, area.width, upper_height),
+        axis_width,
+        &upper,
+        LinearPlot {
+            scroll,
+            orientation: WaveOrientation::Up,
+            show_zero: false,
             rate_unit,
-        );
-    }
+        },
+    );
 
     let horizon_y = upper_y + upper_height;
     if has_horizon {
@@ -781,69 +744,18 @@ pub(in crate::ui) fn mirrored_wave_panel(
     }
 
     let lower_y = horizon_y + u16::from(has_horizon);
-    if lower_height > 0 && plot_width > 0 {
-        let lines = render_wave(
-            lower.samples,
-            usize::from(plot_width),
-            usize::from(lower_height),
-            WaveGeometry {
-                max_val: lower_max,
-                frac,
-                window,
-                sample_count: sample_count.unwrap_or(lower.samples.len() as u64),
-                scale: WaveScale::Linear,
-                orientation: WaveOrientation::Down,
-            },
-            lower.wave,
-        );
-        f.render_widget(
-            Paragraph::new(lines),
-            Rect::new(plot_x, lower_y, plot_width, lower_height),
-        );
-        render_mirrored_y_axis(
-            f,
-            Rect::new(area.x, lower_y, axis_width, lower_height),
-            lower_max,
-            WaveOrientation::Down,
+    render_linear_plot(
+        f,
+        Rect::new(area.x, lower_y, area.width, lower_height),
+        axis_width,
+        &lower,
+        LinearPlot {
+            scroll,
+            orientation: WaveOrientation::Down,
+            show_zero: false,
             rate_unit,
-        );
-    }
-}
-
-fn render_mirrored_y_axis(
-    f: &mut Frame,
-    area: Rect,
-    max_val: f64,
-    orientation: WaveOrientation,
-    rate_unit: RateUnit,
-) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let label_width = usize::from(area.width - 1);
-    let zero = rate_unit.compact_zero();
-    let ceiling = crate::ui::format::format_rate_compact(max_val, zero, rate_unit);
-    let ceiling = crate::ui::format::truncate_with_ellipsis(&ceiling, label_width);
-    let midpoint_row = area.height / 2;
-    let midpoint = crate::ui::format::format_rate_compact(max_val / 2.0, zero, rate_unit);
-    let midpoint = crate::ui::format::truncate_with_ellipsis(&midpoint, label_width);
-    let ceiling_row = match orientation {
-        WaveOrientation::Up => 0,
-        WaveOrientation::Down => area.height - 1,
-    };
-    let labels: Vec<_> = (0..area.height)
-        .map(|row| {
-            let label = if row == ceiling_row {
-                ceiling.as_str()
-            } else if area.height >= 5 && row == midpoint_row {
-                midpoint.as_str()
-            } else {
-                ""
-            };
-            Line::styled(format!("{label:>label_width$}│"), theme::fg(theme::muted()))
-        })
-        .collect();
-    f.render_widget(Paragraph::new(labels), area);
+        },
+    );
 }
 
 fn render_center_horizon(f: &mut Frame, area: Rect, axis_width: u16, seconds: u64) {
@@ -943,14 +855,17 @@ mod tests {
             wave_panel(
                 f,
                 f.area(),
-                &raw,
-                "RX",
-                WavePanelOptions::new(0.0, 6)
+                RateSeries {
+                    samples: &raw,
+                    label: "RX",
+                    max_val: 9000.0,
+                    average: Some(1500.0),
+                    header_color: theme::rx(),
+                    wave: theme::rx_wave,
+                },
+                WavePanelOptions::new(WaveScroll::new(0.0, 6, raw.len() as u64))
                     .with_time_axis(60)
-                    .with_max_val(9000.0)
-                    .with_average(Some(1500.0))
                     .with_summary(Line::raw("Total 100 KiB · 42 packets")),
-                theme::rx_wave,
             )
         });
         let rows: Vec<_> = text.lines().collect();
@@ -989,9 +904,11 @@ mod tests {
                         12,
                         WaveGeometry {
                             max_val: 65536.0,
-                            frac: f64::from(step) / 20.0,
-                            window: 120,
-                            sample_count: samples.len() as u64,
+                            scroll: WaveScroll::new(
+                                f64::from(step) / 20.0,
+                                120,
+                                samples.len() as u64,
+                            ),
                             scale,
                             orientation: WaveOrientation::Up,
                         },
@@ -1050,9 +967,7 @@ mod tests {
                     12,
                     WaveGeometry {
                         max_val: 4096.0,
-                        frac,
-                        window: 120,
-                        sample_count: samples.len() as u64,
+                        scroll: WaveScroll::new(frac, 120, samples.len() as u64),
                         scale,
                         orientation: WaveOrientation::Up,
                     },
@@ -1091,9 +1006,7 @@ mod tests {
                 8,
                 WaveGeometry {
                     max_val: 8192.0,
-                    frac: 0.3,
-                    window: 120,
-                    sample_count: samples.len() as u64,
+                    scroll: WaveScroll::new(0.3, 120, samples.len() as u64),
                     scale: WaveScale::Linear,
                     orientation: WaveOrientation::Up,
                 },
@@ -1117,12 +1030,15 @@ mod tests {
                 wave_panel(
                     f,
                     f.area(),
-                    &[256, 8192, 512],
-                    "RX",
-                    WavePanelOptions::new(0.0, 3)
-                        .with_max_val(8192.0)
-                        .with_average(Some(1024.0)),
-                    theme::rx_wave,
+                    RateSeries {
+                        samples: &[256, 8192, 512],
+                        label: "RX",
+                        max_val: 8192.0,
+                        average: Some(1024.0),
+                        header_color: theme::rx(),
+                        wave: theme::rx_wave,
+                    },
+                    WavePanelOptions::new(WaveScroll::new(0.0, 3, 3)),
                 )
             });
             assert!(
@@ -1144,10 +1060,15 @@ mod tests {
                 wave_panel(
                     f,
                     f.area(),
-                    &[value, value],
-                    "RX",
-                    WavePanelOptions::new(0.0, 2).with_max_val(1024.0),
-                    |_| Color::Green,
+                    RateSeries {
+                        samples: &[value, value],
+                        label: "RX",
+                        max_val: 1024.0,
+                        average: None,
+                        header_color: Color::Green,
+                        wave: |_| Color::Green,
+                    },
+                    WavePanelOptions::new(WaveScroll::new(0.0, 2, 2)),
                 );
             })
         };
@@ -1186,10 +1107,15 @@ mod tests {
             wave_panel(
                 f,
                 f.area(),
-                &[256, 1024, 256],
-                "RX",
-                WavePanelOptions::new(0.0, 3).with_max_val(1024.0),
-                |t| Color::Rgb(20, (80.0 + t * 175.0) as u8, 80),
+                RateSeries {
+                    samples: &[256, 1024, 256],
+                    label: "RX",
+                    max_val: 1024.0,
+                    average: None,
+                    header_color: Color::Green,
+                    wave: |t| Color::Rgb(20, (80.0 + t * 175.0) as u8, 80),
+                },
+                WavePanelOptions::new(WaveScroll::new(0.0, 3, 3)),
             )
         });
         let output = buffer_to_string(&buffer);
@@ -1214,12 +1140,15 @@ mod tests {
                 wave_panel(
                     f,
                     f.area(),
-                    values,
-                    "RX",
-                    WavePanelOptions::new(frac, 32)
-                        .with_sample_count(sample_count)
-                        .with_max_val(1024.0),
-                    theme::rx_wave,
+                    RateSeries {
+                        samples: values,
+                        label: "RX",
+                        max_val: 1024.0,
+                        average: None,
+                        header_color: theme::rx(),
+                        wave: theme::rx_wave,
+                    },
+                    WavePanelOptions::new(WaveScroll::new(frac, 32, sample_count)),
                 );
             })
         };
@@ -1379,9 +1308,7 @@ mod tests {
             height,
             WaveGeometry {
                 max_val: 8192.0,
-                frac: 0.0,
-                window: 6,
-                sample_count: samples.len() as u64,
+                scroll: WaveScroll::new(0.0, 6, samples.len() as u64),
                 scale: WaveScale::Linear,
                 orientation: WaveOrientation::Up,
             },
@@ -1393,9 +1320,7 @@ mod tests {
             height,
             WaveGeometry {
                 max_val: 8192.0,
-                frac: 0.0,
-                window: 6,
-                sample_count: samples.len() as u64,
+                scroll: WaveScroll::new(0.0, 6, samples.len() as u64),
                 scale: WaveScale::Linear,
                 orientation: WaveOrientation::Down,
             },
@@ -1443,7 +1368,7 @@ mod tests {
             mirrored_wave_panel(
                 f,
                 f.area(),
-                MirroredSeries {
+                RateSeries {
                     samples: &rx,
                     label: "↓ RX",
                     max_val: 8192.0,
@@ -1451,7 +1376,7 @@ mod tests {
                     header_color: theme::rx(),
                     wave: theme::rx_wave,
                 },
-                MirroredSeries {
+                RateSeries {
                     samples: &tx,
                     label: "↑ TX",
                     max_val: 2048.0,
@@ -1459,7 +1384,7 @@ mod tests {
                     header_color: theme::tx(),
                     wave: theme::tx_wave,
                 },
-                MirroredPanelOptions::new(0.0, 6, 60),
+                MirroredPanelOptions::new(WaveScroll::new(0.0, 6, rx.len() as u64), 60),
             );
         });
         let rows: Vec<_> = text.lines().collect();
@@ -1497,7 +1422,7 @@ mod tests {
             mirrored_wave_panel(
                 f,
                 f.area(),
-                MirroredSeries {
+                RateSeries {
                     samples: &rx,
                     label: "↓ RX",
                     max_val: 125_000.0,
@@ -1505,7 +1430,7 @@ mod tests {
                     header_color: theme::rx(),
                     wave: theme::rx_wave,
                 },
-                MirroredSeries {
+                RateSeries {
                     samples: &tx,
                     label: "↑ TX",
                     max_val: 125_000.0,
@@ -1513,7 +1438,8 @@ mod tests {
                     header_color: theme::tx(),
                     wave: theme::tx_wave,
                 },
-                MirroredPanelOptions::new(0.0, 3, 60).with_rate_unit(RateUnit::Bits),
+                MirroredPanelOptions::new(WaveScroll::new(0.0, 3, 3), 60)
+                    .with_rate_unit(RateUnit::Bits),
             );
         });
         assert!(mirrored_bits.contains("1.00 Mbps"), "{mirrored_bits}");
@@ -1523,12 +1449,15 @@ mod tests {
             wave_panel(
                 f,
                 f.area(),
-                &tx,
-                "↓ RX",
-                WavePanelOptions::new(0.0, 3)
-                    .with_max_val(125_000.0)
-                    .with_rate_unit(RateUnit::Bits),
-                theme::rx_wave,
+                RateSeries {
+                    samples: &tx,
+                    label: "↓ RX",
+                    max_val: 125_000.0,
+                    average: None,
+                    header_color: theme::rx(),
+                    wave: theme::rx_wave,
+                },
+                WavePanelOptions::new(WaveScroll::new(0.0, 3, 3)).with_rate_unit(RateUnit::Bits),
             );
         });
         assert!(split_bits.contains("1.00 Mbps"), "{split_bits}");
@@ -1547,7 +1476,7 @@ mod tests {
                     mirrored_wave_panel(
                         f,
                         Rect::new(0, 0, width, height),
-                        MirroredSeries {
+                        RateSeries {
                             samples: &rx,
                             label: "↓ RX",
                             max_val: 4096.0,
@@ -1555,7 +1484,7 @@ mod tests {
                             header_color: theme::rx(),
                             wave: theme::rx_wave,
                         },
-                        MirroredSeries {
+                        RateSeries {
                             samples: &tx,
                             label: "↑ TX",
                             max_val: 2048.0,
@@ -1563,7 +1492,7 @@ mod tests {
                             header_color: theme::tx(),
                             wave: theme::tx_wave,
                         },
-                        MirroredPanelOptions::new(0.25, 60, 60),
+                        MirroredPanelOptions::new(WaveScroll::new(0.25, 60, 3), 60),
                     );
                 });
             }
@@ -1629,9 +1558,7 @@ mod tests {
                         height,
                         WaveGeometry {
                             max_val: 131_072.0,
-                            frac,
-                            window,
-                            sample_count,
+                            scroll: WaveScroll::new(frac, window, sample_count),
                             scale,
                             orientation: WaveOrientation::Up,
                         },
@@ -1685,9 +1612,7 @@ mod tests {
                 height,
                 WaveGeometry {
                     max_val: 1024.0,
-                    frac: f64::from(step) / 40.0,
-                    window: 120,
-                    sample_count: 120,
+                    scroll: WaveScroll::new(f64::from(step) / 40.0, 120, 120),
                     scale: WaveScale::Linear,
                     orientation: WaveOrientation::Up,
                 },

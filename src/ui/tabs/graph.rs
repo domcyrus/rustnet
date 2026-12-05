@@ -332,10 +332,10 @@ fn draw_traffic_chart(
         return;
     }
 
-    let frac = history.scroll_fraction();
     let window = graph_window.sample_window(history.capacity());
     let window_seconds = graph_window.seconds();
-    let sample_count = history.sample_count();
+    let scroll =
+        braille_graph::WaveScroll::new(history.scroll_fraction(), window, history.sample_count());
     let (rx, tx) = history.get_raw_traffic_data();
     let rx = &rx[rx.len().saturating_sub(window)..];
     let tx = &tx[tx.len().saturating_sub(window)..];
@@ -348,28 +348,29 @@ fn draw_traffic_chart(
         ),
     );
     let average = history.recent_average();
+    let rx_series = braille_graph::RateSeries {
+        samples: rx,
+        label: "↓ RX",
+        max_val: rx_ceiling,
+        average: average.map(|rates| rates.0),
+        header_color: theme::rx(),
+        wave: theme::rx_wave,
+    };
+    let tx_series = braille_graph::RateSeries {
+        samples: tx,
+        label: "↑ TX",
+        max_val: tx_ceiling,
+        average: average.map(|rates| rates.1),
+        header_color: theme::tx(),
+        wave: theme::tx_wave,
+    };
     if mirrored {
         braille_graph::mirrored_wave_panel(
             f,
             inner,
-            braille_graph::MirroredSeries {
-                samples: rx,
-                label: "↓ RX",
-                max_val: rx_ceiling,
-                average: average.map(|rates| rates.0),
-                header_color: theme::rx(),
-                wave: theme::rx_wave,
-            },
-            braille_graph::MirroredSeries {
-                samples: tx,
-                label: "↑ TX",
-                max_val: tx_ceiling,
-                average: average.map(|rates| rates.1),
-                header_color: theme::tx(),
-                wave: theme::tx_wave,
-            },
-            braille_graph::MirroredPanelOptions::new(frac, window, window_seconds)
-                .with_sample_count(sample_count)
+            rx_series,
+            tx_series,
+            braille_graph::MirroredPanelOptions::new(scroll, window_seconds)
                 .with_rate_unit(rate_unit),
         );
         return;
@@ -386,34 +387,16 @@ fn draw_traffic_chart(
         ])
         .split(inner);
 
-    braille_graph::wave_panel(
-        f,
-        halves[0],
-        rx,
-        "↓ RX",
-        braille_graph::WavePanelOptions::new(frac, window)
-            .with_sample_count(sample_count)
-            .with_time_axis(window_seconds)
-            .with_average(average.map(|rates| rates.0))
-            .with_max_val(rx_ceiling)
-            .with_header_color(theme::rx())
-            .with_rate_unit(rate_unit),
-        theme::rx_wave,
-    );
-    braille_graph::wave_panel(
-        f,
-        halves[2],
-        tx,
-        "↑ TX",
-        braille_graph::WavePanelOptions::new(frac, window)
-            .with_sample_count(sample_count)
-            .with_time_axis(window_seconds)
-            .with_average(average.map(|rates| rates.1))
-            .with_max_val(tx_ceiling)
-            .with_header_color(theme::tx())
-            .with_rate_unit(rate_unit),
-        theme::tx_wave,
-    );
+    for (area, series) in [(halves[0], rx_series), (halves[2], tx_series)] {
+        braille_graph::wave_panel(
+            f,
+            area,
+            series,
+            braille_graph::WavePanelOptions::new(scroll)
+                .with_time_axis(window_seconds)
+                .with_rate_unit(rate_unit),
+        );
+    }
 }
 
 fn draw_connection_lifecycle(
@@ -696,21 +679,11 @@ fn draw_health_chart(
         return;
     }
 
-    let (loss_data, rtt_data) = history.get_health_chart_data();
-
-    let current_loss = loss_data.last().map(|(_, v)| *v).unwrap_or(0.0);
-    let current_rtt = rtt_data.last().map(|(_, v)| *v);
-
-    let avg_loss = if !loss_data.is_empty() {
-        loss_data.iter().map(|(_, v)| v).sum::<f64>() / loss_data.len() as f64
-    } else {
-        0.0
-    };
-    let avg_rtt = if !rtt_data.is_empty() {
-        Some(rtt_data.iter().map(|(_, v)| v).sum::<f64>() / rtt_data.len() as f64)
-    } else {
-        None
-    };
+    let health = history.get_health_summary();
+    let current_loss = health.current_loss_pct;
+    let current_rtt = health.current_rtt_ms;
+    let avg_loss = health.avg_loss_pct;
+    let avg_rtt = health.avg_rtt_ms;
 
     const RTT_MAX: f64 = 200.0; // 200ms max scale
     const LOSS_MAX: f64 = 10.0; // 10% max scale
@@ -1081,9 +1054,8 @@ mod tests {
         let app = test_app();
         let mut history = TrafficHistory::new(60);
         for _ in 0..4 {
-            history.add_sample_with_lifecycle(
-                8192,
-                2048,
+            history.add_sample(
+                Some((8192, 2048)),
                 ConnectionLifecycleSample::default(),
                 0,
                 0,

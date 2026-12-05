@@ -1788,19 +1788,16 @@ fn draw_traffic(
     } else {
         None
     };
-    let rx_graph_ceiling = history.as_ref().map_or_else(
-        || fallback_rx[0].max(1024) as f64,
-        |history| match graph_window {
-            crate::ui::GraphWindow::SixtySeconds => history.rx_graph_ceiling,
-            crate::ui::GraphWindow::ThirtySeconds => history.rx_graph_ceiling_30s,
+    let window = graph_window.sample_window(crate::app::TRAFFIC_HISTORY_CAPACITY);
+    let window_seconds = graph_window.seconds();
+    let (rx_graph_ceiling, tx_graph_ceiling) = history.as_ref().map_or_else(
+        || {
+            (
+                fallback_rx[0].max(1024) as f64,
+                fallback_tx[0].max(1024) as f64,
+            )
         },
-    );
-    let tx_graph_ceiling = history.as_ref().map_or_else(
-        || fallback_tx[0].max(1024) as f64,
-        |history| match graph_window {
-            crate::ui::GraphWindow::SixtySeconds => history.tx_graph_ceiling,
-            crate::ui::GraphWindow::ThirtySeconds => history.tx_graph_ceiling_30s,
-        },
+        |history| history.ceilings_for_window(window, crate::app::TRAFFIC_HISTORY_CAPACITY),
     );
 
     let rx_total = format_bytes(conn.bytes_received);
@@ -1818,8 +1815,6 @@ fn draw_traffic(
         Span::styled(format!("{} packets", conn.packets_sent), tx_value_style),
     ]);
 
-    let window = graph_window.sample_window(crate::app::TRAFFIC_HISTORY_CAPACITY);
-    let window_seconds = graph_window.seconds();
     let rx = &rx[rx.len().saturating_sub(window)..];
     let tx = &tx[tx.len().saturating_sub(window)..];
     let (rx_ceiling, tx_ceiling) =
@@ -1832,42 +1827,48 @@ fn draw_traffic(
     let sample_count = history
         .as_ref()
         .map_or(rx.len() as u64, |history| history.sample_count);
+    let scroll = braille_graph::WaveScroll::new(frac, window, sample_count);
     ui_state
         .graph_animation_visible
         .set(placeholder.is_none() && cols.iter().any(|area| area.height >= 4 && area.width >= 4));
     let average = history.as_ref().and_then(|h| h.recent_average);
-    braille_graph::wave_panel(
-        f,
-        cols[0],
-        rx,
-        "↓ RX",
-        braille_graph::WavePanelOptions::new(frac, window)
-            .with_sample_count(sample_count)
-            .with_header_color(theme::rx())
-            .with_summary(rx_summary)
-            .with_time_axis(window_seconds)
-            .with_placeholder(placeholder)
-            .with_average(average.map(|rates| rates.0))
-            .with_max_val(rx_ceiling)
-            .with_rate_unit(ui_state.rate_unit),
-        theme::rx_wave,
-    );
-    braille_graph::wave_panel(
-        f,
-        cols[1],
-        tx,
-        "↑ TX",
-        braille_graph::WavePanelOptions::new(frac, window)
-            .with_sample_count(sample_count)
-            .with_header_color(theme::tx())
-            .with_summary(tx_summary)
-            .with_time_axis(window_seconds)
-            .with_placeholder(placeholder)
-            .with_average(average.map(|rates| rates.1))
-            .with_max_val(tx_ceiling)
-            .with_rate_unit(ui_state.rate_unit),
-        theme::tx_wave,
-    );
+    for (area, series, summary) in [
+        (
+            cols[0],
+            braille_graph::RateSeries {
+                samples: rx,
+                label: "↓ RX",
+                max_val: rx_ceiling,
+                average: average.map(|rates| rates.0),
+                header_color: theme::rx(),
+                wave: theme::rx_wave,
+            },
+            rx_summary,
+        ),
+        (
+            cols[1],
+            braille_graph::RateSeries {
+                samples: tx,
+                label: "↑ TX",
+                max_val: tx_ceiling,
+                average: average.map(|rates| rates.1),
+                header_color: theme::tx(),
+                wave: theme::tx_wave,
+            },
+            tx_summary,
+        ),
+    ] {
+        braille_graph::wave_panel(
+            f,
+            area,
+            series,
+            braille_graph::WavePanelOptions::new(scroll)
+                .with_summary(summary)
+                .with_time_axis(window_seconds)
+                .with_placeholder(placeholder)
+                .with_rate_unit(ui_state.rate_unit),
+        );
+    }
 
     for (area, label, rate, total, packets) in [
         (

@@ -52,3 +52,13 @@ const LIVE_RATE_INTERVAL: Duration = Duration::from_millis(500);
 const MIN_RATE_SAMPLE_SECONDS: f64 = 0.25;
 const TRAFFIC_HISTORY_SECONDS: usize = 60;
 pub(crate) const TRAFFIC_HISTORY_CAPACITY: usize = TRAFFIC_HISTORY_SECONDS * 2;
+
+/// Convert a counter delta into a per-second rate in the given unit scale
+/// (1.0 for whole units, 10.0 for tenths). Windows shorter than
+/// [`MIN_RATE_SAMPLE_SECONDS`] yield 0 instead of an amplified outlier.
+fn per_second_rate(delta: u64, elapsed_seconds: f64, unit_scale: f64) -> u64 {
+    if elapsed_seconds < MIN_RATE_SAMPLE_SECONDS {
+        return 0;
+    }
+    (delta as f64 * unit_scale / elapsed_seconds).round() as u64
+}

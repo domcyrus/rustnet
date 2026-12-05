@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::network::types::{Connection, GraphScale, GraphScroll, Protocol};
+use crate::network::types::{
+    Connection, GraphScroll, Protocol, WindowedScale, half_window_samples,
+};
 
 /// Process detection status information for UI display
 #[derive(Debug, Clone, Default)]
@@ -372,26 +374,17 @@ impl AppStats {
 /// delay committing kernel-timestamped packets by ~100 ms).
 const CONN_RATE_BIRTH_SLACK: Duration = Duration::from_millis(250);
 
-fn per_second_bytes(delta: u64, elapsed_seconds: f64) -> u64 {
-    if elapsed_seconds < super::MIN_RATE_SAMPLE_SECONDS {
-        return 0;
-    }
-    (delta as f64 / elapsed_seconds).round() as u64
-}
-
 /// Ring buffers of per-connection RX/TX rates (bytes/sec), capped at
 /// the same 60-second window as [`TrafficHistory`](crate::network::types::TrafficHistory).
 #[derive(Debug, Clone, Default)]
-pub struct ConnRateHistory {
-    pub rx: VecDeque<u64>,
-    pub tx: VecDeque<u64>,
+pub(super) struct ConnRateHistory {
+    pub(super) rx: VecDeque<u64>,
+    pub(super) tx: VecDeque<u64>,
     pub(super) timestamps: VecDeque<Instant>,
     pub(super) sample_count: u64,
     pub(super) scroll: GraphScroll,
-    pub(super) rx_scale: GraphScale,
-    pub(super) tx_scale: GraphScale,
-    pub(super) rx_scale_30s: GraphScale,
-    pub(super) tx_scale_30s: GraphScale,
+    pub(super) rx_scale: WindowedScale,
+    pub(super) tx_scale: WindowedScale,
     generation: Option<SystemTime>,
     last_bytes_received: u64,
     last_bytes_sent: u64,
@@ -424,8 +417,8 @@ impl ConnRateHistory {
                 let rx_delta = conn.bytes_received.saturating_sub(self.last_bytes_received);
                 let tx_delta = conn.bytes_sent.saturating_sub(self.last_bytes_sent);
                 (
-                    per_second_bytes(rx_delta, elapsed),
-                    per_second_bytes(tx_delta, elapsed),
+                    super::per_second_rate(rx_delta, elapsed, 1.0),
+                    super::per_second_rate(tx_delta, elapsed, 1.0),
                 )
             }
             None => {
@@ -438,8 +431,8 @@ impl ConnRateHistory {
                 if born_this_interval && let Some((prev_instant, _)) = previous_sample {
                     let elapsed = now.saturating_duration_since(prev_instant).as_secs_f64();
                     (
-                        per_second_bytes(conn.bytes_received, elapsed),
-                        per_second_bytes(conn.bytes_sent, elapsed),
+                        super::per_second_rate(conn.bytes_received, elapsed, 1.0),
+                        super::per_second_rate(conn.bytes_sent, elapsed, 1.0),
                     )
                 } else {
                     (0, 0)
@@ -510,41 +503,42 @@ impl ConnRateHistory {
         self.rx.push_back(rx);
         self.tx.push_back(tx);
         self.sample_count = self.sample_count.saturating_add(1);
+        let half = half_window_samples(cap);
+        let peak_in = |ring: &VecDeque<u64>, window: usize| {
+            ring.iter()
+                .skip(ring.len().saturating_sub(window))
+                .copied()
+                .max()
+                .unwrap_or(0)
+        };
         self.rx_scale
-            .update_peak_at(self.rx.iter().copied().max().unwrap_or(0), now);
+            .update_peaks_at(peak_in(&self.rx, cap), peak_in(&self.rx, half), now);
         self.tx_scale
-            .update_peak_at(self.tx.iter().copied().max().unwrap_or(0), now);
-        let half = (cap / 2).max(2);
-        let rx_half = self
-            .rx
-            .iter()
-            .skip(self.rx.len().saturating_sub(half))
-            .copied()
-            .max()
-            .unwrap_or(0);
-        let tx_half = self
-            .tx
-            .iter()
-            .skip(self.tx.len().saturating_sub(half))
-            .copied()
-            .max()
-            .unwrap_or(0);
-        self.rx_scale_30s.update_peak_at(rx_half, now);
-        self.tx_scale_30s.update_peak_at(tx_half, now);
+            .update_peaks_at(peak_in(&self.tx, cap), peak_in(&self.tx, half), now);
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct ConnRateHistorySnapshot {
-    pub scroll_fraction: f64,
-    pub sample_count: u64,
-    pub rx: Vec<u64>,
-    pub tx: Vec<u64>,
-    pub recent_average: Option<(f64, f64)>,
-    pub rx_graph_ceiling: f64,
-    pub tx_graph_ceiling: f64,
-    pub rx_graph_ceiling_30s: f64,
-    pub tx_graph_ceiling_30s: f64,
+pub(crate) struct ConnRateHistorySnapshot {
+    pub(crate) scroll_fraction: f64,
+    pub(crate) sample_count: u64,
+    pub(crate) rx: Vec<u64>,
+    pub(crate) tx: Vec<u64>,
+    pub(crate) recent_average: Option<(f64, f64)>,
+    pub(super) rx_graph_ceiling: f64,
+    pub(super) tx_graph_ceiling: f64,
+    pub(super) rx_graph_ceiling_half: f64,
+    pub(super) tx_graph_ceiling_half: f64,
+}
+
+impl ConnRateHistorySnapshot {
+    pub(crate) fn ceilings_for_window(&self, window: usize, capacity: usize) -> (f64, f64) {
+        if window <= half_window_samples(capacity) {
+            (self.rx_graph_ceiling_half, self.tx_graph_ceiling_half)
+        } else {
+            (self.rx_graph_ceiling, self.tx_graph_ceiling)
+        }
+    }
 }
 
 #[cfg(test)]
