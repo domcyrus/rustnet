@@ -275,6 +275,7 @@ const DETAILS_KEYS: &[HelpRow] = &[
     ("Page Up/Down", "Move through connections by one page"),
     ("Ctrl+B/F", "Move through connections by one page"),
     ("c", "Copy the remote address"),
+    ("w", "Toggle 60s and 30s traffic graph window"),
     ("Esc", "Return to the source finding or Overview"),
 ];
 
@@ -547,6 +548,7 @@ const GRAPH_KEYS: &[HelpRow] = &[
         "m",
         "Toggle mirrored (RX up / TX down) and split traffic graphs",
     ),
+    ("w", "Toggle 60s and 30s graph time window"),
     (
         "j/k, ↑/↓",
         "Scroll TCP states when the Health panel overflows",

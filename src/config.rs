@@ -16,6 +16,7 @@
 //! [view]
 //! group_by_process = true
 //! mirrored_traffic_graph = true
+//! graph_window = "30s"
 //! rate_unit = "bits"
 //! ```
 //!
@@ -45,6 +46,7 @@ struct RawConfig {
 struct RawView {
     group_by_process: bool,
     mirrored_traffic_graph: bool,
+    graph_window: Option<String>,
     rate_unit: Option<String>,
 }
 
@@ -53,6 +55,7 @@ impl Default for RawView {
         Self {
             group_by_process: false,
             mirrored_traffic_graph: true,
+            graph_window: None,
             rate_unit: None,
         }
     }
@@ -81,6 +84,7 @@ pub struct UserConfig {
     pub overrides: Vec<(String, String)>,
     pub group_by_process: bool,
     pub mirrored_traffic_graph: bool,
+    pub graph_window: Option<String>,
     pub rate_unit: Option<String>,
 }
 
@@ -92,6 +96,7 @@ impl Default for UserConfig {
             overrides: Vec::new(),
             group_by_process: false,
             mirrored_traffic_graph: true,
+            graph_window: None,
             rate_unit: None,
         }
     }
@@ -170,6 +175,7 @@ fn parse(contents: &str) -> Result<UserConfig, String> {
         overrides: raw.theme.overrides.into_iter().collect(),
         group_by_process: raw.view.group_by_process,
         mirrored_traffic_graph: raw.view.mirrored_traffic_graph,
+        graph_window: raw.view.graph_window,
         rate_unit: raw.view.rate_unit,
     })
 }
@@ -351,6 +357,18 @@ selection_bg = "#3b4261"
             assert_eq!(config.rate_unit.as_deref(), Some(unit));
         }
         assert!(parse("[view]\nrate_unit = 123").is_err());
+    }
+
+    #[test]
+    fn graph_window_defaults_to_none_and_accepts_strings() {
+        for input in ["", "[view]"] {
+            assert_eq!(parse(input).unwrap().graph_window, None);
+        }
+        for window in ["30s", "60s"] {
+            let config = parse(&format!("[view]\ngraph_window = \"{window}\"")).unwrap();
+            assert_eq!(config.graph_window.as_deref(), Some(window));
+        }
+        assert!(parse("[view]\ngraph_window = 30").is_err());
     }
 
     #[test]

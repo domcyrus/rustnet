@@ -416,6 +416,10 @@ group_by_process = true
 速率显示单位（`bytes` 或 `bits`），可在 `[view]` 下设置 `rate_unit = "bits"`。
 在 Overview 中按 `r` 可将图表布局等视图设置恢复为配置文件中的值。
 
+**未发布（`main` 分支）。** 如需在启动时将 Graph 和 Details 的滚动流量图窗口设为缩放后的
+30 秒视图，可在 `config.toml` 的 `[view]` 下设置 `graph_window = "30s"`（可选值：
+默认 `"60s"`、`"30s"`）。在 Overview 中按 `r` 会连同其他 `[view]` 默认值一并恢复。
+
 如需帮助浮层阴影，在同一配置文件的 `[ui]` 下设置 `popup_shadow = true`
 （默认为 `false`）。`NO_COLOR` 或 `--no-color` 会禁用阴影。
 
@@ -1080,6 +1084,10 @@ Graph 使用所选捕获接口的计数器。`any` 和 macOS 默认的 `pktap` �
 
 **自 v1.8.0 起可用。** Graph 默认使用镜像布局，RX 从共用时间轴向上延伸，TX 向下延伸。
 显示 Traffic 区域时，按 `m` 可在镜像布局和分图布局之间切换，仅对当前会话生效。
+
+**未发布（`main` 分支）。** 在 **Graph** 或 **Details** 显示 Traffic 区域时，按 `w`
+可在 `60s`（默认）和缩放的 `30s` 滚动窗口之间切换。两个窗口各自维护独立的峰值读数
+和自动线性纵轴刻度，避免 30 秒窗口外的旧突发流量压扁近期波形。
 
 Graph 和 Details 保留采样到的突发流量，RX/TX 分别使用自动线性刻度，单位随当前速率单位变化
 （默认为二进制字节/秒：`B/s`、`KiB/s`、`MiB/s`、`GiB/s`；指定 `--rate-unit bits` 或

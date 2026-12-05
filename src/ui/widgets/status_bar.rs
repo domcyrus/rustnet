@@ -168,6 +168,11 @@ fn view_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
             if clipboard {
                 hints.push(Hint::action("c", "copy remote addr"));
             }
+            if !ui_state.details_compact.get()
+                || ui_state.details_section == crate::ui::DetailsSection::Traffic
+            {
+                hints.push(Hint::action("w", ui_state.graph_window.toggle().label()));
+            }
             hints.push(Hint::action(
                 "esc",
                 if ui_state.return_to_finding {
@@ -244,6 +249,7 @@ fn view_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
                         "mirror"
                     },
                 ));
+                hints.push(Hint::action("w", ui_state.graph_window.toggle().label()));
             }
             if (!ui_state.graph_compact.get()
                 || ui_state.graph_section == crate::ui::GraphSection::Health)

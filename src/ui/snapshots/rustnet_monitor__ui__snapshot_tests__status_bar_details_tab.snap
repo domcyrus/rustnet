@@ -1,5 +1,5 @@
 ---
-source: src/ui/mod.rs
+source: src/ui/snapshot_tests.rs
 expression: status_bar_output(&ui_state)
 ---
- j/k connection  c copy remote addr  esc back                                                            h help  q quit
+ j/k connection  c copy remote addr  w 30s  esc back                                                     h help  q quit

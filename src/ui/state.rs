@@ -213,6 +213,55 @@ impl DnsSort {
     }
 }
 
+/// Time window displayed by the Graph tab's scrolling traffic and
+/// lifecycle waves (`60s` full history or `30s` zoomed live view).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GraphWindow {
+    #[default]
+    SixtySeconds,
+    ThirtySeconds,
+}
+
+impl GraphWindow {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::SixtySeconds => Self::ThirtySeconds,
+            Self::ThirtySeconds => Self::SixtySeconds,
+        }
+    }
+
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::SixtySeconds => 60,
+            Self::ThirtySeconds => 30,
+        }
+    }
+
+    /// Number of samples spanning the visible horizontal axis for a
+    /// ring buffer of `capacity` samples covering 60 seconds.
+    pub fn sample_window(self, capacity: usize) -> usize {
+        match self {
+            Self::SixtySeconds => capacity,
+            Self::ThirtySeconds => crate::network::types::half_window_samples(capacity),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SixtySeconds => "60s",
+            Self::ThirtySeconds => "30s",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "60s" | "60" => Some(Self::SixtySeconds),
+            "30s" | "30" => Some(Self::ThirtySeconds),
+            _ => None,
+        }
+    }
+}
+
 /// Selected Graph section, shown alone when the dashboard does not fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GraphSection {
@@ -670,6 +719,10 @@ pub struct UiState {
     pub graph_mirrored: bool,
     /// Configured mirrored-graph preference restored by reset view.
     pub default_graph_mirrored: bool,
+    /// Active time window (`60s` or `30s`) for the Graph tab's scrolling waves.
+    pub graph_window: GraphWindow,
+    /// Configured graph-window preference restored by reset view.
+    pub default_graph_window: GraphWindow,
     /// Display unit scale for live traffic rates (`bytes` or SI `bits`).
     pub rate_unit: RateUnit,
     pub graph_states_scroll: PaneScroll,
@@ -755,6 +808,8 @@ impl Default for UiState {
             graph_section: GraphSection::default(),
             graph_mirrored: true,
             default_graph_mirrored: true,
+            graph_window: GraphWindow::default(),
+            default_graph_window: GraphWindow::default(),
             rate_unit: RateUnit::default(),
             graph_states_scroll: PaneScroll::default(),
             graph_compact: Cell::new(false),
@@ -819,11 +874,18 @@ impl UiState {
             .as_deref()
             .and_then(RateUnit::from_name)
             .unwrap_or_default();
+        let graph_window = config
+            .graph_window
+            .as_deref()
+            .and_then(GraphWindow::from_name)
+            .unwrap_or_default();
         Self {
             grouping_enabled: config.group_by_process,
             default_grouping_enabled: config.group_by_process,
             graph_mirrored: config.mirrored_traffic_graph,
             default_graph_mirrored: config.mirrored_traffic_graph,
+            graph_window,
+            default_graph_window: graph_window,
             rate_unit,
             ..Self::default()
         }
@@ -1141,6 +1203,7 @@ impl UiState {
     pub fn reset_view(&mut self) {
         self.grouping_enabled = self.default_grouping_enabled;
         self.graph_mirrored = self.default_graph_mirrored;
+        self.graph_window = self.default_graph_window;
         self.expanded_groups.clear();
         self.selected_group = None;
         self.sort_column = SortColumn::default();

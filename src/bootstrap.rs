@@ -6,7 +6,6 @@
 use crate::{app, cli, config, network, ui};
 use anyhow::{Context, Result};
 use log::{LevelFilter, info, warn};
-use ratatui::prelude::CrosstermBackend;
 use simplelog::{ConfigBuilder, WriteLogger};
 use std::fs;
 use std::io::{self, IsTerminal};
@@ -180,6 +179,13 @@ pub fn run() -> Result<()> {
         });
         user_config.rate_unit = Some(rate_unit.as_str().to_string());
         info!("Using {rate_unit:?} rate units");
+
+        if let Some(window_name) = user_config.graph_window.as_deref()
+            && ui::GraphWindow::from_name(window_name).is_none()
+        {
+            eprintln!("rustnet: unknown graph_window {window_name:?} in config, using \"60s\"");
+            user_config.graph_window = None;
+        }
     }
 
     if matches.get_flag("no-geoip") {
@@ -419,7 +425,7 @@ pub fn run() -> Result<()> {
         return run_headless(&matches, &mut app);
     }
 
-    let backend = CrosstermBackend::new(io::stdout());
+    let backend = ui::SynchronizedBackend::new(io::stdout());
     let mut terminal = ui::setup_terminal(backend)?;
     info!("Terminal UI initialized");
 

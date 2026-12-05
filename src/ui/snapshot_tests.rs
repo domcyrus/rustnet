@@ -4343,9 +4343,8 @@ fn animation_visibility_follows_rendered_graphs_across_tabs_and_sizes() {
     assert!(!state.graph_animation_visible.get());
     let mut history = TrafficHistory::new(120);
     for _ in 0..3 {
-        history.add_sample_with_lifecycle(
-            8192,
-            4096,
+        history.add_sample(
+            Some((8192, 4096)),
             ConnectionLifecycleSample::default(),
             0,
             0,
@@ -4711,9 +4710,8 @@ fn compact_graph_keeps_live_rates_and_all_tcp_states_visible() {
     let app = test_app();
     let mut history = TrafficHistory::new(60);
     for _ in 0..60 {
-        history.add_sample_with_lifecycle(
-            8192,
-            4096,
+        history.add_sample(
+            Some((8192, 4096)),
             ConnectionLifecycleSample::default(),
             100,
             1,
@@ -6275,9 +6273,8 @@ fn rate_unit_bits_renders_across_views() {
     let app = test_app();
     let mut history = TrafficHistory::new(60);
     for _ in 0..60 {
-        history.add_sample_with_lifecycle(
-            125_000,
-            1_250_000,
+        history.add_sample(
+            Some((125_000, 1_250_000)),
             ConnectionLifecycleSample::default(),
             10,
             1,

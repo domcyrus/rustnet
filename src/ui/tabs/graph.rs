@@ -23,7 +23,7 @@ use crate::ui::{
     UiState, draw_placeholder,
     format::{format_rate, truncate_with_ellipsis},
     section_header, section_title,
-    state::GraphSection,
+    state::{GraphSection, GraphWindow},
     theme, try_handle_pane_scroll, try_handle_pane_wheel,
     widgets::{braille_graph, glow_bar},
 };
@@ -107,13 +107,21 @@ impl Component for GraphTab {
         Ok(())
     }
     fn handle_key(&mut self, key: KeyEvent, ctx: &mut HandlerContext<'_>) -> Option<Vec<Effect>> {
-        if key.code == KeyCode::Char('m')
-            && key.modifiers == KeyModifiers::NONE
+        if key.modifiers == KeyModifiers::NONE
             && (!ctx.ui_state.graph_compact.get()
                 || ctx.ui_state.graph_section == GraphSection::Traffic)
         {
-            ctx.ui_state.graph_mirrored = !ctx.ui_state.graph_mirrored;
-            return Some(Vec::new());
+            match key.code {
+                KeyCode::Char('m') => {
+                    ctx.ui_state.graph_mirrored = !ctx.ui_state.graph_mirrored;
+                    return Some(Vec::new());
+                }
+                KeyCode::Char('w') => {
+                    ctx.ui_state.graph_window = ctx.ui_state.graph_window.toggle();
+                    return Some(Vec::new());
+                }
+                _ => {}
+            }
         }
         if ctx.ui_state.graph_compact.get() && ctx.ui_state.graph_section != GraphSection::Health {
             return None;
@@ -163,6 +171,7 @@ fn draw_graph_tab(
                 &traffic_history,
                 traffic_scope,
                 ui_state.graph_mirrored,
+                ui_state.graph_window,
                 ui_state.rate_unit,
                 inner,
             )),
@@ -192,6 +201,7 @@ fn draw_graph_tab(
         &traffic_history,
         traffic_scope,
         ui_state.graph_mirrored,
+        ui_state.graph_window,
         ui_state.rate_unit,
         sections[0],
     ));
@@ -210,6 +220,7 @@ fn draw_traffic_panels(
     history: &TrafficHistory,
     scope: &str,
     mirrored: bool,
+    graph_window: GraphWindow,
     rate_unit: RateUnit,
     area: Rect,
 ) -> bool {
@@ -227,8 +238,16 @@ fn draw_traffic_panels(
             [Constraint::Percentage(70), Constraint::Percentage(30)]
         })
         .split(area);
-    draw_traffic_chart(f, history, scope, mirrored, rate_unit, panels[0]);
-    draw_connection_lifecycle(f, history, panels[1]);
+    draw_traffic_chart(
+        f,
+        history,
+        scope,
+        mirrored,
+        graph_window,
+        rate_unit,
+        panels[0],
+    );
+    draw_connection_lifecycle(f, history, graph_window, panels[1]);
     history.has_enough_data()
         && panels
             .iter()
@@ -288,12 +307,13 @@ fn draw_distribution_panels(
 
 /// Draw the RX/TX traffic waves: mirrored around a shared center time axis
 /// (RX up, TX down) or stacked as two separate braille area graphs, with each
-/// direction keeping its own header, trend arrow, 60s peak, and linear scale.
+/// direction keeping its own header, trend arrow, window peak, and linear scale.
 fn draw_traffic_chart(
     f: &mut Frame,
     history: &TrafficHistory,
     scope: &str,
     mirrored: bool,
+    graph_window: GraphWindow,
     rate_unit: RateUnit,
     area: Rect,
 ) {
@@ -301,7 +321,8 @@ fn draw_traffic_chart(
         f,
         area,
         section_title(format!(
-            " Traffic Over Time · {scope} · 60s · {}",
+            " Traffic Over Time · {scope} · {} · {}",
+            graph_window.label(),
             rate_unit.axis_unit_label()
         )),
     );
@@ -311,36 +332,46 @@ fn draw_traffic_chart(
         return;
     }
 
-    let frac = history.scroll_fraction();
-    let window = history.capacity();
+    let window = graph_window.sample_window(history.capacity());
+    let window_seconds = graph_window.seconds();
+    let scroll =
+        braille_graph::WaveScroll::new(history.scroll_fraction(), window, history.sample_count());
     let (rx, tx) = history.get_raw_traffic_data();
+    let rx = &rx[rx.len().saturating_sub(window)..];
+    let tx = &tx[tx.len().saturating_sub(window)..];
     let (rx_ceiling, tx_ceiling) = braille_graph::rate_ceilings(
-        &rx,
-        &tx,
-        (history.rx_graph_ceiling(), history.tx_graph_ceiling()),
+        rx,
+        tx,
+        (
+            history.rx_graph_ceiling_for_window(window),
+            history.tx_graph_ceiling_for_window(window),
+        ),
     );
     let average = history.recent_average();
+    let rx_series = braille_graph::RateSeries {
+        samples: rx,
+        label: "↓ RX",
+        max_val: rx_ceiling,
+        average: average.map(|rates| rates.0),
+        header_color: theme::rx(),
+        wave: theme::rx_wave,
+    };
+    let tx_series = braille_graph::RateSeries {
+        samples: tx,
+        label: "↑ TX",
+        max_val: tx_ceiling,
+        average: average.map(|rates| rates.1),
+        header_color: theme::tx(),
+        wave: theme::tx_wave,
+    };
     if mirrored {
         braille_graph::mirrored_wave_panel(
             f,
             inner,
-            braille_graph::MirroredSeries {
-                samples: &rx,
-                label: "↓ RX",
-                max_val: rx_ceiling,
-                average: average.map(|rates| rates.0),
-                header_color: theme::rx(),
-                wave: theme::rx_wave,
-            },
-            braille_graph::MirroredSeries {
-                samples: &tx,
-                label: "↑ TX",
-                max_val: tx_ceiling,
-                average: average.map(|rates| rates.1),
-                header_color: theme::tx(),
-                wave: theme::tx_wave,
-            },
-            braille_graph::MirroredPanelOptions::new(frac, window, 60).with_rate_unit(rate_unit),
+            rx_series,
+            tx_series,
+            braille_graph::MirroredPanelOptions::new(scroll, window_seconds)
+                .with_rate_unit(rate_unit),
         );
         return;
     }
@@ -356,35 +387,24 @@ fn draw_traffic_chart(
         ])
         .split(inner);
 
-    braille_graph::wave_panel(
-        f,
-        halves[0],
-        &rx,
-        "↓ RX",
-        braille_graph::WavePanelOptions::new(frac, window)
-            .with_time_axis(60)
-            .with_average(average.map(|rates| rates.0))
-            .with_max_val(rx_ceiling)
-            .with_header_color(theme::rx())
-            .with_rate_unit(rate_unit),
-        theme::rx_wave,
-    );
-    braille_graph::wave_panel(
-        f,
-        halves[2],
-        &tx,
-        "↑ TX",
-        braille_graph::WavePanelOptions::new(frac, window)
-            .with_time_axis(60)
-            .with_average(average.map(|rates| rates.1))
-            .with_max_val(tx_ceiling)
-            .with_header_color(theme::tx())
-            .with_rate_unit(rate_unit),
-        theme::tx_wave,
-    );
+    for (area, series) in [(halves[0], rx_series), (halves[2], tx_series)] {
+        braille_graph::wave_panel(
+            f,
+            area,
+            series,
+            braille_graph::WavePanelOptions::new(scroll)
+                .with_time_axis(window_seconds)
+                .with_rate_unit(rate_unit),
+        );
+    }
 }
 
-fn draw_connection_lifecycle(f: &mut Frame, history: &TrafficHistory, area: Rect) {
+fn draw_connection_lifecycle(
+    f: &mut Frame,
+    history: &TrafficHistory,
+    graph_window: GraphWindow,
+    area: Rect,
+) {
     let inner = section_header(f, area, section_title(" Connection Lifecycle"));
 
     if !history.has_enough_data() {
@@ -424,17 +444,19 @@ fn draw_connection_lifecycle(f: &mut Frame, history: &TrafficHistory, area: Rect
             Constraint::Percentage(50),
         ])
         .split(waves_area);
-    let opened = history.get_opened_sparkline_data(usize::MAX);
-    let closed = history.get_closed_sparkline_data(usize::MAX);
+    let window = graph_window.sample_window(history.capacity());
+    let scroll =
+        braille_graph::WaveScroll::new(history.scroll_fraction(), window, history.sample_count());
+    let opened = history.get_opened_sparkline_data(window);
+    let closed = history.get_closed_sparkline_data(window);
     draw_lifecycle_wave(
         f,
         halves[0],
         &opened,
         "OPENED",
         LifecycleWaveOptions {
-            max_val: history.opened_graph_ceiling(),
-            frac: history.scroll_fraction(),
-            window: history.capacity(),
+            max_val: history.opened_graph_ceiling_for_window(window),
+            scroll,
             wave: theme::special_wave,
         },
     );
@@ -444,9 +466,8 @@ fn draw_connection_lifecycle(f: &mut Frame, history: &TrafficHistory, area: Rect
         &closed,
         "CLOSED",
         LifecycleWaveOptions {
-            max_val: history.closed_graph_ceiling(),
-            frac: history.scroll_fraction(),
-            window: history.capacity(),
+            max_val: history.closed_graph_ceiling_for_window(window),
+            scroll,
             wave: theme::muted_wave,
         },
     );
@@ -454,8 +475,7 @@ fn draw_connection_lifecycle(f: &mut Frame, history: &TrafficHistory, area: Rect
 
 struct LifecycleWaveOptions {
     max_val: f64,
-    frac: f64,
-    window: usize,
+    scroll: braille_graph::WaveScroll,
     wave: fn(f64) -> Color,
 }
 
@@ -499,13 +519,12 @@ fn draw_lifecycle_wave(
         area.width,
         area.height.saturating_sub(1),
     );
-    let lines = braille_graph::render(
+    let lines = braille_graph::render_scrolled(
         samples,
         graph_area.width as usize,
         graph_area.height as usize,
         options.max_val.max(1.0),
-        options.frac,
-        options.window,
+        options.scroll,
         options.wave,
     );
     f.render_widget(Paragraph::new(lines), graph_area);
@@ -660,21 +679,11 @@ fn draw_health_chart(
         return;
     }
 
-    let (loss_data, rtt_data) = history.get_health_chart_data();
-
-    let current_loss = loss_data.last().map(|(_, v)| *v).unwrap_or(0.0);
-    let current_rtt = rtt_data.last().map(|(_, v)| *v);
-
-    let avg_loss = if !loss_data.is_empty() {
-        loss_data.iter().map(|(_, v)| v).sum::<f64>() / loss_data.len() as f64
-    } else {
-        0.0
-    };
-    let avg_rtt = if !rtt_data.is_empty() {
-        Some(rtt_data.iter().map(|(_, v)| v).sum::<f64>() / rtt_data.len() as f64)
-    } else {
-        None
-    };
+    let health = history.get_health_summary();
+    let current_loss = health.current_loss_pct;
+    let current_rtt = health.current_rtt_ms;
+    let avg_loss = health.avg_loss_pct;
+    let avg_rtt = health.avg_rtt_ms;
 
     const RTT_MAX: f64 = 200.0; // 200ms max scale
     const LOSS_MAX: f64 = 10.0; // 10% max scale
@@ -1045,9 +1054,8 @@ mod tests {
         let app = test_app();
         let mut history = TrafficHistory::new(60);
         for _ in 0..4 {
-            history.add_sample_with_lifecycle(
-                8192,
-                2048,
+            history.add_sample(
+                Some((8192, 2048)),
                 ConnectionLifecycleSample::default(),
                 0,
                 0,
@@ -1085,5 +1093,70 @@ mod tests {
         let mut ctx = empty_ctx(&app, &mut ui_state, &regions);
         assert!(GraphTab.handle_key(m_key, &mut ctx).is_none());
         assert!(!ui_state.graph_mirrored);
+    }
+
+    #[test]
+    fn w_key_toggles_between_sixty_and_thirty_second_graph_windows() {
+        use std::time::{Duration, Instant};
+
+        use crate::network::types::ConnectionLifecycleSample;
+        use crate::test_support::test_app;
+        use crate::ui::test_support::{empty_ctx, render};
+
+        let app = test_app();
+        let mut history = TrafficHistory::new(120);
+        let now = Instant::now();
+        // Old spike 54.5s ago (outside the newest 30s), quiet recent traffic.
+        for i in 0..120 {
+            let timestamp = now - Duration::from_millis((119 - i) as u64 * 500);
+            let rx = if i == 10 { 65_536 } else { 4_096 };
+            history.add_sample_at(
+                timestamp,
+                Some((rx, 1_024)),
+                ConnectionLifecycleSample::default(),
+                0,
+                0,
+                None,
+            );
+        }
+        app.set_traffic_history_for_test(history);
+
+        let mut ui_state = UiState {
+            selected_tab: 3,
+            ..Default::default()
+        };
+        assert_eq!(ui_state.graph_window, GraphWindow::SixtySeconds);
+        let sixty = render(140, 40, |f| {
+            draw_graph_tab(f, &app, &[], &ui_state, f.area());
+        });
+        assert!(sixty.contains("60s · B/s"), "{sixty}");
+        assert!(sixty.contains("-60s"), "{sixty}");
+        assert!(sixty.contains("peak 64.00 KiB/s"), "{sixty}");
+        assert!(sixty.contains("64Ki│"), "{sixty}");
+
+        let regions = ClickableRegions::default();
+        let w_key = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
+        let mut ctx = empty_ctx(&app, &mut ui_state, &regions);
+        assert!(GraphTab.handle_key(w_key, &mut ctx).is_some());
+        assert_eq!(ui_state.graph_window, GraphWindow::ThirtySeconds);
+
+        let thirty = render(140, 40, |f| {
+            draw_graph_tab(f, &app, &[], &ui_state, f.area());
+        });
+        assert!(thirty.contains("30s · B/s"), "{thirty}");
+        assert!(
+            thirty.contains("-30s") && thirty.contains("-15s"),
+            "{thirty}"
+        );
+        assert!(thirty.contains("peak  4.00 KiB/s"), "{thirty}");
+        assert!(thirty.contains("4Ki│"), "{thirty}");
+        assert!(!thirty.contains("64Ki│"), "{thirty}");
+
+        // Compact non-Traffic sections leave `w` unclaimed.
+        ui_state.graph_compact.set(true);
+        ui_state.graph_section = GraphSection::Health;
+        let mut ctx = empty_ctx(&app, &mut ui_state, &regions);
+        assert!(GraphTab.handle_key(w_key, &mut ctx).is_none());
+        assert_eq!(ui_state.graph_window, GraphWindow::ThirtySeconds);
     }
 }

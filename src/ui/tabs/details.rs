@@ -96,6 +96,14 @@ impl Component for DetailsTab {
     }
 
     fn handle_key(&mut self, key: KeyEvent, ctx: &mut HandlerContext<'_>) -> Option<Vec<Effect>> {
+        if key.code == KeyCode::Char('w')
+            && key.modifiers == KeyModifiers::NONE
+            && (!ctx.ui_state.details_compact.get()
+                || ctx.ui_state.details_section == DetailsSection::Traffic)
+        {
+            ctx.ui_state.graph_window = ctx.ui_state.graph_window.toggle();
+            return Some(Vec::new());
+        }
         // In grouped mode, flip through the grouped view's connection
         // sequence, skipping group headers, since a header has no record to
         // show on this tab. Falls through to the shared flat-list
@@ -1733,11 +1741,13 @@ fn draw_traffic(
     } else {
         format_rate(conn.current_outgoing_rate_bps, ui_state.rate_unit).into_owned()
     };
+    let graph_window = ui_state.graph_window;
     let traffic_area = section_header(
         f,
         area,
         section_title(format!(
-            " Traffic Statistics · 60s · {}",
+            " Traffic Statistics · {} · {}",
+            graph_window.label(),
             ui_state.rate_unit.axis_unit_label()
         )),
     );
@@ -1778,13 +1788,16 @@ fn draw_traffic(
     } else {
         None
     };
-    let rx_graph_ceiling = history.as_ref().map_or_else(
-        || fallback_rx[0].max(1024) as f64,
-        |history| history.rx_graph_ceiling,
-    );
-    let tx_graph_ceiling = history.as_ref().map_or_else(
-        || fallback_tx[0].max(1024) as f64,
-        |history| history.tx_graph_ceiling,
+    let window = graph_window.sample_window(crate::app::TRAFFIC_HISTORY_CAPACITY);
+    let window_seconds = graph_window.seconds();
+    let (rx_graph_ceiling, tx_graph_ceiling) = history.as_ref().map_or_else(
+        || {
+            (
+                fallback_rx[0].max(1024) as f64,
+                fallback_tx[0].max(1024) as f64,
+            )
+        },
+        |history| history.ceilings_for_window(window, crate::app::TRAFFIC_HISTORY_CAPACITY),
     );
 
     let rx_total = format_bytes(conn.bytes_received);
@@ -1802,6 +1815,8 @@ fn draw_traffic(
         Span::styled(format!("{} packets", conn.packets_sent), tx_value_style),
     ]);
 
+    let rx = &rx[rx.len().saturating_sub(window)..];
+    let tx = &tx[tx.len().saturating_sub(window)..];
     let (rx_ceiling, tx_ceiling) =
         braille_graph::rate_ceilings(rx, tx, (rx_graph_ceiling, tx_graph_ceiling));
     // Each connection advances on its own samples, even when interface
@@ -1809,41 +1824,51 @@ fn draw_traffic(
     let frac = history
         .as_ref()
         .map_or(0.0, |history| history.scroll_fraction);
+    let sample_count = history
+        .as_ref()
+        .map_or(rx.len() as u64, |history| history.sample_count);
+    let scroll = braille_graph::WaveScroll::new(frac, window, sample_count);
     ui_state
         .graph_animation_visible
         .set(placeholder.is_none() && cols.iter().any(|area| area.height >= 4 && area.width >= 4));
     let average = history.as_ref().and_then(|h| h.recent_average);
-    let window = crate::app::TRAFFIC_HISTORY_CAPACITY;
-    braille_graph::wave_panel(
-        f,
-        cols[0],
-        rx,
-        "↓ RX",
-        braille_graph::WavePanelOptions::new(frac, window)
-            .with_header_color(theme::rx())
-            .with_summary(rx_summary)
-            .with_time_axis(60)
-            .with_placeholder(placeholder)
-            .with_average(average.map(|rates| rates.0))
-            .with_max_val(rx_ceiling)
-            .with_rate_unit(ui_state.rate_unit),
-        theme::rx_wave,
-    );
-    braille_graph::wave_panel(
-        f,
-        cols[1],
-        tx,
-        "↑ TX",
-        braille_graph::WavePanelOptions::new(frac, window)
-            .with_header_color(theme::tx())
-            .with_summary(tx_summary)
-            .with_time_axis(60)
-            .with_placeholder(placeholder)
-            .with_average(average.map(|rates| rates.1))
-            .with_max_val(tx_ceiling)
-            .with_rate_unit(ui_state.rate_unit),
-        theme::tx_wave,
-    );
+    for (area, series, summary) in [
+        (
+            cols[0],
+            braille_graph::RateSeries {
+                samples: rx,
+                label: "↓ RX",
+                max_val: rx_ceiling,
+                average: average.map(|rates| rates.0),
+                header_color: theme::rx(),
+                wave: theme::rx_wave,
+            },
+            rx_summary,
+        ),
+        (
+            cols[1],
+            braille_graph::RateSeries {
+                samples: tx,
+                label: "↑ TX",
+                max_val: tx_ceiling,
+                average: average.map(|rates| rates.1),
+                header_color: theme::tx(),
+                wave: theme::tx_wave,
+            },
+            tx_summary,
+        ),
+    ] {
+        braille_graph::wave_panel(
+            f,
+            area,
+            series,
+            braille_graph::WavePanelOptions::new(scroll)
+                .with_summary(summary)
+                .with_time_axis(window_seconds)
+                .with_placeholder(placeholder)
+                .with_rate_unit(ui_state.rate_unit),
+        );
+    }
 
     for (area, label, rate, total, packets) in [
         (
@@ -2150,5 +2175,80 @@ mod window_size_tests {
     fn placeholder_until_a_window_is_seen() {
         assert_eq!(format_window_sizes(None), "-");
         assert_eq!(format_window_sizes(Some(&TcpAnalytics::new())), "-");
+    }
+
+    #[test]
+    fn w_key_toggles_details_traffic_window() {
+        use super::*;
+        use crate::test_support::{local_tcp, test_app};
+        use crate::ui::{
+            GraphWindow, UiState,
+            test_support::{empty_ctx, render},
+        };
+
+        let app = test_app();
+        let conn = local_tcp(40000, "curl");
+        let rates: Vec<_> = (0..120)
+            .map(|i| (if i == 10 { 65_536 } else { 4_096 }, 1_024))
+            .collect();
+        app.set_connection_rates_for_test(&conn, &rates);
+
+        let mut ui_state = UiState {
+            selected_tab: 1,
+            ..Default::default()
+        };
+        let stats = app.get_stats();
+        let health = crate::ui::tabs::health::HealthInputs::collect(
+            &app,
+            &stats,
+            std::slice::from_ref(&conn),
+            ui_state.host_window,
+        );
+        let draw = |state: &UiState| {
+            let mut clicks = ClickableRegions::default();
+            render(140, 14, |f| {
+                let ctx = ComponentContext {
+                    app: &app,
+                    connections: std::slice::from_ref(&conn),
+                    ui_state: state,
+                    grouped_rows: None,
+                    stats: &stats,
+                    health: &health,
+                };
+                draw_traffic(f, &ctx, &conn, f.area(), &mut clicks);
+            })
+        };
+
+        let sixty = draw(&ui_state);
+        assert!(sixty.contains("Traffic Statistics · 60s · B/s"), "{sixty}");
+        assert!(sixty.contains("-60s"), "{sixty}");
+        assert!(sixty.contains("peak 64.00 KiB/s"), "{sixty}");
+        assert!(sixty.contains("64Ki│"), "{sixty}");
+
+        let regions = ClickableRegions::default();
+        let w_key = KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE);
+        let mut ctx = empty_ctx(&app, &mut ui_state, &regions);
+        assert!(DetailsTab.handle_key(w_key, &mut ctx).is_some());
+        assert_eq!(ui_state.graph_window, GraphWindow::ThirtySeconds);
+
+        let thirty = draw(&ui_state);
+        assert!(
+            thirty.contains("Traffic Statistics · 30s · B/s"),
+            "{thirty}"
+        );
+        assert!(
+            thirty.contains("-30s") && thirty.contains("-15s"),
+            "{thirty}"
+        );
+        assert!(thirty.contains("peak  4.00 KiB/s"), "{thirty}");
+        assert!(thirty.contains("4Ki│"), "{thirty}");
+        assert!(!thirty.contains("64Ki│"), "{thirty}");
+
+        // Compact non-Traffic sections leave `w` unclaimed.
+        ui_state.details_compact.set(true);
+        ui_state.details_section = DetailsSection::Network;
+        let mut ctx = empty_ctx(&app, &mut ui_state, &regions);
+        assert!(DetailsTab.handle_key(w_key, &mut ctx).is_none());
+        assert_eq!(ui_state.graph_window, GraphWindow::ThirtySeconds);
     }
 }
