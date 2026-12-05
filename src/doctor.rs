@@ -9,7 +9,10 @@ use crate::{config, network};
 use anyhow::Result;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+#[cfg(any(test, target_os = "linux"))]
+use std::path::Path;
+#[cfg(target_os = "freebsd")]
+use std::path::PathBuf;
 
 #[cfg(any(test, target_os = "linux"))]
 const CAP_SETGID: u64 = 6;
@@ -71,6 +74,7 @@ pub enum CheckStatus {
     Warn,
     Fail,
     Info,
+    Unverified,
 }
 
 impl CheckStatus {
@@ -80,13 +84,14 @@ impl CheckStatus {
             Self::Warn => "warn",
             Self::Fail => "fail",
             Self::Info => "info",
+            Self::Unverified => "unverified",
         }
     }
 
     fn ansi_code(self) -> &'static str {
         match self {
             Self::Ok => "\x1b[32m",
-            Self::Warn => "\x1b[33m",
+            Self::Warn | Self::Unverified => "\x1b[33m",
             Self::Fail => "\x1b[31m",
             Self::Info => "\x1b[36m",
         }
@@ -120,7 +125,9 @@ pub struct DoctorReport {
 
 impl DoctorReport {
     fn from_checks(checks: Vec<DoctorCheck>) -> Self {
-        let ready = !checks.iter().any(|c| c.status == CheckStatus::Fail);
+        let ready = !checks
+            .iter()
+            .any(|c| matches!(c.status, CheckStatus::Fail | CheckStatus::Unverified));
         Self {
             version: env!("CARGO_PKG_VERSION"),
             os: std::env::consts::OS,
@@ -128,6 +135,17 @@ impl DoctorReport {
             features: compiled_features(),
             ready,
             checks,
+        }
+    }
+
+    /// Distinguish a known blocker from access that a read-only check cannot verify.
+    pub fn exit_code(&self) -> i32 {
+        if self.ready {
+            0
+        } else if self.checks.iter().any(|c| c.status == CheckStatus::Fail) {
+            1
+        } else {
+            2
         }
     }
 }
@@ -251,7 +269,10 @@ pub fn format_text(report: &DoctorReport, use_color: bool) -> String {
     let mut seen_hints = HashSet::new();
     let mut hints = Vec::new();
     for check in &report.checks {
-        if matches!(check.status, CheckStatus::Fail | CheckStatus::Warn) {
+        if matches!(
+            check.status,
+            CheckStatus::Fail | CheckStatus::Warn | CheckStatus::Unverified
+        ) {
             for hint in &check.hints {
                 if seen_hints.insert(hint.as_str()) {
                     hints.push(hint.as_str());
@@ -300,6 +321,11 @@ pub fn format_text(report: &DoctorReport, use_color: bool) -> String {
                 "{color}Ready:{reset} packet capture is available ({warn_count} warning{plural} — some optimal features may degrade)."
             );
         }
+    } else if fail_count == 0 {
+        let _ = writeln!(
+            out,
+            "Capture access unverified. Start a capture on the selected adapter to confirm access."
+        );
     } else {
         let color = if use_color { "\x1b[31m" } else { "" };
         let plural = if fail_count == 1 { "" } else { "s" };
@@ -522,7 +548,22 @@ fn check_capture_privileges() -> DoctorCheck {
         )
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        // Interface enumeration is checked separately. Even a visible Npcap
+        // adapter can reject this token when the live capture handle is opened.
+        DoctorCheck {
+            id: "capture_privileges",
+            category: "capture",
+            title: "Capture privileges",
+            status: CheckStatus::Unverified,
+            summary: "Npcap verifies capture access when the adapter is opened".to_string(),
+            details: Vec::new(),
+            hints: Vec::new(),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     match network::privileges::check_packet_capture_privileges() {
         Ok(status) if status.has_privileges => {
             #[cfg(any(target_os = "macos", target_os = "freebsd"))]
@@ -532,10 +573,7 @@ fn check_capture_privileges() -> DoctorCheck {
                 "Packet capture allowed (readable /dev/bpf* device found)".to_string()
             };
 
-            #[cfg(target_os = "windows")]
-            let summary = "Packet capture device enumeration succeeded via Npcap".to_string();
-
-            #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "freebsd")))]
+            #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
             let summary = "Packet capture privileges assumed available".to_string();
 
             DoctorCheck {
@@ -1564,90 +1602,70 @@ fn check_geoip(opts: &DoctorOptions) -> DoctorCheck {
         };
     }
 
-    let mut found = Vec::new();
-    let mut missing_explicit = Vec::new();
+    use network::geoip::{GeoIpConfig, GeoIpResolver};
 
-    let explicit = [
-        ("City", opts.geoip_city.as_deref()),
-        ("Country", opts.geoip_country.as_deref()),
-        ("ASN", opts.geoip_asn.as_deref()),
-    ];
-
-    for (label, maybe_path) in explicit {
-        if let Some(raw_path) = maybe_path {
-            let path = Path::new(raw_path);
-            if path.is_file() {
-                found.push(format!("{label}: {}", path.display()));
-            } else {
-                missing_explicit.push(format!("{label} path not found: {}", path.display()));
+    let config = GeoIpConfig::from_paths(
+        opts.geoip_country.as_deref(),
+        opts.geoip_asn.as_deref(),
+        opts.geoip_city.as_deref(),
+    );
+    let mut details = Vec::new();
+    let mut invalid = false;
+    for (label, path) in [
+        ("City", config.city_db_path),
+        ("Country", config.country_db_path),
+        ("ASN", config.asn_db_path),
+    ] {
+        if let Some(path) = path {
+            match GeoIpResolver::validate_database(&path) {
+                Ok(()) => details.push(format!("{label}: {}", path.display())),
+                Err(err) => {
+                    invalid = true;
+                    details.push(format!("{label}: {} ({err})", path.display()));
+                }
             }
         }
     }
-
-    let search_paths = network::geoip::GeoIpResolver::get_search_paths();
-    let auto_targets = [
-        ("City", "GeoLite2-City.mmdb", opts.geoip_city.is_some()),
+    let (status, summary) = if invalid {
         (
-            "Country",
-            "GeoLite2-Country.mmdb",
-            opts.geoip_country.is_some(),
-        ),
-        ("ASN", "GeoLite2-ASN.mmdb", opts.geoip_asn.is_some()),
-    ];
-
-    for (label, filename, has_explicit) in auto_targets {
-        if has_explicit {
-            continue;
-        }
-        if let Some(path) = find_file_in_dirs(&search_paths, filename) {
-            found.push(format!("{label}: {}", path.display()));
-        }
-    }
-
-    if !missing_explicit.is_empty() {
-        let mut details = missing_explicit;
-        details.extend(found);
-        DoctorCheck {
-            id: "geoip",
-            category: "enrichment",
-            title: "GeoIP databases",
-            status: CheckStatus::Warn,
-            summary: "One or more configured --geoip-* paths were not found".to_string(),
-            details,
-            hints: Vec::new(),
-        }
-    } else if !found.is_empty() {
-        DoctorCheck {
-            id: "geoip",
-            category: "enrichment",
-            title: "GeoIP databases",
-            status: CheckStatus::Ok,
-            summary: format!("{} database(s) available", found.len()),
-            details: found,
-            hints: Vec::new(),
-        }
+            CheckStatus::Warn,
+            "One or more GeoIP databases could not be opened".to_string(),
+        )
+    } else if details.is_empty() {
+        details.extend(
+            GeoIpResolver::get_search_paths()
+                .iter()
+                .map(|dir| format!("Searched {}", dir.display())),
+        );
+        (
+            CheckStatus::Info,
+            "No GeoIP databases found (optional)".to_string(),
+        )
     } else {
-        DoctorCheck {
-            id: "geoip",
-            category: "enrichment",
-            title: "GeoIP databases",
-            status: CheckStatus::Info,
-            summary: "Not installed (optional; remote IP country/ASN enrichment inactive)"
-                .to_string(),
-            details: vec![
-                "Searched ~/.local/share/rustnet/geoip, /usr/share/GeoIP, /opt/homebrew/share/GeoIP, etc."
-                    .to_string(),
-            ],
-            hints: Vec::new(),
-        }
+        (
+            CheckStatus::Ok,
+            format!("{} database(s) available", details.len()),
+        )
+    };
+    DoctorCheck {
+        id: "geoip",
+        category: "enrichment",
+        title: "GeoIP databases",
+        status,
+        summary,
+        details,
+        hints: Vec::new(),
     }
 }
 
 #[cfg(feature = "kubernetes")]
 fn check_kubernetes(mode: &str) -> DoctorCheck {
-    let in_pod = std::env::var_os("KUBERNETES_SERVICE_HOST").is_some();
+    let in_pod = network::kubernetes::running_in_pod();
     let summary = match (mode, in_pod) {
         ("off", _) => "Disabled via --kubernetes off".to_string(),
+        _ if !cfg!(target_os = "linux") => {
+            "Kubernetes process attribution requires Linux".to_string()
+        }
         ("on", true) => {
             "Enabled (--kubernetes on; Kubernetes pod environment detected)".to_string()
         }
@@ -1665,12 +1683,6 @@ fn check_kubernetes(mode: &str) -> DoctorCheck {
         details: Vec::new(),
         hints: Vec::new(),
     }
-}
-
-fn find_file_in_dirs(dirs: &[PathBuf], filename: &str) -> Option<PathBuf> {
-    dirs.iter()
-        .map(|dir| dir.join(filename))
-        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(target_os = "freebsd")]
@@ -1776,6 +1788,21 @@ mod tests {
         assert!(sample_report(CheckStatus::Warn).ready);
         assert!(sample_report(CheckStatus::Info).ready);
         assert!(!sample_report(CheckStatus::Fail).ready);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_capture_access_stays_unverified_until_a_live_open() {
+        let capture = check_capture_privileges();
+        assert_eq!(capture.status, CheckStatus::Unverified);
+        let report = DoctorReport::from_checks(vec![capture.clone()]);
+        assert!(!report.ready);
+        assert_eq!(report.exit_code(), 2);
+        assert!(format_text(&report, false).contains("Capture access unverified"));
+        let blocked =
+            DoctorReport::from_checks(vec![capture, check_windows_npcap(Some("missing DLL"))]);
+        assert_eq!(blocked.exit_code(), 1);
+        assert!(format_text(&blocked, false).contains("1 blocking check failed"));
     }
 
     #[test]

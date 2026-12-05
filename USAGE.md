@@ -149,7 +149,7 @@ Builds compiled with the optional `kubernetes` feature (including the official D
 Run `rustnet --doctor` to inspect whether packet capture, optimal process attribution (`eBPF`/`PKTAP`/`ETW`/`sockstat`), platform sandboxing (including `--sandbox-strict`), `config.toml`, and optional GeoIP databases are ready on the current host without opening a live capture:
 
 ```bash
-# Human-readable environment report (exits 0 if capture is ready, 1 if blocked)
+# Human-readable environment report
 rustnet --doctor
 
 # Machine-readable JSON report (useful for scripts or bug reports)
@@ -160,6 +160,8 @@ rustnet --doctor -i eth0
 ```
 
 `--doctor` conflicts with `--headless` and `--list-interfaces`, respects `--no-color` and `NO_COLOR`, and never modifies system permissions or starts packet capture.
+
+Exit code 0 means capture is ready. A blocking failure returns 1. On Windows, Npcap can list an adapter even when the current user cannot open it. If the other checks pass, doctor returns 2, sets JSON `ready` to `false`, and reports capture access as `unverified`. Starting a capture on that adapter confirms access.
 
 ### Headless Mode
 

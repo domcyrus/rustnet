@@ -148,7 +148,7 @@ Options:
 运行 `rustnet --doctor` 可在不启动实时抓包的情况下，检查当前主机的抓包权限、接口选择、进程归属方式（`eBPF`/`PKTAP`/`ETW`/`sockstat`）、平台沙箱（包括 `--sandbox-strict`）、`config.toml` 以及可选的 GeoIP 数据库状态：
 
 ```bash
-# 人类可读的环境报告（可正常抓包时退出码为 0，存在阻塞项时为 1）
+# 人类可读的环境报告
 rustnet --doctor
 
 # 机器可读的 JSON 报告（适用于脚本或问题反馈）
@@ -159,6 +159,8 @@ rustnet --doctor -i eth0
 ```
 
 `--doctor` 与 `--headless`、`--list-interfaces` 互斥，遵循 `--no-color` 与 `NO_COLOR`，且不会修改系统权限或启动实时抓包。
+
+退出码 0 表示抓包已就绪，1 表示存在阻塞项。在 Windows 上，Npcap 可以列出当前用户无权打开的适配器。如果其他检查通过，退出码为 2，JSON 中的 `ready` 为 `false`，抓包权限状态为 `unverified`。在该适配器上启动抓包即可确认权限。
 
 ### 无界面模式<a id="headless-mode"></a>
 

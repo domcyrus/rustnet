@@ -248,22 +248,11 @@ fn build_geoip_resolver(config: &Config) -> Option<Arc<GeoIpResolver>> {
     let explicit = config.geoip_country_path.is_some()
         || config.geoip_asn_path.is_some()
         || config.geoip_city_path.is_some();
-    let resolver = if explicit {
-        GeoIpResolver::new(GeoIpConfig {
-            country_db_path: config
-                .geoip_country_path
-                .as_ref()
-                .map(std::path::PathBuf::from),
-            asn_db_path: config.geoip_asn_path.as_ref().map(std::path::PathBuf::from),
-            city_db_path: config
-                .geoip_city_path
-                .as_ref()
-                .map(std::path::PathBuf::from),
-            ..Default::default()
-        })
-    } else {
-        GeoIpResolver::with_auto_discovery()
-    };
+    let resolver = GeoIpResolver::new(GeoIpConfig::from_paths(
+        config.geoip_country_path.as_deref(),
+        config.geoip_asn_path.as_deref(),
+        config.geoip_city_path.as_deref(),
+    ));
     if resolver.is_available() {
         let (has_country, has_asn, has_city) = resolver.get_status();
         info!(

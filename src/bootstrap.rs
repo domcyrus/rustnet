@@ -90,7 +90,7 @@ pub fn run() -> Result<()> {
         stdout.flush()?;
 
         if !report.ready {
-            std::process::exit(1);
+            std::process::exit(report.exit_code());
         }
         return Ok(());
     }
