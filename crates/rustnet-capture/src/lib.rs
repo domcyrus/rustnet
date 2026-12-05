@@ -395,6 +395,13 @@ fn windows_alias_to_npf_name(alias: &str) -> Option<String> {
     }
 }
 
+/// Resolve the capture interface name that [`setup_packet_capture`] would use
+/// without opening a live capture handle.
+pub fn detect_capture_interface(interface: Option<&str>) -> Result<String> {
+    let requested = interface.map(str::to_string);
+    find_capture_device(&requested).map(|device| device.name)
+}
+
 /// Find a capture device by name or return the default
 fn find_capture_device(interface_name: &Option<String>) -> Result<Device> {
     match interface_name {

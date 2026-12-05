@@ -8,7 +8,7 @@ use dashmap::DashMap;
 use log::{debug, info, warn};
 use maxminddb::{Reader, geoip2};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -77,6 +77,21 @@ impl Default for GeoIpConfig {
     }
 }
 
+impl GeoIpConfig {
+    /// An explicit database path disables auto-discovery for all database types.
+    pub fn from_paths(country: Option<&str>, asn: Option<&str>, city: Option<&str>) -> Self {
+        if country.is_none() && asn.is_none() && city.is_none() {
+            return GeoIpResolver::discover_config();
+        }
+        Self {
+            country_db_path: country.map(PathBuf::from),
+            asn_db_path: asn.map(PathBuf::from),
+            city_db_path: city.map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+}
+
 /// GeoIP resolver with caching
 pub struct GeoIpResolver {
     /// Country database reader
@@ -127,13 +142,11 @@ impl GeoIpResolver {
         }
     }
 
-    /// Try to auto-discover and load databases from common paths
-    pub fn with_auto_discovery() -> Self {
+    /// Select the first existing candidate for each database, in runtime search order.
+    fn discover_config() -> GeoIpConfig {
         let mut config = GeoIpConfig::default();
 
-        let search_paths = Self::get_search_paths();
-
-        for base_path in search_paths {
+        for base_path in Self::get_search_paths() {
             let mut slots = [
                 ("GeoLite2-Country.mmdb", &mut config.country_db_path),
                 ("GeoLite2-ASN.mmdb", &mut config.asn_db_path),
@@ -155,7 +168,19 @@ impl GeoIpResolver {
             }
         }
 
-        Self::new(config)
+        config
+    }
+
+    /// Try to auto-discover and load databases from common paths
+    pub fn with_auto_discovery() -> Self {
+        Self::new(Self::discover_config())
+    }
+
+    /// Check whether the runtime's MaxMind reader can open a database.
+    pub fn validate_database(path: &Path) -> anyhow::Result<()> {
+        anyhow::ensure!(path.metadata()?.is_file(), "expected a regular file");
+        Reader::open_readfile(path)?;
+        Ok(())
     }
 
     /// Get common search paths for GeoIP databases

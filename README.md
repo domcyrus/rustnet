@@ -16,41 +16,57 @@
 
 <p align="center"><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a></p>
 
-RustNet is a terminal network monitor that shows live TCP, UDP, and QUIC connections with process attribution when available. It runs on Linux, macOS, Windows, and FreeBSD.
+**See which apps are talking to the internet, where your traffic goes, and when connections break — right in your terminal.**
 
-## Install
-
-On macOS or Linux with Homebrew:
-
-```bash
-brew install rustnet
-```
-
-Packet capture needs platform-specific permissions. See the [installation guide](INSTALL.md) for Linux capabilities, macOS PKTAP and BPF access, other package managers, and troubleshooting.
-
-> **Release status:** The highlights, GIF, and screenshots show v1.8.0. The recordings use generated traffic in an isolated Linux environment with eBPF fentry/fexit process attribution. The guides linked from `main` may also describe [unreleased changes](CHANGELOG.md#unreleased). For the installed release, use the [v1.8.0 documentation](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.md) and check `rustnet --version` and `rustnet --help`.
-
-## Demo
+RustNet bridges the gap between `ss`/`iftop` and Wireshark. It passively monitors live TCP, UDP, and QUIC connections on Linux, macOS, Windows, and FreeBSD with kernel-level process attribution, deep protocol inspection, and post-init sandboxing — working cleanly over SSH without sending a single probe packet on the wire.
 
 <p align="center">
   <img src="./assets/rustnet.gif" alt="RustNet demo" width="800">
 </p>
 
-## Highlights
+## Why RustNet?
 
-- Shows connection state, traffic, application protocol, and available process information in a terminal UI that works over SSH.
-- Identifies protocols such as HTTP, TLS/SNI, DNS, SSH, and QUIC through packet inspection.
-- Filters connections by process, address, port, protocol, and more.
-- Streams versioned JSON snapshots (including incremental deltas and passive findings) in headless mode for scripts and monitoring.
-- Shows host sockets, passive DNS analytics, TCP handshake health, and diagnostic findings.
-- Exports captures as PCAP or PCAPNG with best-effort annotations for analysis in Wireshark.
-- Reduces privileges after startup and uses platform sandboxing where supported.
+- **Process & container attribution:** Matches connections to processes (even short-lived ones) using Linux eBPF (`fentry`/`fexit` and `kprobe`), macOS PKTAP, Windows ETW/IP Helper, and FreeBSD `sockstat` — plus Docker, Podman, LXC, and Kubernetes pod/namespace attribution without daemon sockets.
+- **Built-in passive diagnostics:** Spots failed TCP handshakes, resets, zero-window stalls, DNS failures and timeouts, plaintext HTTP 4xx/5xx errors, and legacy/cleartext protocols in one expandable **Health & Host** view.
+- **Deep protocol visibility & instant filtering:** Inspects HTTP, HTTPS/TLS (SNI/ALPN), QUIC, DNS, SSH, MySQL, Redis, PostgreSQL, WireGuard, OpenVPN, MQTT, and 802.1Q VLANs. Filter live with vim/fzf-style queries (`process:`, `sni:`, `port:`, `state:`, `container:`, `/regex/`).
+- **Strictly passive & sandboxed:** Sends zero active probes, drops root and capture capabilities after initialization, and applies Linux Landlock, macOS Seatbelt, or Windows Job Object sandboxing.
+- **Scriptable headless mode & Wireshark exports:** Stream versioned JSON/JSONL deltas (`--headless`) for automation or separate unprivileged metrics exporters, and export PCAP or annotated PCAPNG captures.
+- **Shipped in official repositories:** Packaged in **Homebrew Core**, **Arch Linux `extra`**, **Void Linux**, **Alpine `community`**, **Nixpkgs**, **WinGet**, and **Scoop Main**, alongside portable static Linux binaries.
 
-See the [usage guide](USAGE.md), [architecture guide](ARCHITECTURE.md), and [security guide](SECURITY.md) for feature details.
+## Install
 
-Since v1.7.0, RustNet requires trusted directories for Unix output files and creates diagnostic logs exclusively.
+RustNet is available in official distribution and package repositories as well as prebuilt binaries:
 
-v1.7.0 fixes ARM DEB compatibility with older glibc and Debian 13's time64 libraries. See the [installation guide](INSTALL.md#debianubuntu-deb-packages) for supported distributions; v1.6.0 assets do not include these fixes.
+| Platform / Repository | Command |
+| --- | --- |
+| macOS / Linux (**Homebrew Core**) | `brew install rustnet` |
+| Arch Linux (**official `extra` repo**) | `sudo pacman -S rustnet` |
+| Void Linux (**official XBPS repo**) | `sudo xbps-install -S rustnet` |
+| Alpine Linux (**`edge/community`**) | `apk add rustnet` |
+| Nix / NixOS (**Nixpkgs**) | `nix-shell -p rustnet` |
+| Ubuntu 22.04+ / Linux Mint 21+ (PPA) | `sudo add-apt-repository ppa:domcyrus/rustnet`<br>`sudo apt update && sudo apt install rustnet` |
+| Fedora 43+ (COPR) | `sudo dnf copr enable domcyrus/rustnet`<br>`sudo dnf install rustnet` |
+| Windows (**WinGet**) | `winget install --id domcyrus.RustNet --exact --source winget` |
+| Windows (**Scoop Main** / **Chocolatey**) | `scoop install rustnet` or `choco install rustnet` |
+| Cargo (**prebuilt binary** / source) | `cargo binstall rustnet-monitor` or `cargo install rustnet-monitor` |
+
+Windows also requires [Npcap](https://npcap.com) (default settings are supported since v1.7.0). For static Linux musl binaries, `.deb`/`.rpm`, openSUSE, Pop!_OS, FreeBSD, Docker, Android (Termux), and source builds, see the [installation guide](INSTALL.md).
+
+## Quick Start
+
+Packet capture requires platform-specific permissions. After configuring permissions for your OS, start the TUI:
+
+```bash
+# Linux (after granting capabilities with setcap, or with sudo):
+rustnet
+
+# macOS (sudo enables PKTAP process metadata; root is dropped after init):
+sudo rustnet
+```
+
+On macOS, configuring BPF access also allows running without `sudo` (falling back to `lsof` for process attribution). See [INSTALL.md](INSTALL.md#permissions-setup) for Linux capabilities, macOS BPF setup, and troubleshooting.
+
+**Key shortcuts:** `/` to filter connections, `Enter` to inspect details, `a` to group by process, `t` to toggle history, `h` for help, and `q` to quit. See [USAGE.md](USAGE.md) for all controls, filters, headless streaming, and capture exports.
 
 ## Screenshots
 
@@ -72,43 +88,23 @@ v1.7.0 fixes ARM DEB compatibility with older glibc and Debian 13's time64 libra
   </tr>
 </table>
 
-## Other installation methods
-
-| Platform | Command |
-| --- | --- |
-| Ubuntu 22.04+ / Linux Mint 21+ | `sudo add-apt-repository ppa:domcyrus/rustnet`<br>`sudo apt update && sudo apt install rustnet` |
-| Fedora 43+ | `sudo dnf copr enable domcyrus/rustnet`<br>`sudo dnf install rustnet` |
-| Arch Linux | `sudo pacman -S rustnet` |
-| Alpine Linux (edge/community) | `apk add rustnet` |
-| Windows (WinGet) | `winget install --id domcyrus.RustNet --exact --source winget` |
-| Windows (Chocolatey / Scoop) | `choco install rustnet` or `scoop install rustnet` |
-| Cargo | [Prebuilt binary or source install](INSTALL.md#install-via-cargo) |
-| Nix / NixOS | `nix-shell -p rustnet` |
-
-Windows also requires [Npcap](https://npcap.com). Default settings are supported since v1.7.0; v1.6.0 requires "WinPcap API compatible mode". For openSUSE, Pop!_OS, FreeBSD, Docker, and source builds, see the [installation guide](INSTALL.md).
-
-## Run
-
-On Linux, after configuring capabilities:
-
-```bash
-rustnet
-```
-
-On macOS, PKTAP requires `sudo`. With BPF access configured, RustNet can run without it but uses `lsof` for process detection.
-
-Press `/` to filter connections, `Enter` to inspect one, and `q` to quit. See the [usage guide](USAGE.md) for interface selection, options, controls, filters, and exports.
-
 ## Documentation
 
-- [QUIC inspection](QUIC.md): handshake storage and library compatibility (available since v1.7.0).
-- [Installation](INSTALL.md): platforms, permissions, and troubleshooting
-- [Usage](USAGE.md): controls, filtering, automation, and capture exports
+- [Installation](INSTALL.md): platforms, permissions, static binaries, and troubleshooting
+- [Usage](USAGE.md): controls, filtering, headless automation, and capture exports
 - [Security](SECURITY.md): sandboxing and privilege management
 - [Architecture](ARCHITECTURE.md): platform backends and performance
-- [Kubernetes and containers](KUBERNETES.md): attribution and capture exports
+- [Kubernetes and containers](KUBERNETES.md): pod/container attribution and capture exports
+- [QUIC inspection](QUIC.md): handshake storage and library compatibility (available since v1.7.0)
 - [Changelog](CHANGELOG.md): releases and upcoming changes
 - [Contributing](CONTRIBUTING.md): how to contribute
+
+### Release & compatibility notes
+
+- **Documentation version:** The demo GIF and screenshots show v1.8.0 (recorded with generated traffic in an isolated Linux environment using eBPF `fentry`/`fexit`). Guides linked from `main` may also describe [unreleased changes](CHANGELOG.md#unreleased). For an installed release, use the matching tag (e.g. [v1.8.0 documentation](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.md)) and check `rustnet --version` / `rustnet --help`.
+- **Unix output safety (v1.7.0+):** RustNet requires trusted directories for Unix output files and creates diagnostic logs exclusively.
+- **ARM DEB packages (v1.7.0+):** Fixes ARM DEB compatibility with older glibc and Debian 13's time64 libraries; see [INSTALL.md](INSTALL.md#debianubuntu-deb-packages).
+- **Windows Npcap (v1.7.0+):** Default Npcap settings are supported since v1.7.0; v1.6.0 requires "WinPcap API compatible mode".
 
 The `rustnet` binary is the supported product. Workspace crate APIs are internal and may change without compatibility shims.
 

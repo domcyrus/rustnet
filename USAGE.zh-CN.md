@@ -98,6 +98,9 @@ Options:
       --show-localhost                   显示 localhost 连接（覆盖默认过滤）
       --headless                         不启动交互式终端 UI
       --list-interfaces                  以 JSON 列出抓包接口并退出，不启动抓包
+      --doctor                           检查抓包权限、进程归属、沙箱和配置状态后退出（尚未发布，仅 main 分支）
+      --doctor-format <FORMAT>           环境诊断输出格式：text（默认）或 json
+                                         [默认：text]
       --stop-on-stdin-close              当控制端 stdin 管道关闭时停止无界面抓包
       --include-historic                 在无界面快照中包含保留的已关闭连接
       --headless-details <LEVEL>         无界面详细级别：basic 或 full（协议、健康状态与网络元数据）
@@ -137,6 +140,27 @@ Options:
 ```
 
 使用可选 `kubernetes` feature 编译的版本（包括官方 Docker 镜像）还会提供 `--kubernetes <MODE>`。详见下文的 [`--kubernetes`](#--kubernetes-mode-optional-feature)。
+
+### 环境诊断（`--doctor`）
+
+> **尚未发布（仅 `main` 分支）。**
+
+运行 `rustnet --doctor` 可在不启动实时抓包的情况下，检查当前主机的抓包权限、接口选择、进程归属方式（`eBPF`/`PKTAP`/`ETW`/`sockstat`）、平台沙箱（包括 `--sandbox-strict`）、`config.toml` 以及可选的 GeoIP 数据库状态：
+
+```bash
+# 人类可读的环境报告
+rustnet --doctor
+
+# 机器可读的 JSON 报告（适用于脚本或问题反馈）
+rustnet --doctor --doctor-format json
+
+# 针对指定接口或选项组合进行检查
+rustnet --doctor -i eth0
+```
+
+`--doctor` 与 `--headless`、`--list-interfaces` 互斥，遵循 `--no-color` 与 `NO_COLOR`，且不会修改系统权限或启动实时抓包。
+
+退出码 0 表示抓包已就绪，1 表示存在阻塞项。在 Windows 上，Npcap 可以列出当前用户无权打开的适配器。如果其他检查通过，退出码为 2，JSON 中的 `ready` 为 `false`，抓包权限状态为 `unverified`。在该适配器上启动抓包即可确认权限。
 
 ### 无界面模式<a id="headless-mode"></a>
 

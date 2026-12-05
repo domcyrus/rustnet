@@ -16,41 +16,57 @@
 
 <p align="center"><a href="README.md">English</a> | <strong>简体中文</strong> | <a href="README.ja.md">日本語</a></p>
 
-RustNet 是一款终端网络监控工具，可实时显示 TCP、UDP 和 QUIC 连接，并在可获取时显示其所属进程。支持 Linux、macOS、Windows 和 FreeBSD。
+**直接在终端里看清哪些应用正在联网、流量去往何处，以及连接何时出现异常。**
 
-## 安装
-
-在 macOS 或 Linux 上使用 Homebrew：
-
-```bash
-brew install rustnet
-```
-
-抓包需要按平台配置权限。Linux capabilities、macOS 的 PKTAP 和 BPF 访问权限、其他包管理器及故障排查见[安装指南](INSTALL.zh-CN.md)。
-
-> **发布状态：** 下文的功能亮点、GIF 和截图均对应 v1.8.0。录制使用隔离 Linux 环境中生成的流量，并通过 eBPF fentry/fexit 识别进程。`main` 分支链接的指南还可能介绍[尚未发布的变更](CHANGELOG.md#unreleased)。使用已发布版本时，请参阅 [v1.8.0 文档](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.zh-CN.md)，并运行 `rustnet --version` 和 `rustnet --help` 确认版本及选项。
-
-## 演示
+RustNet 填补了 `ss`/`iftop` 与 Wireshark 之间的空白。它在 Linux、macOS、Windows 和 FreeBSD 上以纯被动方式监控实时 TCP、UDP 和 QUIC 连接，提供内核级进程归属、深度协议识别与启动后沙箱隔离——支持在 SSH 会话中流畅运行，且不会向网络发送任何主动探测包。
 
 <p align="center">
   <img src="./assets/rustnet.gif" alt="RustNet 演示" width="800">
 </p>
 
-## 功能亮点
+## 为什么选择 RustNet？
 
-- 在可通过 SSH 使用的终端界面中，显示连接状态、流量、应用层协议及可获取的进程信息。
-- 通过数据包检测识别 HTTP、TLS/SNI、DNS、SSH、QUIC 等协议。
-- 按进程、地址、端口、协议等条件过滤连接。
-- 在无界面模式下流式输出带版本号的 JSON 快照（支持增量更新和被动诊断发现），供脚本与监控使用。
-- 显示主机 socket、被动 DNS 分析、TCP 握手健康状况和被动诊断发现。
-- 导出 PCAP 或带尽力而为注释的 PCAPNG，供 Wireshark 分析。
-- 启动后降低权限，并在支持的平台上启用沙箱。
+- **内核级进程与容器归属：** 通过 Linux eBPF（`fentry`/`fexit` 与 `kprobe`）、macOS PKTAP、Windows ETW/IP Helper 和 FreeBSD `sockstat` 将连接关联到具体进程（包括短生命周期进程），并支持无需守护进程 socket 的 Docker、Podman、LXC 与 Kubernetes Pod/命名空间归属。
+- **内置被动诊断：** 在可展开的 **Health & Host** 视图中自动发现失败的 TCP 握手、连接重置、零窗口阻塞、DNS 故障与超时、明文 HTTP 4xx/5xx 错误以及过时/明文协议。
+- **深度协议识别与实时过滤：** 识别 HTTP、HTTPS/TLS（SNI/ALPN）、QUIC、DNS、SSH、MySQL、Redis、PostgreSQL、WireGuard、OpenVPN、MQTT 以及 802.1Q VLAN，支持 vim/fzf 风格的实时查询过滤（`process:`、`sni:`、`port:`、`state:`、`container:`、`/regex/`）。
+- **纯被动观测与纵深沙箱：** 不发送任何主动探测流量；启动完成后立即放弃 root 和抓包权限，并启用 Linux Landlock、macOS Seatbelt 或 Windows Job Object 沙箱。
+- **可脚本化的无界面模式与 Wireshark 导出：** 通过 `--headless` 流式输出带版本号的 JSON/JSONL 增量快照（便于脚本处理或对接独立的非特权指标导出器），并支持导出 PCAP 或带注释的 PCAPNG 文件。
+- **官方软件源广泛收录：** 已进入 **Homebrew Core**、**Arch Linux `extra` 官方仓库**、**Void Linux 官方仓库**、**Alpine `community`**、**Nixpkgs**、**WinGet** 和 **Scoop Main**，同时提供可移植的 Linux 静态二进制包。
 
-功能详情见[使用指南](USAGE.zh-CN.md)、[架构指南](ARCHITECTURE.zh-CN.md)和[安全指南](SECURITY.zh-CN.md)。
+## 安装
 
-自 v1.7.0 起，RustNet 在 Unix 上要求输出目录可信，并以独占方式创建诊断日志。
+RustNet 已收录于多个官方发行版和包管理器仓库，并提供预编译二进制文件：
 
-v1.7.0 修复了 ARM DEB 与旧版 glibc 及 Debian 13 time64 库的兼容性。支持的发行版请参阅[安装指南](INSTALL.zh-CN.md#debianubuntu-deb-packages)；v1.6.0 发布文件不包含这些修复。
+| 平台 / 软件源 | 命令 |
+| --- | --- |
+| macOS / Linux（**Homebrew Core**） | `brew install rustnet` |
+| Arch Linux（**官方 `extra` 仓库**） | `sudo pacman -S rustnet` |
+| Void Linux（**官方 XBPS 仓库**） | `sudo xbps-install -S rustnet` |
+| Alpine Linux（**`edge/community`**） | `apk add rustnet` |
+| Nix / NixOS（**Nixpkgs**） | `nix-shell -p rustnet` |
+| Ubuntu 22.04+ / Linux Mint 21+（PPA） | `sudo add-apt-repository ppa:domcyrus/rustnet`<br>`sudo apt update && sudo apt install rustnet` |
+| Fedora 43+（COPR） | `sudo dnf copr enable domcyrus/rustnet`<br>`sudo dnf install rustnet` |
+| Windows（**WinGet**） | `winget install --id domcyrus.RustNet --exact --source winget` |
+| Windows（**Scoop Main** / **Chocolatey**） | `scoop install rustnet` 或 `choco install rustnet` |
+| Cargo（**预编译程序** / 源码构建） | `cargo binstall rustnet-monitor` 或 `cargo install rustnet-monitor` |
+
+Windows 还需要安装 [Npcap](https://npcap.com)（自 v1.7.0 起支持默认设置）。Linux 静态 musl 二进制文件、`.deb`/`.rpm`、openSUSE、Pop!_OS、FreeBSD、Docker、Android（Termux）及源码构建说明见[安装指南](INSTALL.zh-CN.md)。
+
+## 快速开始
+
+抓包需要按平台配置权限。完成对应平台的权限配置后，启动终端界面：
+
+```bash
+# Linux（使用 setcap 配置 capabilities 后，或使用 sudo）：
+rustnet
+
+# macOS（使用 sudo 启用 PKTAP 进程元数据；初始化后会自动降权）：
+sudo rustnet
+```
+
+在 macOS 上配置 BPF 访问权限后也可不使用 `sudo` 运行（此时会回退到 `lsof` 检测进程）。Linux capabilities、macOS BPF 配置及故障排查详见[安装指南](INSTALL.zh-CN.md#permissions-setup)。
+
+**常用快捷键：** 按 `/` 过滤连接，按 `Enter` 查看详情，按 `a` 按进程分组，按 `t` 切换历史连接，按 `h` 查看帮助，按 `q` 退出。完整控制键、过滤器、无界面流式输出和抓包导出见[使用指南](USAGE.zh-CN.md)。
 
 ## 截图
 
@@ -72,43 +88,23 @@ v1.7.0 修复了 ARM DEB 与旧版 glibc 及 Debian 13 time64 库的兼容性。
   </tr>
 </table>
 
-## 其他安装方式
-
-| 平台 | 命令 |
-| --- | --- |
-| Ubuntu 22.04+ / Linux Mint 21+ | `sudo add-apt-repository ppa:domcyrus/rustnet`<br>`sudo apt update && sudo apt install rustnet` |
-| Fedora 43+ | `sudo dnf copr enable domcyrus/rustnet`<br>`sudo dnf install rustnet` |
-| Arch Linux | `sudo pacman -S rustnet` |
-| Alpine Linux (edge/community) | `apk add rustnet` |
-| Windows (WinGet) | `winget install --id domcyrus.RustNet --exact --source winget` |
-| Windows (Chocolatey / Scoop) | `choco install rustnet` 或 `scoop install rustnet` |
-| Cargo | [安装预编译程序或从源码安装](INSTALL.zh-CN.md#install-via-cargo) |
-| Nix / NixOS | `nix-shell -p rustnet` |
-
-Windows 还需要安装 [Npcap](https://npcap.com)。自 v1.7.0 起支持默认设置；v1.6.0 需要启用“WinPcap API compatible mode”。openSUSE、Pop!_OS、FreeBSD、Docker 和源码构建的说明见[安装指南](INSTALL.zh-CN.md)。
-
-## 运行
-
-在 Linux 上配置好 capabilities 后：
-
-```bash
-rustnet
-```
-
-在 macOS 上，使用 PKTAP 需要 `sudo`。配置 BPF 访问权限后也可不使用 sudo 运行，但 RustNet 会通过 `lsof` 检测进程。
-
-按 `/` 过滤连接，按 `Enter` 查看详情，按 `q` 退出。接口选择、其他选项、键盘操作、过滤和导出方法见[使用指南](USAGE.zh-CN.md)。
-
 ## 文档
 
-- [QUIC 检查](QUIC.zh-CN.md)：握手存储及库兼容性（自 v1.7.0 起可用）。
-- [安装](INSTALL.zh-CN.md)：平台支持、权限配置与故障排查
-- [使用](USAGE.zh-CN.md)：操作、过滤、自动化与抓包导出
+- [安装](INSTALL.zh-CN.md)：平台支持、权限配置、静态二进制与故障排查
+- [使用](USAGE.zh-CN.md)：操作、过滤、无界面自动化与抓包导出
 - [安全](SECURITY.zh-CN.md)：沙箱与权限管理
 - [架构](ARCHITECTURE.zh-CN.md)：各平台后端与性能
-- [Kubernetes 与容器](KUBERNETES.zh-CN.md)：归属识别与抓包导出
+- [Kubernetes 与容器](KUBERNETES.zh-CN.md)：Pod/容器归属识别与抓包导出
+- [QUIC 检查](QUIC.zh-CN.md)：握手存储及库兼容性（自 v1.7.0 起可用）
 - [更新日志](CHANGELOG.md)：已发布和即将发布的变更
 - [参与贡献](CONTRIBUTING.zh-CN.md)：贡献指南
+
+### 发布与兼容性说明
+
+- **文档版本：** 演示 GIF 和截图均对应 v1.8.0（录制使用隔离 Linux 环境中生成的流量，并通过 eBPF `fentry`/`fexit` 识别进程）。`main` 分支链接的指南可能包含[尚未发布的变更](CHANGELOG.md#unreleased)。使用已发布版本时，请参阅对应标签文档（如 [v1.8.0 文档](https://github.com/domcyrus/rustnet/blob/v1.8.0/README.zh-CN.md)），并运行 `rustnet --version` 与 `rustnet --help` 确认选项。
+- **Unix 输出安全（v1.7.0+）：** RustNet 在 Unix 上要求输出目录可信，并以独占方式创建诊断日志。
+- **ARM DEB 软件包（v1.7.0+）：** 修复了 ARM DEB 与旧版 glibc 及 Debian 13 time64 库的兼容性；详见[安装指南](INSTALL.zh-CN.md#debianubuntu-deb-packages)。
+- **Windows Npcap（v1.7.0+）：** 自 v1.7.0 起支持 Npcap 默认设置；v1.6.0 需要启用“WinPcap API compatible mode”。
 
 受支持的产品是 `rustnet` 可执行程序。工作区 crate 的 API 属于内部接口，变更时不保证兼容，也不保留兼容层。
 

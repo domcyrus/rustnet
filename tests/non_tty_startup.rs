@@ -268,3 +268,119 @@ fn interface_inventory_is_json_without_a_terminal_or_capture_privileges() {
         assert!(interface["addresses"].is_array());
     }
 }
+
+#[test]
+fn doctor_runs_without_a_terminal_and_emits_valid_json() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rustnet"))
+        .args(["--doctor", "--doctor-format", "json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("rustnet --doctor should start");
+
+    assert!(
+        output.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.stdout.contains(&0x1b));
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("doctor json output should parse cleanly");
+    assert_eq!(report["ready"].as_bool(), Some(output.status.success()));
+    assert!(report["checks"].as_array().is_some_and(|c| !c.is_empty()));
+}
+
+#[test]
+fn doctor_validates_the_selected_geoip_databases() {
+    let directory = scratch_dir::ScratchDir::new("doctor", "geoip");
+    std::fs::write(directory.path().join("GeoLite2-Country.mmdb"), []).unwrap();
+    for args in [vec![], vec!["--geoip-asn", "missing.mmdb"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustnet"))
+            .args(["--doctor", "--doctor-format", "json"])
+            .args(&args)
+            .current_dir(directory.path())
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let geoip = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "geoip")
+            .unwrap();
+        assert_eq!(geoip["status"], "warn");
+        let details = geoip["details"].to_string();
+        if args.is_empty() {
+            assert!(details.contains("GeoLite2-Country.mmdb"));
+            assert!(details.contains("metadata"));
+        } else {
+            assert!(details.contains("missing.mmdb"));
+            assert!(!details.contains("GeoLite2-Country.mmdb"));
+        }
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), feature = "kubernetes"))]
+#[test]
+fn pod_environment_cannot_enable_linux_attribution_on_other_platforms() {
+    for mode in ["auto", "on", "off"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rustnet"))
+            .args(["--doctor", "--doctor-format", "json", "--kubernetes", mode])
+            .env("KUBERNETES_SERVICE_HOST", "127.0.0.1")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let check = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "kubernetes")
+            .unwrap();
+        let summary = check["summary"].as_str().unwrap();
+        if mode == "off" {
+            assert!(summary.contains("Disabled"));
+        } else {
+            assert!(summary.contains("requires Linux"));
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn doctor_reports_not_ready_and_exits_nonzero_for_missing_interface() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rustnet"))
+        .args([
+            "--doctor",
+            "--doctor-format",
+            "json",
+            "-i",
+            "rustnet_nonexistent_iface_999",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("rustnet --doctor should start");
+
+    assert!(
+        !output.status.success(),
+        "missing requested interface must make --doctor exit nonzero"
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("doctor json output should parse cleanly");
+    assert_eq!(report["ready"].as_bool(), Some(false));
+    let iface_check = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "capture_interface")
+        .expect("capture_interface check should be present");
+    assert_eq!(iface_check["status"], "fail");
+}
