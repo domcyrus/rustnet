@@ -16,7 +16,7 @@
 
 <p align="center"><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a></p>
 
-**See which apps are talking to the internet, where your traffic goes, and when connections break — right in your terminal.**
+**See which apps are talking to the internet, where your traffic goes, and when connections break, all from your terminal.**
 
 RustNet bridges the gap between `ss`/`iftop` and Wireshark. It passively monitors live TCP, UDP, and QUIC connections on Linux, macOS, Windows, and FreeBSD with kernel-level process attribution, deep protocol inspection, and post-init sandboxing — working cleanly over SSH without sending a single probe packet on the wire.
 
