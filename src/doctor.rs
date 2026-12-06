@@ -15,7 +15,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(any(test, target_os = "linux"))]
-use crate::network::privileges::CAP_NET_RAW;
+use crate::network::privileges::{CAP_NET_RAW, CONTAINER_CAPTURE_HINT};
 #[cfg(target_os = "linux")]
 use crate::network::privileges::is_running_in_container;
 
@@ -474,11 +474,7 @@ fn evaluate_linux_capture_privileges(
 
     if is_root {
         if in_container {
-            hints.push(
-                "If running in Docker/Kubernetes, add capabilities:\n  \
-                 --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON --net=host --pid=host"
-                    .to_string(),
-            );
+            hints.push(CONTAINER_CAPTURE_HINT.to_string());
         } else {
             hints.push(
                 "Grant CAP_NET_RAW in the process capability set (UID 0 alone is not sufficient when capabilities are dropped)"
@@ -510,11 +506,7 @@ fn evaluate_linux_capture_privileges(
             "Set capabilities (packet capture only, no eBPF): sudo setcap 'cap_net_raw+eip' {exe_hint}"
         ));
         if in_container {
-            hints.push(
-                "If running in Docker, add these flags:\n  \
-                 --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON --net=host --pid=host"
-                    .to_string(),
-            );
+            hints.push(CONTAINER_CAPTURE_HINT.to_string());
         }
         DoctorCheck {
             id: "capture_privileges",

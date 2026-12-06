@@ -117,6 +117,10 @@ pub fn check_packet_capture_privileges() -> Result<PrivilegeStatus> {
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) const CAP_NET_RAW: u64 = 13;
 
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) const CONTAINER_CAPTURE_HINT: &str =
+    "For Docker, add --cap-add=NET_RAW. For Kubernetes, add NET_RAW to the container's securityContext.capabilities.add list.";
+
 /// Parse the hexadecimal `CapEff` bitmask from Linux `/proc/self/status` contents.
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) fn parse_cap_eff_from_status(status: &str) -> Option<u64> {
@@ -150,12 +154,7 @@ fn evaluate_linux_privileges(is_root: bool, cap_value: u64, in_container: bool) 
                 .to_string(),
         ];
         let instructions = if in_container {
-            vec![
-                "If running in Docker/Kubernetes, add capabilities:\n  \
-                 --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON \
-                 --net=host --pid=host"
-                    .to_string(),
-            ]
+            vec![CONTAINER_CAPTURE_HINT.to_string()]
         } else {
             vec![
                 "Grant CAP_NET_RAW in the process capability set (UID 0 alone is not sufficient when capabilities are dropped)"
@@ -173,12 +172,7 @@ fn evaluate_linux_privileges(is_root: bool, cap_value: u64, in_container: bool) 
     ];
 
     if in_container {
-        instructions.push(
-            "If running in Docker, add these flags:\n  \
-             --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON \
-             --net=host --pid=host"
-                .to_string(),
-        );
+        instructions.push(CONTAINER_CAPTURE_HINT.to_string());
     }
 
     PrivilegeStatus::insufficient(missing, instructions)
