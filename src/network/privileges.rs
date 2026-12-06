@@ -118,8 +118,7 @@ pub fn check_packet_capture_privileges() -> Result<PrivilegeStatus> {
 pub(crate) const CAP_NET_RAW: u64 = 13;
 
 #[cfg(any(test, target_os = "linux"))]
-pub(crate) const CONTAINER_CAPTURE_HINT: &str =
-    "For Docker, add --cap-add=NET_RAW. For Kubernetes, add NET_RAW to the container's securityContext.capabilities.add list.";
+pub(crate) const CONTAINER_CAPTURE_HINT: &str = "For Docker, add --cap-add=NET_RAW. For Kubernetes, add NET_RAW to the container's securityContext.capabilities.add list.";
 
 /// Parse the hexadecimal `CapEff` bitmask from Linux `/proc/self/status` contents.
 #[cfg(any(test, target_os = "linux"))]

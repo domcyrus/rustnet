@@ -14,10 +14,10 @@ use std::path::Path;
 #[cfg(target_os = "freebsd")]
 use std::path::PathBuf;
 
-#[cfg(any(test, target_os = "linux"))]
-use crate::network::privileges::{CAP_NET_RAW, CONTAINER_CAPTURE_HINT};
 #[cfg(target_os = "linux")]
 use crate::network::privileges::is_running_in_container;
+#[cfg(any(test, target_os = "linux"))]
+use crate::network::privileges::{CAP_NET_RAW, CONTAINER_CAPTURE_HINT};
 
 #[cfg(any(test, target_os = "linux"))]
 const CAP_SETGID: u64 = 6;
