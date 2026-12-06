@@ -14,12 +14,15 @@ use std::path::Path;
 #[cfg(target_os = "freebsd")]
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+use crate::network::privileges::is_running_in_container;
+#[cfg(any(test, target_os = "linux"))]
+use crate::network::privileges::{CAP_NET_RAW, CONTAINER_CAPTURE_HINT};
+
 #[cfg(any(test, target_os = "linux"))]
 const CAP_SETGID: u64 = 6;
 #[cfg(any(test, target_os = "linux"))]
 const CAP_SETUID: u64 = 7;
-#[cfg(any(test, target_os = "linux"))]
-const CAP_NET_RAW: u64 = 13;
 #[cfg(any(test, target_os = "linux"))]
 const CAP_SYS_ADMIN: u64 = 21;
 #[cfg(any(test, target_os = "linux"))]
@@ -471,11 +474,7 @@ fn evaluate_linux_capture_privileges(
 
     if is_root {
         if in_container {
-            hints.push(
-                "If running in Docker/Kubernetes, add capabilities:\n  \
-                 --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON --net=host --pid=host"
-                    .to_string(),
-            );
+            hints.push(CONTAINER_CAPTURE_HINT.to_string());
         } else {
             hints.push(
                 "Grant CAP_NET_RAW in the process capability set (UID 0 alone is not sufficient when capabilities are dropped)"
@@ -507,11 +506,7 @@ fn evaluate_linux_capture_privileges(
             "Set capabilities (packet capture only, no eBPF): sudo setcap 'cap_net_raw+eip' {exe_hint}"
         ));
         if in_container {
-            hints.push(
-                "If running in Docker, add these flags:\n  \
-                 --cap-add=NET_RAW --cap-add=BPF --cap-add=PERFMON --net=host --pid=host"
-                    .to_string(),
-            );
+            hints.push(CONTAINER_CAPTURE_HINT.to_string());
         }
         DoctorCheck {
             id: "capture_privileges",
@@ -1694,27 +1689,8 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn is_running_in_container() -> bool {
-    if std::fs::metadata("/.dockerenv").is_ok() {
-        return true;
-    }
-    std::fs::read_to_string("/proc/self/cgroup")
-        .is_ok_and(|c| c.contains("docker") || c.contains("kubepods") || c.contains("lxc"))
-}
-
-#[cfg(target_os = "linux")]
 fn read_linux_cap_eff() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    parse_cap_eff_from_status(&status)
-}
-
-#[cfg(any(test, target_os = "linux"))]
-fn parse_cap_eff_from_status(status: &str) -> Option<u64> {
-    status
-        .lines()
-        .find(|line| line.starts_with("CapEff:"))
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+    network::privileges::read_linux_cap_eff().ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -1833,7 +1809,8 @@ mod tests {
     #[test]
     fn parse_cap_eff_extracts_hex_capability_mask() {
         let status = "Name:\trustnet\nCapPrm:\t0000000000002000\nCapEff:\t000000c000002000\n";
-        let mask = parse_cap_eff_from_status(status).expect("CapEff should parse");
+        let mask =
+            network::privileges::parse_cap_eff_from_status(status).expect("CapEff should parse");
         assert!(cap_is_set(mask, CAP_NET_RAW));
         assert!(cap_is_set(mask, CAP_PERFMON));
         assert!(cap_is_set(mask, CAP_BPF));
