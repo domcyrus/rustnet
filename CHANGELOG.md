@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+
 ### Added
 - Add `--doctor` (with `--doctor-format text|json`) to perform a read-only check of packet capture privileges, interface selection, process attribution (`eBPF`/`PKTAP`/`ETW`/`sockstat`), platform sandboxing, `config.toml`, and optional GeoIP/Kubernetes setup without opening a live capture
 - Add a `w` shortcut on the Graph and Details tabs to toggle scrolling traffic and lifecycle waves between `60s` (default) and zoomed `30s` windows with independent per-window vertical scaling, plus `[view] graph_window` (`"60s"` or `"30s"`) in `config.toml` (#776)

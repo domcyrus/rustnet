@@ -89,7 +89,7 @@ simplelog = "0.12"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing"] }
 ratatui = { version = "0.30", features = ["all-widgets", "unstable-rendered-line-info"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = { version = "1.0", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 toml = "1.1"
 # Note: dns-lookup, ring, aes, flate2, and maxminddb moved to rustnet-core,
 # which is the only place they are used. They are re-exported transitively
