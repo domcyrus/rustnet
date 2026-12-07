@@ -114,11 +114,14 @@ pub(crate) fn analyze_tcp_packet(
         });
     }
 
-    // 2. Check for TLS/HTTPS (port 443, TLS handshake, or cleartext TLS alert)
-    if (local_port == PORT_HTTPS
-        || remote_port == PORT_HTTPS
-        || https::is_tls_handshake(payload)
-        || https::is_tls_alert(payload))
+    // 2. Check for TLS/HTTPS (port 443, TLS handshake, or cleartext TLS alert).
+    //    SSH and OpenVPN are often run on port 443 to get through firewalls.
+    //    SSH packets and OpenVPN hard resets have signatures of their own, so
+    //    leave those to the checks below rather than call them HTTPS by port.
+    if (https::is_tls_handshake(payload)
+        || https::is_tls_alert(payload)
+        || ((local_port == PORT_HTTPS || remote_port == PORT_HTTPS)
+            && !is_ssh_or_openvpn_signature(payload)))
         && let Some(tls_result) = https::analyze_https(payload)
     {
         return Some(DpiResult {
@@ -181,6 +184,12 @@ pub(crate) fn analyze_tcp_packet(
     // More protocols here...
 
     None
+}
+
+/// Whether a TCP payload is recognisably SSH (an identification string or a
+/// binary packet) or an OpenVPN hard reset, whichever port it is on.
+fn is_ssh_or_openvpn_signature(payload: &[u8]) -> bool {
+    ssh::is_likely_ssh(payload) || openvpn::analyze_openvpn_tcp(payload, false).is_some()
 }
 
 /// Analyze a UDP packet payload
@@ -339,11 +348,17 @@ pub(crate) fn analyze_udp_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::types::{OpenVpnPacketType, WireGuardPacketType};
+    use crate::network::types::{OpenVpnPacketType, SshConnectionState, WireGuardPacketType};
 
     #[test]
     fn dispatches_ssh_signatures_on_standard_and_alternate_ports() {
-        for (local, remote) in [(50_000, 22), (22, 50_000), (50_000, 2222)] {
+        for (local, remote) in [
+            (50_000, 22),
+            (22, 50_000),
+            (50_000, 2222),
+            (50_000, PORT_HTTPS),
+            (PORT_HTTPS, 50_000),
+        ] {
             for outgoing in [false, true] {
                 let result =
                     analyze_tcp_packet(b"SSH-2.0-OpenSSH_8.9\r\n", local, remote, outgoing)
@@ -360,6 +375,16 @@ mod tests {
                     (!outgoing).then_some("OpenSSH_8.9")
                 );
                 assert!(analyze_tcp_packet(b"SSH", local, remote, outgoing).is_none());
+
+                // The key exchange that follows the banners.
+                let mut kexinit = vec![0, 0, 0, 100, 10, 20];
+                kexinit.resize(104, 0);
+                let result = analyze_tcp_packet(&kexinit, local, remote, outgoing)
+                    .expect("SSH packet should be classified");
+                let ApplicationProtocol::Ssh(info) = result.application else {
+                    panic!("expected SSH KEXINIT on {local}:{remote}");
+                };
+                assert_eq!(info.connection_state, SshConnectionState::KeyExchange);
             }
         }
     }
@@ -443,11 +468,26 @@ mod tests {
         frame.extend_from_slice(&14u16.to_be_bytes());
         frame.extend_from_slice(&packet);
 
-        let result = analyze_tcp_packet(&frame, 50_000, PORT_OPENVPN, true).unwrap();
-        assert!(matches!(
-            result.application,
-            ApplicationProtocol::OpenVpn(_)
-        ));
+        // OpenVPN is often run on the HTTPS port as well.
+        for port in [PORT_OPENVPN, PORT_HTTPS] {
+            let result = analyze_tcp_packet(&frame, 50_000, port, true).unwrap();
+            assert!(matches!(
+                result.application,
+                ApplicationProtocol::OpenVpn(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn other_payloads_on_https_port_stay_https() {
+        // A TLS application data record, and bytes from the middle of one.
+        for payload in [
+            &[0x17, 0x03, 0x03, 0x00, 0x05, 1, 2, 3, 4, 5][..],
+            &[0x9c; 32][..],
+        ] {
+            let result = analyze_tcp_packet(payload, 50_000, PORT_HTTPS, true).unwrap();
+            assert!(matches!(result.application, ApplicationProtocol::Https(_)));
+        }
     }
 
     #[test]
