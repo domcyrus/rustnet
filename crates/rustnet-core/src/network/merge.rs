@@ -30,7 +30,10 @@ fn update_tcp_state(current_state: TcpState, flags: &TcpFlags, is_outgoing: bool
         (TcpState::Unknown, true, false, false, false) if !is_outgoing => TcpState::SynReceived,
         (TcpState::Unknown, true, false, false, false) if is_outgoing => TcpState::SynSent,
         (TcpState::SynSent, true, true, false, false) if !is_outgoing => TcpState::Established,
-        (TcpState::SynReceived, false, true, false, false) if is_outgoing => TcpState::Established,
+        // The peer's ACK of our SYN-ACK completes a passive open (RFC 9293
+        // §3.10.7.4). An ACK of ours shows it completed too, when the peer's
+        // ACK was not captured.
+        (TcpState::SynReceived, false, true, false, false) => TcpState::Established,
 
         // This might happen if we start parsing connections after the SYN-ACK
         (TcpState::Unknown, false, true, false, false) => TcpState::Established,
@@ -1506,6 +1509,37 @@ mod tests {
         };
         let new_state = update_tcp_state(TcpState::Established, &flags, true);
         assert_eq!(new_state, TcpState::Closed);
+    }
+
+    #[test]
+    fn test_tcp_passive_open_and_close() {
+        // A local listener: the peer connects, then closes first, with no
+        // data sent by this host in between.
+        let flags = |syn, ack, fin| TcpFlags {
+            syn,
+            ack,
+            fin,
+            rst: false,
+        };
+        let steps = [
+            (flags(true, false, false), false, TcpState::SynReceived),
+            (flags(true, true, false), true, TcpState::SynReceived),
+            // the peer's ACK of the SYN-ACK completes the handshake
+            (flags(false, true, false), false, TcpState::Established),
+            (flags(false, true, true), false, TcpState::CloseWait),
+            (flags(false, true, true), true, TcpState::LastAck),
+            (flags(false, true, false), false, TcpState::Closed),
+        ];
+        let mut state = TcpState::Unknown;
+        for (i, (flags, is_outgoing, expected)) in steps.iter().enumerate() {
+            state = update_tcp_state(state, flags, *is_outgoing);
+            assert_eq!(state, *expected, "step {i}");
+        }
+
+        // An ACK of ours also shows the handshake completed, when the peer's
+        // ACK was not captured.
+        let state = update_tcp_state(TcpState::SynReceived, &flags(false, true, false), true);
+        assert_eq!(state, TcpState::Established);
     }
 
     use crate::network::types::TcpAnalytics;
