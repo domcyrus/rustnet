@@ -16,9 +16,9 @@ Protocol              TCP                                             Startup Ve
 Status                Active (last seen <T> ago)                       Database              inventory                                       
 Local Address         192.168.1.10:50000                              Client App            psql                                            
 Remote Address        203.0.113.7:4433                                TLS Request           -                                               
-Scope                 DOCUMENTATION                                   SNI                   -                                               
-State                 ESTABLISHED                                     TLS Version           -                                               
-Process               proc                                                                                                                  
+Scope                 DOCUMENTATION                                   GSSAPI Request        -                                               
+State                 ESTABLISHED                                     SNI                   -                                               
+Process               proc                                            TLS Version           -                                               
 PID                   4242                                                                                                                  
 Service               -                                               Attributed Name       -                                               
 Observed VLANs        -                                               Attributed Via        -                                               

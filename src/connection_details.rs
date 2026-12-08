@@ -249,6 +249,11 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                         info.tls_requested.then(|| "Observed".to_string()),
                     ),
                     (
+                        "GSSAPI Request",
+                        info.gss_encryption_requested
+                            .then(|| "Observed".to_string()),
+                    ),
+                    (
                         "SNI",
                         info.tls_info.as_ref().and_then(|tls| tls.sni.clone()),
                     ),

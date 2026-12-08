@@ -1,4 +1,5 @@
-//! PostgreSQL protocol-3 startup and SSLRequest inspection. No query decoding.
+//! PostgreSQL protocol-3 startup, SSLRequest and GSSENCRequest inspection. No
+//! query decoding.
 
 use crate::network::types::PostgreSqlInfo;
 
@@ -12,6 +13,12 @@ pub(super) fn analyze_postgres(payload: &[u8]) -> Option<PostgreSqlInfo> {
     if length == 8 && version == 80_877_103 {
         return Some(PostgreSqlInfo {
             tls_requested: true,
+            ..Default::default()
+        });
+    }
+    if length == 8 && version == 80_877_104 {
+        return Some(PostgreSqlInfo {
+            gss_encryption_requested: true,
             ..Default::default()
         });
     }

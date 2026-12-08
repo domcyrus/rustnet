@@ -672,6 +672,7 @@ fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult) {
                     set_if_absent(&mut old.database, &new.database);
                     set_if_absent(&mut old.application_name, &new.application_name);
                     old.tls_requested |= new.tls_requested;
+                    old.gss_encryption_requested |= new.gss_encryption_requested;
                     merge_tls_info(&mut old.tls_info, &new.tls_info);
                 }
                 // Preserve the database identity after an observed plaintext
