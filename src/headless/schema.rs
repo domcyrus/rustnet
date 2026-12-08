@@ -1004,6 +1004,7 @@ mod tests {
                     alpn: vec!["h2".into()],
                     cipher_suite: Some(0x1301),
                     alert: None,
+                    ..TlsInfo::new()
                 }),
             }),
         });
@@ -1053,7 +1054,7 @@ mod tests {
             application: ApplicationProtocol::Https(HttpsInfo { tls_info: None }),
         });
         let value = serde_json::to_value(FullConnectionSnapshot::from_connection(&c)).unwrap();
-        assert_eq!(value["protocol_details"].as_array().unwrap().len(), 4);
+        assert_eq!(value["protocol_details"].as_array().unwrap().len(), 7);
         assert!(
             value["protocol_details"]
                 .as_array()

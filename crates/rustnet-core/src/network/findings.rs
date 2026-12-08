@@ -9,14 +9,15 @@ use std::net::SocketAddr;
 use std::time::SystemTime;
 
 use crate::network::dns_analytics::{DnsAnalyticsSnapshot, DnsHealth, DnsIssueKind};
+use crate::network::dpi::{CryptoGrade, NamedGroupKind};
 use crate::network::interface_stats::InterfaceErrorCounts;
 use crate::network::neighbors::NeighborChange;
 use crate::network::tcp_attempts::TcpAttemptSnapshot;
 use crate::network::time_window::TimeWindow;
 use crate::network::types::{
     ApplicationProtocol, Connection, ConnectionKey, DhcpMessageType, NetworkEventKind,
-    NetworkEventSnapshot, OpenVpnPacketType, Protocol, SnmpVersion, TlsAlertLevel, TlsInfo,
-    TlsVersion, WireGuardPacketType,
+    NetworkEventSnapshot, OpenVpnPacketType, Protocol, SnmpVersion, SshVersion, TlsAlertLevel,
+    TlsInfo, TlsVersion, WireGuardPacketType,
 };
 
 const MAX_OBSERVATIONS: usize = 32;
@@ -168,9 +169,9 @@ impl FindingId {
             },
             Self::TlsHealth => FindingSpec {
                 id: "tls_health",
-                title: "TLS alerts & legacy versions",
+                title: "TLS alerts & security",
                 category: Cat::Application,
-                hint: "Unencrypted TLS alerts pinpoint certificate, SNI, or version mismatches; upgrade legacy SSL 3.0 / TLS 1.0 / 1.1 endpoints.",
+                hint: "Inspect affected flows in Details for TLS alerts, weak or RFC 10015 deprecated ciphers (static RSA/DHE/CBC), missing TLS 1.2 EMS/EtM, downgrade canaries, or obsolete QUIC/PQ drafts.",
             },
             Self::HttpErrors => FindingSpec {
                 id: "http_errors",
@@ -194,7 +195,7 @@ impl FindingId {
                 id: "cleartext_protocols",
                 title: "Cleartext & legacy protocols",
                 category: Cat::Security,
-                hint: "Plaintext credentials or legacy management traffic were observed; migrate the owning process to TLS, SFTP/FTPS, or SNMPv3.",
+                hint: "Plaintext credentials or legacy/broken protocols were observed; migrate the owning process to TLS, SSH-2, SFTP/FTPS, or SNMPv3.",
             },
             Self::CaptureQuality => FindingSpec {
                 id: "capture_quality",
@@ -411,7 +412,7 @@ pub fn evaluate_extended_findings(
     let mut cleartext = FindingAcc::new(FindingId::CleartextProtocols);
 
     let (mut zw_flows, mut loss_flows, mut low_mss_flows) = (0usize, 0usize, 0usize);
-    let (mut tls_alerts, mut tls_legacy) = (0usize, 0usize);
+    let mut tls_counts = TlsFindingCounts::default();
     let (mut http_4xx, mut http_5xx) = (0usize, 0usize);
     let mut dhcp_errors = 0usize;
     let mut gateway_ips = HashSet::new();
@@ -427,8 +428,15 @@ pub fn evaluate_extended_findings(
             &mut loss_flows,
             &mut low_mss_flows,
         );
-        if let Some(t) = tls_info_of(conn) {
-            inspect_tls(conn, t, &mut tls, &mut tls_alerts, &mut tls_legacy);
+        let tls_info = tls_info_of(conn);
+        let quic_obsolete = match conn.dpi_info.as_ref().map(|d| &d.application) {
+            Some(ApplicationProtocol::Quic(q)) if q.is_obsolete_draft() => {
+                q.version_string.as_deref()
+            }
+            _ => None,
+        };
+        if tls_info.is_some() || quic_obsolete.is_some() {
+            inspect_tls(conn, tls_info, quic_obsolete, &mut tls, &mut tls_counts);
         }
         let Some(app) = conn.dpi_info.as_ref().map(|d| &d.application) else {
             continue;
@@ -521,6 +529,13 @@ pub fn evaluate_extended_findings(
                     || "SNMP v1/v2c plaintext community protocol",
                 );
             }
+            ApplicationProtocol::Ssh(s) if s.version == Some(SshVersion::V1) => {
+                cleartext.record_connection(
+                    FindingSeverity::Error,
+                    conn,
+                    || "SSH-1 broken legacy protocol",
+                );
+            }
             _ => {}
         }
     }
@@ -554,7 +569,13 @@ pub fn evaluate_extended_findings(
         (loss_flows, "loss/reordering"),
         (low_mss_flows, "low-MSS"),
     ]);
-    let tls_summary = join_counts(&[(tls_alerts, "TLS alerts"), (tls_legacy, "legacy TLS/SSL")]);
+    let tls_summary = join_counts(&[
+        (tls_counts.alerts, "TLS alerts"),
+        (tls_counts.legacy, "legacy TLS/SSL"),
+        (tls_counts.weak_ciphers, "weak/broken ciphers"),
+        (tls_counts.hardening, "hardening/downgrade"),
+        (tls_counts.quic_drafts, "obsolete QUIC drafts"),
+    ]);
     let http_summary = format!(
         "{} plaintext error flows",
         join_counts(&[(http_5xx, "5xx"), (http_4xx, "4xx")])
@@ -686,31 +707,78 @@ fn inspect_tcp_flow(
     }
 }
 
+#[derive(Default)]
+struct TlsFindingCounts {
+    alerts: usize,
+    legacy: usize,
+    weak_ciphers: usize,
+    hardening: usize,
+    quic_drafts: usize,
+}
+
 fn inspect_tls(
     conn: &Connection,
-    tls: &TlsInfo,
+    tls: Option<&TlsInfo>,
+    quic_obsolete_draft: Option<&str>,
     acc: &mut FindingAcc,
-    alerts: &mut usize,
-    legacy: &mut usize,
+    counts: &mut TlsFindingCounts,
 ) {
-    let alert = tls.alert.filter(|a| a.description != 0);
-    let legacy_version = tls.version.filter(|v| v.is_legacy());
     let mut sev = FindingSeverity::Muted;
 
+    let alert = tls.and_then(|t| t.alert).filter(|a| a.description != 0);
+    let legacy_version = tls.and_then(|t| t.version).filter(|v| v.is_legacy());
+    let cipher = tls
+        .and_then(|t| t.assess_cipher_suite())
+        .filter(|c| matches!(c.grade, CryptoGrade::Broken | CryptoGrade::Weak));
+    let downgrade = tls.is_some_and(TlsInfo::is_downgrade_detected);
+    let compression = tls
+        .and_then(|t| t.compression_method)
+        .is_some_and(|c| c != 0);
+    let missing_ems = tls.is_some_and(|t| {
+        t.version == Some(TlsVersion::Tls12) && t.extended_master_secret == Some(false)
+    });
+    let cbc_without_etm =
+        cipher.is_some_and(|c| c.is_cbc) && tls.is_some_and(|t| t.encrypt_then_mac == Some(false));
+    let weak_kex = tls
+        .filter(|t| t.key_exchange_from_server)
+        .and_then(TlsInfo::key_exchange_info)
+        .filter(|g| {
+            matches!(
+                g.kind,
+                NamedGroupKind::ObsoletePqDraft | NamedGroupKind::ClassicalLegacy
+            )
+        });
+
     if let Some(alert) = alert {
-        *alerts += 1;
+        counts.alerts += 1;
         sev.escalate(FindingSeverity::observed(
             alert.level == TlsAlertLevel::Fatal,
             true,
         ));
     }
     if let Some(version) = legacy_version {
-        *legacy += 1;
+        counts.legacy += 1;
         sev.escalate(FindingSeverity::observed(
             version == TlsVersion::Ssl30,
             true,
         ));
     }
+    if let Some(c) = cipher {
+        counts.weak_ciphers += 1;
+        sev.escalate(FindingSeverity::observed(
+            c.grade == CryptoGrade::Broken,
+            true,
+        ));
+    }
+    if downgrade || compression || missing_ems || weak_kex.is_some() {
+        counts.hardening += 1;
+        sev.escalate(FindingSeverity::observed(downgrade || compression, true));
+    }
+    if quic_obsolete_draft.is_some() {
+        counts.quic_drafts += 1;
+        sev.escalate(FindingSeverity::Warning);
+    }
+
     if sev.is_attention() {
         acc.record_connection(sev, conn, || {
             let mut reasons = Vec::new();
@@ -719,6 +787,54 @@ fn inspect_tls(
             }
             if let Some(version) = legacy_version {
                 reasons.push(format!("deprecated {version}"));
+            }
+            if let Some(c) = cipher {
+                let label = if c.grade == CryptoGrade::Broken {
+                    "broken cipher"
+                } else {
+                    "weak cipher"
+                };
+                let name = c
+                    .name
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("0x{:04X}", c.code));
+                match (c.reason, cbc_without_etm) {
+                    (Some(reason), true) => reasons.push(format!(
+                        "{label} {name} ({reason}; without Encrypt-then-MAC)"
+                    )),
+                    (Some(reason), false) => reasons.push(format!("{label} {name} ({reason})")),
+                    (None, true) => {
+                        reasons.push(format!("{label} {name} (without Encrypt-then-MAC)"))
+                    }
+                    (None, false) => reasons.push(format!("{label} {name}")),
+                }
+            }
+            if downgrade {
+                reasons.push("TLS 1.3 downgrade canary observed (RFC 9846)".to_string());
+            }
+            if compression {
+                reasons.push("TLS compression enabled (CRIME risk)".to_string());
+            }
+            if missing_ems {
+                reasons.push("TLS 1.2 without Extended Master Secret (RFC 7627)".to_string());
+            }
+            if let Some(group) = weak_kex {
+                let name = group
+                    .name
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("0x{:04X}", group.code));
+                match group.kind {
+                    NamedGroupKind::ObsoletePqDraft => reasons.push(format!(
+                        "obsolete PQ draft group {name} (superseded by RFC 10024)"
+                    )),
+                    NamedGroupKind::ClassicalLegacy => {
+                        reasons.push(format!("legacy key exchange group {name}"))
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(draft) = quic_obsolete_draft {
+                reasons.push(format!("obsolete QUIC {draft}"));
             }
             reasons.join(" · ")
         });
@@ -1240,5 +1356,182 @@ mod tests {
         for obs in &sec_f.observations {
             assert!(!obs.detail.contains("redacted") && !obs.detail.contains("public"));
         }
+    }
+
+    #[test]
+    fn crypto_findings_flag_weak_broken_ciphers_hardening_quic_draft_and_ssh1() {
+        use crate::network::types::{QuicInfo, SshConnectionState, SshInfo, TlsDowngradeCanary};
+
+        // 1. Broken RC4 cipher -> Error
+        let mut rc4 = tcp_conn("198.51.100.20:443");
+        rc4.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls12),
+                    cipher_suite: Some(0x0004),
+                    extended_master_secret: Some(true),
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+
+        // 2. RFC 10015 static RSA + CBC without EtM + missing EMS -> Warning
+        let mut weak_tls12 = tcp_conn("198.51.100.21:443");
+        weak_tls12.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls12),
+                    cipher_suite: Some(0x002f),
+                    extended_master_secret: Some(false),
+                    encrypt_then_mac: Some(false),
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+
+        // 3. TLS 1.3 downgrade canary + CRIME compression -> Error
+        let mut downgraded = tcp_conn("198.51.100.22:443");
+        downgraded.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls12),
+                    client_offered_tls13: true,
+                    downgrade_canary: Some(TlsDowngradeCanary::Tls12),
+                    compression_method: Some(1),
+                    cipher_suite: Some(0xc02f),
+                    extended_master_secret: Some(true),
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+
+        // 4. Negotiated obsolete PQ draft (X25519Kyber768Draft00) -> Warning
+        let mut obsolete_pq = tcp_conn("198.51.100.23:443");
+        obsolete_pq.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    cipher_suite: Some(0x1301),
+                    key_exchange_group: Some(0x6399),
+                    key_exchange_from_server: true,
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+
+        // 5. Modern TLS 1.3 + X25519MLKEM768 and classical x25519 -> zero findings
+        let mut modern_pq = tcp_conn("198.51.100.24:443");
+        modern_pq.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    cipher_suite: Some(0x1302),
+                    key_exchange_group: Some(0x11ec),
+                    key_exchange_from_server: true,
+                    extended_master_secret: Some(false), // irrelevant in TLS 1.3
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let mut modern_classical = tcp_conn("198.51.100.25:443");
+        modern_classical.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    cipher_suite: Some(0x1301),
+                    key_exchange_group: Some(0x001d),
+                    key_exchange_from_server: true,
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+
+        // 6. Obsolete QUIC draft-29 -> Warning; QUIC v1 -> clean
+        let quic_draft = udp_conn(
+            "192.168.1.10:55000",
+            "198.51.100.26:443",
+            ApplicationProtocol::Quic(Box::new(QuicInfo::new(0xff00001d))),
+        );
+        let quic_v1 = udp_conn(
+            "192.168.1.10:55001",
+            "198.51.100.27:443",
+            ApplicationProtocol::Quic(Box::new(QuicInfo::new(0x00000001))),
+        );
+
+        // 7. SSH-1 -> CleartextProtocols Error; SSH-2 -> clean
+        let mut ssh1 = tcp_conn("198.51.100.28:22");
+        ssh1.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Ssh(SshInfo {
+                version: Some(SshVersion::V1),
+                client_software: None,
+                server_software: Some("1.2.27".into()),
+                connection_state: SshConnectionState::Banner,
+                algorithms: vec![],
+                auth_method: None,
+            }),
+        });
+        let mut ssh2 = tcp_conn("198.51.100.29:22");
+        ssh2.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Ssh(SshInfo {
+                version: Some(SshVersion::V2),
+                client_software: None,
+                server_software: Some("OpenSSH_10.0".into()),
+                connection_state: SshConnectionState::Banner,
+                algorithms: vec![],
+                auth_method: None,
+            }),
+        });
+
+        let conns = vec![
+            rc4,
+            weak_tls12,
+            downgraded,
+            obsolete_pq,
+            modern_pq,
+            modern_classical,
+            quic_draft,
+            quic_v1,
+            ssh1,
+            ssh2,
+        ];
+        let entries = evaluate_extended_findings(&conns, &DnsAnalyticsSnapshot::default(), &[]);
+        let by_id = |id| entries.iter().find(|e| e.id == id).unwrap();
+
+        let tls_f = by_id(FindingId::TlsHealth);
+        assert_eq!(tls_f.severity, FindingSeverity::Error);
+        assert_eq!(tls_f.affected_count, 5);
+        assert!(
+            tls_f
+                .observations
+                .iter()
+                .any(|o| o.severity == FindingSeverity::Error && o.detail.contains("RC4"))
+        );
+        assert!(tls_f.observations.iter().any(|o| {
+            o.severity == FindingSeverity::Warning
+                && o.detail.contains("without Encrypt-then-MAC")
+                && o.detail.contains("Extended Master Secret")
+        }));
+        assert!(tls_f.observations.iter().any(|o| {
+            o.severity == FindingSeverity::Error
+                && o.detail.contains("downgrade canary")
+                && o.detail.contains("CRIME")
+        }));
+        assert!(
+            tls_f
+                .observations
+                .iter()
+                .any(|o| o.detail.contains("X25519Kyber768Draft00"))
+        );
+        assert!(
+            tls_f
+                .observations
+                .iter()
+                .any(|o| o.detail.contains("obsolete QUIC draft-29"))
+        );
+
+        let sec_f = by_id(FindingId::CleartextProtocols);
+        assert_eq!(sec_f.severity, FindingSeverity::Error);
+        assert_eq!(sec_f.affected_count, 1);
+        assert!(sec_f.observations[0].detail.contains("SSH-1"));
     }
 }

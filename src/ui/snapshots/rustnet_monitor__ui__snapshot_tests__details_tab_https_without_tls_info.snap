@@ -16,9 +16,9 @@ Protocol              TCP                                             SNI       
 Status                Active (last seen <T> ago)                       ALPN                  -                                               
 Local Address         192.168.1.10:50000                              TLS Version           -                                               
 Remote Address        203.0.113.7:4433                                Cipher Suite          -                                               
-Scope                 DOCUMENTATION                                                                                                         
-State                 ESTABLISHED                                                                                                           
-Process               proc                                                                                                                  
+Scope                 DOCUMENTATION                                   Key Exchange          -                                               
+State                 ESTABLISHED                                     TLS Security          -                                               
+Process               proc                                            TLS Alert             -                                               
 PID                   4242                                                                                                                  
 Service               -                                               Attributed Name       -                                               
 Observed VLANs        -                                               Attributed Via        -                                               

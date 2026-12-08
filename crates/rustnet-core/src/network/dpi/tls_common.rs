@@ -7,8 +7,19 @@
 //! header. The remaining behavioural differences between the transports are
 //! captured in [`TlsParseOptions`] rather than duplicated parser code.
 
-use crate::network::types::{TlsInfo, TlsVersion};
+use crate::network::dpi::cipher_suites::is_grease_u16;
+use crate::network::types::{TlsDowngradeCanary, TlsInfo, TlsVersion};
 use log::debug;
+
+/// RFC 8446 / RFC 9846 §4.1.3 SHA-256("HelloRetryRequest") magic ServerHello.random.
+const HELLO_RETRY_REQUEST_RANDOM: [u8; 32] = [
+    0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
+    0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
+];
+
+/// RFC 8446 / RFC 9846 §4.1.3 downgrade canary suffix in `ServerHello.random[24..32]`.
+const DOWNGRADE_TLS12: [u8; 8] = [0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01];
+const DOWNGRADE_TLS11_OR_BELOW: [u8; 8] = [0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x00];
 
 /// Maximum TLS extensions to parse. Defense-in-depth against crafted packets
 /// with many zero-length extensions designed to waste CPU.
@@ -261,6 +272,7 @@ pub(in crate::network::dpi) fn parse_handshake(
     }
 
     let available_data = &data[4..];
+    let is_complete = handshake_length <= available_data.len();
     let parse_length = handshake_length.min(available_data.len());
     if parse_length == 0 {
         return false;
@@ -272,7 +284,7 @@ pub(in crate::network::dpi) fn parse_handshake(
             true
         }
         0x02 => {
-            parse_server_hello(&available_data[..parse_length], info, opts);
+            parse_server_hello(&available_data[..parse_length], is_complete, info, opts);
             true
         }
         _ => false,
@@ -306,7 +318,7 @@ fn parse_client_hello(data: &[u8], info: &mut TlsInfo, opts: TlsParseOptions) {
     let compression_len = data[offset] as usize;
     offset += 1 + compression_len;
 
-    parse_extensions_block(data, offset, info, true, opts);
+    parse_extensions_block(data, offset, info, true, false, opts);
 }
 
 /// Skip the fields shared by ClientHello and ServerHello: legacy version
@@ -328,6 +340,17 @@ fn skip_hello_prefix(data: &[u8]) -> Option<usize> {
     Some(offset + 1 + session_id_len)
 }
 
+/// Flags collected while walking ServerHello extensions.
+#[derive(Default)]
+struct ServerExtFlags {
+    has_ems: bool,
+    has_etm: bool,
+    has_reneg: bool,
+    /// `true` when every declared extension in the block was inspected without truncation
+    /// or hitting `MAX_TLS_EXTENSIONS`.
+    complete: bool,
+}
+
 /// Parse the extensions block at `offset` (u16 length followed by the
 /// extensions), clamping the declared length to the data actually present.
 fn parse_extensions_block(
@@ -335,26 +358,35 @@ fn parse_extensions_block(
     offset: usize,
     info: &mut TlsInfo,
     is_client: bool,
+    is_hrr: bool,
     opts: TlsParseOptions,
-) {
+) -> Option<ServerExtFlags> {
     if offset + 2 > data.len() {
-        return;
+        return None;
     }
     let extensions_len = u16::from_be_bytes([data[offset], data[offset + 1]]) as usize;
     let offset = offset + 2;
 
+    let full_block_present = data.len() - offset >= extensions_len;
     let available_ext_len = (data.len() - offset).min(extensions_len);
+    let mut flags = ServerExtFlags {
+        complete: full_block_present,
+        ..ServerExtFlags::default()
+    };
     if available_ext_len > 0 {
         parse_extensions(
             &data[offset..offset + available_ext_len],
             info,
             is_client,
+            is_hrr,
             opts,
+            &mut flags,
         );
     }
+    Some(flags)
 }
 
-fn parse_server_hello(data: &[u8], info: &mut TlsInfo, opts: TlsParseOptions) {
+fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: TlsParseOptions) {
     // Legacy server version. On TCP this intentionally overwrites the
     // record-layer version even when unparseable; the supported_versions
     // extension overrides it again.
@@ -363,6 +395,22 @@ fn parse_server_hello(data: &[u8], info: &mut TlsInfo, opts: TlsParseOptions) {
             return;
         }
         info.version = version_from_bytes(data[0], data[1]);
+        info.version_from_server = info.version.is_some();
+    }
+
+    // Inspect ServerHello.random (bytes 2..34) for HelloRetryRequest and
+    // RFC 8446 / RFC 9846 §4.1.3 downgrade protection canaries.
+    let mut is_hrr = false;
+    if data.len() >= 34 {
+        let random = &data[2..34];
+        if random == HELLO_RETRY_REQUEST_RANDOM {
+            is_hrr = true;
+            info.hello_retry_request = true;
+        } else if random[24..32] == DOWNGRADE_TLS12 {
+            info.downgrade_canary = Some(TlsDowngradeCanary::Tls12);
+        } else if random[24..32] == DOWNGRADE_TLS11_OR_BELOW {
+            info.downgrade_canary = Some(TlsDowngradeCanary::Tls11OrBelow);
+        }
     }
 
     let Some(mut offset) = skip_hello_prefix(data) else {
@@ -381,19 +429,48 @@ fn parse_server_hello(data: &[u8], info: &mut TlsInfo, opts: TlsParseOptions) {
     if offset >= data.len() {
         return;
     }
+    if !is_hrr {
+        info.compression_method = Some(data[offset]);
+    }
     offset += 1;
 
-    // Extensions (optional)
-    parse_extensions_block(data, offset, info, false, opts);
+    // Extensions (optional in TLS 1.2 and earlier)
+    let ext_flags = parse_extensions_block(data, offset, info, false, is_hrr, opts);
+
+    if !is_hrr {
+        match ext_flags {
+            Some(flags) if flags.complete => {
+                info.extended_master_secret = Some(flags.has_ems);
+                info.encrypt_then_mac = Some(flags.has_etm);
+                info.renegotiation_info = Some(flags.has_reneg);
+            }
+            // A complete ServerHello with no extensions block at all has none of these.
+            None if is_complete && offset == data.len() => {
+                info.extended_master_secret = Some(false);
+                info.encrypt_then_mac = Some(false);
+                info.renegotiation_info = Some(false);
+            }
+            _ => {}
+        }
+    }
 }
 
-fn parse_extensions(data: &[u8], info: &mut TlsInfo, is_client: bool, opts: TlsParseOptions) {
+fn parse_extensions(
+    data: &[u8],
+    info: &mut TlsInfo,
+    is_client: bool,
+    is_hrr: bool,
+    opts: TlsParseOptions,
+    server_flags: &mut ServerExtFlags,
+) {
     let mut offset = 0;
     let mut extensions_parsed = 0;
+    let mut client_key_share_seen = false;
 
     while offset + 4 <= data.len() {
         extensions_parsed += 1;
         if extensions_parsed > MAX_TLS_EXTENSIONS {
+            server_flags.complete = false;
             break;
         }
         let ext_type = u16::from_be_bytes([data[offset], data[offset + 1]]);
@@ -412,7 +489,22 @@ fn parse_extensions(data: &[u8], info: &mut TlsInfo, is_client: bool, opts: TlsP
                     info.sni = Some(sni);
                 }
             }
+            server_flags.complete = false;
             break;
+        }
+        if ext_len > available_ext_len {
+            server_flags.complete = false;
+        }
+
+        // Presence-only / zero-length extensions must be checked before the
+        // `ext_data_len > 0` guard: RFC 7627 EMS (0x0017) and RFC 7366 EtM
+        // (0x0016) carry empty extension bodies.
+        match ext_type {
+            0x0016 if !is_client => server_flags.has_etm = true,
+            0x0017 if !is_client => server_flags.has_ems = true,
+            0xff01 if !is_client => server_flags.has_reneg = true,
+            0xfe0d if is_client => info.ech_present = true,
+            _ => {}
         }
 
         let ext_data_len = ext_len.min(available_ext_len);
@@ -426,6 +518,14 @@ fn parse_extensions(data: &[u8], info: &mut TlsInfo, is_client: bool, opts: TlsP
                         info.sni = Some(sni);
                     }
                 }
+                0x000a if is_client => {
+                    // supported_groups: fallback when ClientHello has no key_share
+                    if !client_key_share_seen && let Some(group) = parse_supported_groups(ext_data)
+                    {
+                        info.key_exchange_group = Some(group);
+                        info.key_exchange_from_server = false;
+                    }
+                }
                 0x0010 => {
                     // ALPN (Application-Layer Protocol Negotiation)
                     if let Some(alpn) = parse_alpn_extension(ext_data, opts.emit_partial_alpn()) {
@@ -436,8 +536,33 @@ fn parse_extensions(data: &[u8], info: &mut TlsInfo, is_client: bool, opts: TlsP
                     // Supported Versions
                     if opts.assume_tls13() {
                         info.version = Some(TlsVersion::Tls13);
+                        if is_client {
+                            info.client_offered_tls13 = true;
+                        } else {
+                            info.version_from_server = true;
+                        }
                     } else if let Some(version) = parse_supported_versions(ext_data, is_client) {
                         info.version = Some(version);
+                        if is_client {
+                            if version == TlsVersion::Tls13 {
+                                info.client_offered_tls13 = true;
+                            }
+                        } else {
+                            info.version_from_server = true;
+                        }
+                    }
+                }
+                0x0033 => {
+                    // key_share (RFC 8446 / RFC 9846 §4.2.8)
+                    if is_client {
+                        if let Some(group) = parse_client_key_share(ext_data) {
+                            info.key_exchange_group = Some(group);
+                            info.key_exchange_from_server = false;
+                            client_key_share_seen = true;
+                        }
+                    } else if let Some(group) = parse_server_key_share(ext_data) {
+                        info.key_exchange_group = Some(group);
+                        info.key_exchange_from_server = !is_hrr;
                     }
                 }
                 _ => {}
@@ -447,6 +572,59 @@ fn parse_extensions(data: &[u8], info: &mut TlsInfo, is_client: bool, opts: TlsP
         // Move to next extension (use declared length, not actual)
         offset += 4 + ext_len;
     }
+}
+
+/// Extract the first non-GREASE named group from a ClientHello `supported_groups`
+/// extension (`0x000A`).
+fn parse_supported_groups(data: &[u8]) -> Option<u16> {
+    if data.len() < 4 {
+        return None;
+    }
+    let list_len = u16::from_be_bytes([data[0], data[1]]) as usize;
+    let end = (2 + list_len).min(data.len());
+    let mut offset = 2;
+    while offset + 2 <= end {
+        let group = u16::from_be_bytes([data[offset], data[offset + 1]]);
+        if !is_grease_u16(group) {
+            return Some(group);
+        }
+        offset += 2;
+    }
+    None
+}
+
+/// Extract the first non-GREASE named group from a ClientHello `key_share`
+/// extension (`0x0033`). Handles truncated large key shares (e.g. ML-KEM-768)
+/// gracefully by reading the group ID before checking the key-exchange payload.
+fn parse_client_key_share(data: &[u8]) -> Option<u16> {
+    if data.len() < 4 {
+        return None;
+    }
+    let shares_len = u16::from_be_bytes([data[0], data[1]]) as usize;
+    let end = (2 + shares_len).min(data.len());
+    let mut offset = 2;
+    while offset + 2 <= end {
+        let group = u16::from_be_bytes([data[offset], data[offset + 1]]);
+        if !is_grease_u16(group) {
+            return Some(group);
+        }
+        if offset + 4 > end {
+            break;
+        }
+        let key_len = u16::from_be_bytes([data[offset + 2], data[offset + 3]]) as usize;
+        offset = offset.checked_add(4)?.checked_add(key_len)?;
+    }
+    None
+}
+
+/// Extract the selected named group from a ServerHello or HelloRetryRequest
+/// `key_share` extension (`0x0033`). Both layouts begin with the 2-byte group ID.
+fn parse_server_key_share(data: &[u8]) -> Option<u16> {
+    if data.len() < 2 {
+        return None;
+    }
+    let group = u16::from_be_bytes([data[0], data[1]]);
+    (!is_grease_u16(group)).then_some(group)
 }
 
 /// Parse SNI extension content (after the extension type/length header)
@@ -873,5 +1051,122 @@ mod tests {
         ));
         assert_eq!(quic_info.version, None);
         assert_eq!(quic_info.sni, Some("www.example.com".to_string()));
+    }
+
+    #[test]
+    fn test_client_hello_pqc_key_share_grease_and_ech() {
+        // Extensions: supported_groups (GREASE + x25519), key_share (GREASE + X25519MLKEM768
+        // truncated mid-key), supported_versions (TLS 1.3), and ECH (0xfe0d).
+        let mut ext = Vec::new();
+        // supported_groups (0x000a): list_len=4, GREASE 0x0a0a, x25519 0x001d
+        ext.extend_from_slice(&[0x00, 0x0a, 0x00, 0x06, 0x00, 0x04, 0x0a, 0x0a, 0x00, 0x1d]);
+        // supported_versions (0x002b): list_len=2, TLS 1.3 (0x0304)
+        ext.extend_from_slice(&[0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);
+        // ECH (0xfe0d): minimal payload
+        ext.extend_from_slice(&[0xfe, 0x0d, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01]);
+        // key_share (0x0033): GREASE entry (1 byte) + X25519MLKEM768 (0x11ec, declared len 1216,
+        // truncated after 4 bytes of key material)
+        ext.extend_from_slice(&[
+            0x00, 0x33, 0x04, 0xd0, // ext type + declared ext len
+            0x04, 0xce, // client_shares len
+            0x2a, 0x2a, 0x00, 0x01, 0x00, // GREASE key_share
+            0x11, 0xec, 0x04, 0xc0, 0xaa, 0xbb, 0xcc, 0xdd, // X25519MLKEM768 (truncated)
+        ]);
+
+        let msg = build_client_hello(&ext);
+        let mut info = TlsInfo::new();
+        assert!(parse_handshake(&msg, &mut info, TlsParseOptions::tcp()));
+        assert_eq!(info.version, Some(TlsVersion::Tls13));
+        assert!(!info.version_from_server);
+        assert!(info.client_offered_tls13);
+        assert!(info.ech_present);
+        assert_eq!(info.key_exchange_group, Some(0x11ec));
+        assert!(!info.key_exchange_from_server);
+    }
+
+    #[test]
+    fn test_server_hello_pqc_hrr_downgrade_compression_and_tls12_extensions() {
+        // 1. TLS 1.3 ServerHello with X25519MLKEM768 key_share
+        let mut sh_ext = Vec::new();
+        sh_ext.extend_from_slice(&[0x00, 0x2b, 0x00, 0x02, 0x03, 0x04]); // TLS 1.3
+        sh_ext.extend_from_slice(&[0x00, 0x33, 0x00, 0x06, 0x11, 0xec, 0x00, 0x02, 0xde, 0xad]);
+        let mut info = TlsInfo::new();
+        assert!(parse_handshake(
+            &build_server_hello(&sh_ext),
+            &mut info,
+            TlsParseOptions::tcp()
+        ));
+        assert_eq!(info.version, Some(TlsVersion::Tls13));
+        assert!(info.version_from_server);
+        assert_eq!(info.key_exchange_group, Some(0x11ec));
+        assert!(info.key_exchange_from_server);
+        assert_eq!(info.compression_method, Some(0));
+        assert!(!info.hello_retry_request);
+
+        // 2. TLS 1.3 HelloRetryRequest (2-byte key_share, must not flag missing EMS)
+        let mut hrr = build_server_hello(&[
+            0x00, 0x2b, 0x00, 0x02, 0x03, 0x04, // TLS 1.3
+            0x00, 0x33, 0x00, 0x02, 0x11, 0xec, // selected_group = X25519MLKEM768
+        ]);
+        hrr[6..38].copy_from_slice(&HELLO_RETRY_REQUEST_RANDOM);
+        let mut hrr_info = TlsInfo::new();
+        assert!(parse_handshake(&hrr, &mut hrr_info, TlsParseOptions::tcp()));
+        assert!(hrr_info.hello_retry_request);
+        assert_eq!(hrr_info.key_exchange_group, Some(0x11ec));
+        assert!(!hrr_info.key_exchange_from_server);
+        assert_eq!(hrr_info.extended_master_secret, None);
+
+        // 3. TLS 1.2 ServerHello with zero-length EMS (0x0017), EtM (0x0016), reneg (0xff01)
+        let tls12_hardened = build_server_hello(&[
+            0x00, 0x17, 0x00, 0x00, // extended_master_secret (zero-length)
+            0x00, 0x16, 0x00, 0x00, // encrypt_then_mac (zero-length)
+            0xff, 0x01, 0x00, 0x01, 0x00, // renegotiation_info
+        ]);
+        let mut hardened = TlsInfo::new();
+        assert!(parse_handshake(
+            &tls12_hardened,
+            &mut hardened,
+            TlsParseOptions::tcp()
+        ));
+        assert_eq!(hardened.version, Some(TlsVersion::Tls12));
+        assert!(hardened.version_from_server);
+        assert_eq!(hardened.extended_master_secret, Some(true));
+        assert_eq!(hardened.encrypt_then_mac, Some(true));
+        assert_eq!(hardened.renegotiation_info, Some(true));
+
+        // 4. Complete TLS 1.2 ServerHello with empty extensions -> Some(false)
+        let mut bare_info = TlsInfo::new();
+        assert!(parse_handshake(
+            &build_server_hello(&[]),
+            &mut bare_info,
+            TlsParseOptions::tcp()
+        ));
+        assert_eq!(bare_info.extended_master_secret, Some(false));
+        assert_eq!(bare_info.encrypt_then_mac, Some(false));
+
+        // 5. Truncated TLS 1.2 ServerHello -> EMS/EtM stay None (no false positives)
+        let truncated = &tls12_hardened[..tls12_hardened.len() - 4];
+        let mut trunc_info = TlsInfo::new();
+        assert!(parse_handshake(
+            truncated,
+            &mut trunc_info,
+            TlsParseOptions::tcp()
+        ));
+        assert_eq!(trunc_info.extended_master_secret, None);
+        assert_eq!(trunc_info.encrypt_then_mac, None);
+
+        // 6. Downgrade canary + non-null compression
+        let mut downgraded = build_server_hello(&[]);
+        downgraded[30..38].copy_from_slice(&DOWNGRADE_TLS12);
+        // compression byte sits after header(4) + version(2) + random(32) + sid_len(1) + cipher(2) = 41
+        downgraded[41] = 1; // DEFLATE compression
+        let mut dg_info = TlsInfo::new();
+        assert!(parse_handshake(
+            &downgraded,
+            &mut dg_info,
+            TlsParseOptions::tcp()
+        ));
+        assert_eq!(dg_info.downgrade_canary, Some(TlsDowngradeCanary::Tls12));
+        assert_eq!(dg_info.compression_method, Some(1));
     }
 }

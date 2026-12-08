@@ -542,6 +542,16 @@ impl std::fmt::Display for TlsAlert {
     }
 }
 
+/// RFC 8446 / RFC 9846 §4.1.3 downgrade protection sentinel observed in
+/// `ServerHello.random[24..32]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsDowngradeCanary {
+    /// TLS 1.3-capable server negotiated TLS 1.2 (`DOWNGRD\x01`).
+    Tls12,
+    /// TLS 1.3/1.2-capable server negotiated TLS 1.1 or below (`DOWNGRD\x00`).
+    Tls11OrBelow,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TlsInfo {
     pub version: Option<TlsVersion>,
@@ -550,6 +560,34 @@ pub struct TlsInfo {
     pub cipher_suite: Option<u16>,
     /// Unencrypted TLS alert observed on this connection, if any.
     pub alert: Option<TlsAlert>,
+    /// `true` when `version` came from a ServerHello (actual negotiated version)
+    /// rather than a ClientHello offer or record-layer fallback.
+    pub version_from_server: bool,
+    /// `true` when the ClientHello advertised TLS 1.3 support.
+    pub client_offered_tls13: bool,
+    /// Key-exchange named group codepoint (`key_share` `0x0033`, or first
+    /// non-GREASE `supported_groups` `0x000A` fallback from ClientHello).
+    pub key_exchange_group: Option<u16>,
+    /// `true` when `key_exchange_group` was selected by a ServerHello.
+    pub key_exchange_from_server: bool,
+    /// `true` when the ClientHello carried `encrypted_client_hello` (`0xFE0D`,
+    /// RFC 9849), including GREASE ECH.
+    pub ech_present: bool,
+    /// `true` when a TLS 1.3 HelloRetryRequest was observed.
+    pub hello_retry_request: bool,
+    /// Whether the ServerHello negotiated Extended Master Secret (`0x0017`,
+    /// RFC 7627). `None` until a complete non-HRR ServerHello is observed.
+    pub extended_master_secret: Option<bool>,
+    /// Whether the ServerHello negotiated Encrypt-then-MAC (`0x0016`,
+    /// RFC 7366). `None` until a complete non-HRR ServerHello is observed.
+    pub encrypt_then_mac: Option<bool>,
+    /// Whether the ServerHello carried Renegotiation Info (`0xFF01`, RFC 5746).
+    /// `None` until a complete non-HRR ServerHello is observed.
+    pub renegotiation_info: Option<bool>,
+    /// Compression method byte selected by a non-HRR ServerHello (`0` = null).
+    pub compression_method: Option<u8>,
+    /// RFC 8446 / RFC 9846 §4.1.3 downgrade canary observed in `ServerHello.random`.
+    pub downgrade_canary: Option<TlsDowngradeCanary>,
 }
 
 impl TlsInfo {
@@ -563,10 +601,36 @@ impl TlsInfo {
             .map(crate::network::dpi::format_cipher_suite)
     }
 
+    /// Structured security assessment of the negotiated cipher suite.
+    pub fn assess_cipher_suite(&self) -> Option<crate::network::dpi::CipherSuiteAssessment> {
+        self.cipher_suite
+            .map(crate::network::dpi::assess_cipher_suite)
+    }
+
     /// Check if the cipher suite is considered secure
     pub fn is_cipher_suite_secure(&self) -> Option<bool> {
         self.cipher_suite
             .map(crate::network::dpi::is_secure_cipher_suite)
+    }
+
+    /// Metadata for the observed key-exchange named group, if any.
+    pub fn key_exchange_info(&self) -> Option<crate::network::dpi::NamedGroupInfo> {
+        self.key_exchange_group
+            .map(crate::network::dpi::classify_named_group)
+    }
+
+    /// Format the observed key-exchange named group for display.
+    pub fn format_key_exchange(&self) -> Option<String> {
+        self.key_exchange_group.map(|code| {
+            crate::network::dpi::format_named_group(code, self.key_exchange_from_server)
+        })
+    }
+
+    /// `true` when both endpoints advertised TLS 1.3 (ClientHello offered 1.3 and
+    /// ServerHello emitted the RFC 8446 / RFC 9846 §4.1.3 downgrade canary) yet
+    /// negotiated an older version.
+    pub const fn is_downgrade_detected(&self) -> bool {
+        self.client_offered_tls13 && self.downgrade_canary.is_some()
     }
 }
 
@@ -1171,6 +1235,12 @@ impl QuicInfo {
         if self.crypto_reassembler.is_none() {
             self.crypto_reassembler = Some(CryptoFrameReassembler::new());
         }
+    }
+
+    /// Whether the observed QUIC wire version is a pre-RFC 9000/9369 draft or
+    /// legacy vendor variant (`draft-*`, `Q050`, `T050`, `mvfst-*`).
+    pub fn is_obsolete_draft(&self) -> bool {
+        !matches!(self.version_string.as_deref(), Some("v1" | "v2") | None)
     }
 }
 

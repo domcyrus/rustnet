@@ -707,13 +707,20 @@ fn overwrite_if_present<T: Clone>(dst: &mut Option<T>, src: &Option<T>) {
 }
 
 /// Merge `src` TLS info into `dst` field by field, returning whether anything
-/// changed. Every field is first-wins except the SNI, which follows the QUIC
-/// partial-promotion policy adopted as the single merge policy for all TLS
-/// carriers: any SNI beats none, and a complete SNI replaces a `[PARTIAL]`
-/// marked one. Plain HTTPS parsing also emits `[PARTIAL]` SNIs from truncated
-/// ClientHellos, so it benefits from the promotion too. Promotion is per
-/// field: only the SNI is replaced, while version, ALPN, and cipher suite
-/// keep their first observed values.
+/// changed.
+///
+/// Merge policies:
+/// - **SNI**: partial-promotion (any SNI beats none; complete SNI replaces `[PARTIAL]`).
+/// - **Version & Key Exchange**: negotiated ServerHello values (`*_from_server`)
+///   overwrite ClientHello offers or record-layer fallbacks, preventing a modern
+///   client's TLS 1.3 ClientHello from masking a server's TLS 1.2/1.1/1.0/SSL 3.0
+///   negotiation.
+/// - **Boolean flags** (`client_offered_tls13`, `ech_present`, `hello_retry_request`):
+///   OR-accumulated across the handshake flight.
+/// - **Server-only security metadata** (`cipher_suite`, `extended_master_secret`,
+///   `encrypt_then_mac`, `renegotiation_info`, `compression_method`, `downgrade_canary`):
+///   first-wins once observed.
+/// - **Alert**: fatal alerts take precedence over warnings.
 pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -> bool {
     let Some(src_tls) = src else {
         return false;
@@ -735,9 +742,19 @@ pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -
         updated = true;
     }
 
-    if dst_tls.version.is_none() && src_tls.version.is_some() {
-        dst_tls.version = src_tls.version;
-        updated = true;
+    // Negotiated ServerHello version overrides an offered ClientHello or
+    // record-layer version; otherwise first-wins.
+    if let Some(src_version) = src_tls.version {
+        let promote_version = dst_tls.version.is_none()
+            || (src_tls.version_from_server && !dst_tls.version_from_server);
+        if promote_version
+            && (dst_tls.version != Some(src_version)
+                || dst_tls.version_from_server != src_tls.version_from_server)
+        {
+            dst_tls.version = Some(src_version);
+            dst_tls.version_from_server = src_tls.version_from_server;
+            updated = true;
+        }
     }
     if dst_tls.alpn.is_empty() && !src_tls.alpn.is_empty() {
         dst_tls.alpn.clone_from(&src_tls.alpn);
@@ -745,6 +762,50 @@ pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -
     }
     if dst_tls.cipher_suite.is_none() && src_tls.cipher_suite.is_some() {
         dst_tls.cipher_suite = src_tls.cipher_suite;
+        updated = true;
+    }
+    if let Some(src_group) = src_tls.key_exchange_group {
+        let promote_group = dst_tls.key_exchange_group.is_none()
+            || (src_tls.key_exchange_from_server && !dst_tls.key_exchange_from_server);
+        if promote_group
+            && (dst_tls.key_exchange_group != Some(src_group)
+                || dst_tls.key_exchange_from_server != src_tls.key_exchange_from_server)
+        {
+            dst_tls.key_exchange_group = Some(src_group);
+            dst_tls.key_exchange_from_server = src_tls.key_exchange_from_server;
+            updated = true;
+        }
+    }
+    if src_tls.client_offered_tls13 && !dst_tls.client_offered_tls13 {
+        dst_tls.client_offered_tls13 = true;
+        updated = true;
+    }
+    if src_tls.ech_present && !dst_tls.ech_present {
+        dst_tls.ech_present = true;
+        updated = true;
+    }
+    if src_tls.hello_retry_request && !dst_tls.hello_retry_request {
+        dst_tls.hello_retry_request = true;
+        updated = true;
+    }
+    if dst_tls.extended_master_secret.is_none() && src_tls.extended_master_secret.is_some() {
+        dst_tls.extended_master_secret = src_tls.extended_master_secret;
+        updated = true;
+    }
+    if dst_tls.encrypt_then_mac.is_none() && src_tls.encrypt_then_mac.is_some() {
+        dst_tls.encrypt_then_mac = src_tls.encrypt_then_mac;
+        updated = true;
+    }
+    if dst_tls.renegotiation_info.is_none() && src_tls.renegotiation_info.is_some() {
+        dst_tls.renegotiation_info = src_tls.renegotiation_info;
+        updated = true;
+    }
+    if dst_tls.compression_method.is_none() && src_tls.compression_method.is_some() {
+        dst_tls.compression_method = src_tls.compression_method;
+        updated = true;
+    }
+    if dst_tls.downgrade_canary.is_none() && src_tls.downgrade_canary.is_some() {
+        dst_tls.downgrade_canary = src_tls.downgrade_canary;
         updated = true;
     }
     if let Some(alert) = src_tls.alert
@@ -1253,6 +1314,7 @@ mod tests {
             alpn: vec!["h3".to_string()],
             cipher_suite: None,
             alert: None,
+            ..TlsInfo::new()
         });
         let src = Some(TlsInfo {
             version: Some(TlsVersion::Tls13),
@@ -1260,6 +1322,7 @@ mod tests {
             alpn: Vec::new(),
             cipher_suite: None,
             alert: None,
+            ..TlsInfo::new()
         });
 
         assert!(merge_tls_info(&mut dst, &src));
@@ -1275,6 +1338,7 @@ mod tests {
             alpn: Vec::new(),
             cipher_suite: None,
             alert: None,
+            ..TlsInfo::new()
         });
         assert!(!merge_tls_info(&mut dst, &other));
         assert_eq!(dst.unwrap().sni.as_deref(), Some("example.com"));
@@ -1288,6 +1352,7 @@ mod tests {
             alpn: Vec::new(),
             cipher_suite: Some(0x1301),
             alert: None,
+            ..TlsInfo::new()
         });
         let src = Some(TlsInfo {
             version: Some(TlsVersion::Tls13),
@@ -1295,6 +1360,7 @@ mod tests {
             alpn: Vec::new(),
             cipher_suite: Some(0x1302),
             alert: None,
+            ..TlsInfo::new()
         });
 
         assert!(merge_tls_info(&mut dst, &src));
@@ -1302,6 +1368,58 @@ mod tests {
         assert_eq!(merged.sni.as_deref(), Some("example.com"));
         assert_eq!(merged.version, Some(TlsVersion::Tls12));
         assert_eq!(merged.cipher_suite, Some(0x1301));
+    }
+
+    #[test]
+    fn test_merge_tls_info_server_negotiated_version_and_kex_override_client_offer() {
+        use crate::network::types::TlsDowngradeCanary;
+
+        let client_hello = Some(TlsInfo {
+            version: Some(TlsVersion::Tls13),
+            version_from_server: false,
+            client_offered_tls13: true,
+            sni: Some("legacy.example".to_string()),
+            key_exchange_group: Some(0x11ec),
+            key_exchange_from_server: false,
+            ech_present: true,
+            ..TlsInfo::new()
+        });
+        let server_hello = Some(TlsInfo {
+            version: Some(TlsVersion::Tls10),
+            version_from_server: true,
+            cipher_suite: Some(0x002f),
+            key_exchange_group: Some(0x001d),
+            key_exchange_from_server: true,
+            extended_master_secret: Some(false),
+            encrypt_then_mac: Some(false),
+            downgrade_canary: Some(TlsDowngradeCanary::Tls11OrBelow),
+            ..TlsInfo::new()
+        });
+
+        // ClientHello first, then ServerHello: server's negotiated version & KEX win.
+        let mut forward = client_hello.clone();
+        assert!(merge_tls_info(&mut forward, &server_hello));
+        let merged = forward.unwrap();
+        assert_eq!(merged.version, Some(TlsVersion::Tls10));
+        assert!(merged.version_from_server);
+        assert!(merged.client_offered_tls13);
+        assert!(merged.is_downgrade_detected());
+        assert_eq!(merged.key_exchange_group, Some(0x001d));
+        assert!(merged.key_exchange_from_server);
+        assert!(merged.ech_present);
+        assert_eq!(merged.extended_master_secret, Some(false));
+
+        // ServerHello first, then ClientHello: late ClientHello must not clobber server version.
+        let mut reverse = server_hello;
+        assert!(merge_tls_info(&mut reverse, &client_hello));
+        let merged = reverse.unwrap();
+        assert_eq!(merged.version, Some(TlsVersion::Tls10));
+        assert!(merged.version_from_server);
+        assert!(merged.client_offered_tls13);
+        assert!(merged.is_downgrade_detected());
+        assert_eq!(merged.key_exchange_group, Some(0x001d));
+        assert!(merged.key_exchange_from_server);
+        assert_eq!(merged.sni.as_deref(), Some("legacy.example"));
     }
 
     /// A follow-up query on the same socket must not erase the last response

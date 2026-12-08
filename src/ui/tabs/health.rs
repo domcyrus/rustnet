@@ -1983,6 +1983,7 @@ mod tcp_attempt_tests {
                         level: TlsAlertLevel::Fatal,
                         description: 42,
                     }),
+                    ..TlsInfo::new()
                 }),
             }),
         });

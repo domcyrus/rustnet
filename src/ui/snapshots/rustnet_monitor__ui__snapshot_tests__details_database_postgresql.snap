@@ -19,7 +19,7 @@ Remote Address        203.0.113.7:4433                                TLS Reques
 Scope                 DOCUMENTATION                                   GSSAPI Request        -                                               
 State                 ESTABLISHED                                     SNI                   -                                               
 Process               proc                                            TLS Version           -                                               
-PID                   4242                                                                                                                  
+PID                   4242                                            Cipher Suite          -                                               
 Service               -                                               Attributed Name       -                                               
 Observed VLANs        -                                               Attributed Via        -                                               
                                                                                                                                             

@@ -752,11 +752,8 @@ mod tests {
         conn.dpi_info = Some(DpiInfo {
             application: ApplicationProtocol::Https(HttpsInfo {
                 tls_info: Some(TlsInfo {
-                    version: None,
                     sni: Some("sni.example".into()),
-                    alpn: vec![],
-                    cipher_suite: None,
-                    alert: None,
+                    ..TlsInfo::new()
                 }),
             }),
         });
@@ -784,11 +781,8 @@ mod tests {
         conn.dpi_info = Some(DpiInfo {
             application: ApplicationProtocol::Https(HttpsInfo {
                 tls_info: Some(TlsInfo {
-                    version: None,
                     sni: Some("partial[PARTIAL]".into()),
-                    alpn: vec![],
-                    cipher_suite: None,
-                    alert: None,
+                    ..TlsInfo::new()
                 }),
             }),
         });

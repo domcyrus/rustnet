@@ -18,7 +18,7 @@ Local Address         192.168.1.10:50000                              TLS Advert
 Remote Address        203.0.113.7:4433                                TLS Request           Observed                                        
 Scope                 DOCUMENTATION                                   SNI                   -                                               
 State                 ESTABLISHED                                     TLS Version           -                                               
-Process               proc                                                                                                                  
+Process               proc                                            Cipher Suite          -                                               
 PID                   4242                                                                                                                  
 Service               -                                               Attributed Name       -                                               
 Observed VLANs        -                                               Attributed Via        -                                               
