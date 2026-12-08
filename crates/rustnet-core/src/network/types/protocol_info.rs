@@ -384,7 +384,7 @@ pub struct RedisInfo {
     pub requested_database: Option<u32>,
 }
 
-/// Metadata from PostgreSQL startup messages or SSLRequest.
+/// Metadata from PostgreSQL startup messages, SSLRequest or GSSENCRequest.
 #[derive(Debug, Clone, Default)]
 pub struct PostgreSqlInfo {
     /// Minor version of protocol 3 requested by the client.
@@ -393,6 +393,8 @@ pub struct PostgreSqlInfo {
     pub application_name: Option<String>,
     /// An SSLRequest was observed, not proof that encryption succeeded.
     pub tls_requested: bool,
+    /// A GSSENCRequest was observed, not proof that encryption succeeded.
+    pub gss_encryption_requested: bool,
     pub tls_info: Option<TlsInfo>,
 }
 

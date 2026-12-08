@@ -197,6 +197,11 @@ fn postgres_requires_user_and_terminated_pairs_and_rejects_other_message_types()
     let mut not_ssl = request;
     not_ssl[7] = 46; // CancelRequest, not SSLRequest.
     assert!(postgres::analyze_postgres(&not_ssl).is_none());
+    let mut gss = request;
+    gss[7] = 48; // GSSENCRequest: libpq sends it first with gssencmode=prefer.
+    let info = postgres::analyze_postgres(&gss).unwrap();
+    assert!(info.gss_encryption_requested);
+    assert!(!info.tls_requested);
 }
 
 #[test]
