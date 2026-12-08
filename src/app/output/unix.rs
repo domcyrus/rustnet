@@ -109,7 +109,11 @@ fn read_link_at(parent: &File, name: &OsStr) -> io::Result<PathBuf> {
     }
 }
 
-fn parent_dir(path: &Path, invoking_uid: Option<u32>) -> io::Result<(File, OsString)> {
+fn parent_dir(
+    path: &Path,
+    invoking_uid: Option<u32>,
+    trust_any_output_dir: bool,
+) -> io::Result<(File, OsString)> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "output path has no file name")
     })?;
@@ -120,12 +124,16 @@ fn parent_dir(path: &Path, invoking_uid: Option<u32>) -> io::Result<(File, OsStr
     // Anchor relative paths to the process's existing working directory.
     // Resolving its absolute name would revisit ancestors above that directory.
     let mut dir = open_dir(if path.is_absolute() { "/" } else { "." })?;
-    validate_directory(&dir, invoking_uid)?;
+    if !trust_any_output_dir {
+        validate_directory(&dir, invoking_uid)?;
+    }
     let mut links = 0;
     while let Some(part) = pending.pop_front() {
         if part == OsStr::new("/") {
             dir = open_dir("/")?;
-            validate_directory(&dir, invoking_uid)?;
+            if !trust_any_output_dir {
+                validate_directory(&dir, invoking_uid)?;
+            }
             continue;
         }
         let name = c_name(&part)?;
@@ -163,7 +171,9 @@ fn parent_dir(path: &Path, invoking_uid: Option<u32>) -> io::Result<(File, OsStr
             continue;
         }
         let next = open_dir_at(&dir, &part)?;
-        validate_directory(&next, invoking_uid)?;
+        if !trust_any_output_dir {
+            validate_directory(&next, invoking_uid)?;
+        }
         dir = next;
     }
     Ok((dir, name.to_os_string()))
@@ -194,8 +204,9 @@ pub(super) fn open_private(
     append: bool,
     truncate: bool,
     invoking_uid: Option<u32>,
+    trust_any_output_dir: bool,
 ) -> io::Result<File> {
-    let (parent, name) = parent_dir(path, invoking_uid)?;
+    let (parent, name) = parent_dir(path, invoking_uid, trust_any_output_dir)?;
     let file = open_file_at(&parent, &name, append, false)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.nlink() != 1 {
@@ -220,14 +231,18 @@ pub(super) fn open_private(
     Ok(file)
 }
 
-pub(super) fn create_diagnostic(path: &Path, invoking_uid: Option<u32>) -> io::Result<File> {
+pub(super) fn create_diagnostic(
+    path: &Path,
+    invoking_uid: Option<u32>,
+    trust_any_output_dir: bool,
+) -> io::Result<File> {
     let logs = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             "diagnostic path has no directory",
         )
     })?;
-    let (parent, name) = parent_dir(logs, invoking_uid)?;
+    let (parent, name) = parent_dir(logs, invoking_uid, trust_any_output_dir)?;
     let name = c_name(&name)?;
     // SAFETY: parent and name are valid; an existing directory is checked below.
     let result = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) };
@@ -238,12 +253,15 @@ pub(super) fn create_diagnostic(path: &Path, invoking_uid: Option<u32>) -> io::R
         }
     }
     let dir = open_dir_at(&parent, OsStr::from_bytes(name.as_bytes()))?;
-    validate_directory(&dir, invoking_uid)?;
-    let dot = c_name(OsStr::new("."))?;
-    // SAFETY: dot resolves inside the retained directory, even for an O_PATH
-    // or O_SEARCH descriptor that cannot be passed directly to fchmod.
-    if unsafe { libc::fchmodat(dir.as_raw_fd(), dot.as_ptr(), 0o700, 0) } < 0 {
-        return Err(io::Error::last_os_error());
+    // Explicitly trusting the directory does not authorize changing its mode.
+    if !trust_any_output_dir {
+        validate_directory(&dir, invoking_uid)?;
+        let dot = c_name(OsStr::new("."))?;
+        // SAFETY: dot resolves inside the retained directory, even for an O_PATH
+        // or O_SEARCH descriptor that cannot be passed directly to fchmod.
+        if unsafe { libc::fchmodat(dir.as_raw_fd(), dot.as_ptr(), 0o700, 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     let file_name = path.file_name().ok_or_else(|| {
         io::Error::new(
@@ -276,9 +294,9 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             let path = std::path::Path::new("events.jsonl");
             let absolute = std::env::current_dir().unwrap().join(path);
-            let error = open_private(&absolute, true, false, None).unwrap_err();
+            let error = open_private(&absolute, true, false, None, false).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-            open_private(path, true, false, None)
+            open_private(path, true, false, None, false)
                 .unwrap()
                 .write_all(b"event")
                 .unwrap();
@@ -317,10 +335,11 @@ mod tests {
         fs::create_dir(&ancestor).unwrap();
         fs::create_dir(&destination).unwrap();
         fs::set_permissions(&ancestor, Permissions::from_mode(0o111)).unwrap();
-        let mut output = open_private(&destination.join("capture"), false, true, None).unwrap();
+        let mut output =
+            open_private(&destination.join("capture"), false, true, None, false).unwrap();
         output.write_all(b"capture").unwrap();
         let mut diagnostic =
-            create_diagnostic(&destination.join("logs/expected.log"), None).unwrap();
+            create_diagnostic(&destination.join("logs/expected.log"), None, false).unwrap();
         diagnostic.write_all(b"diagnostic").unwrap();
         fs::set_permissions(&ancestor, Permissions::from_mode(0o700)).unwrap();
         assert_eq!(fs::read(destination.join("capture")).unwrap(), b"capture");
@@ -340,9 +359,27 @@ mod tests {
         let path = root.join("logs/expected.log");
         fs::create_dir(root.join("logs")).unwrap();
         fs::write(&path, b"planted").unwrap();
-        let error = create_diagnostic(&path, None).unwrap_err();
+        let error = create_diagnostic(&path, None, false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(path).unwrap(), b"planted");
+    }
+
+    #[test]
+    fn diagnostic_opt_in_leaves_existing_directory_permissions_intact() {
+        let root = ScratchDir::new("diagnostic", "trust-directories");
+        let logs = root.join("logs");
+        fs::create_dir(&logs).unwrap();
+        fs::set_permissions(&logs, Permissions::from_mode(0o777)).unwrap();
+        let path = logs.join("new.log");
+
+        assert!(create_diagnostic(&path, None, false).is_err());
+        let file = create_diagnostic(&path, None, true).unwrap();
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&logs).unwrap().mode() & 0o777, 0o777);
+        assert_eq!(
+            create_diagnostic(&path, None, true).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
     }
 
     #[test]
@@ -351,7 +388,7 @@ mod tests {
         let target = root.join("target");
         fs::create_dir(&target).unwrap();
         std::os::unix::fs::symlink(&target, root.join("logs")).unwrap();
-        assert!(create_diagnostic(&root.join("logs/new.log"), None).is_err());
+        assert!(create_diagnostic(&root.join("logs/new.log"), None, false).is_err());
         assert!(!target.join("new.log").exists());
     }
 
@@ -362,7 +399,7 @@ mod tests {
         let replacement = root.join("replacement");
         fs::create_dir(&original).unwrap();
         fs::create_dir(&replacement).unwrap();
-        let (parent, name) = parent_dir(&original.join("capture"), None).unwrap();
+        let (parent, name) = parent_dir(&original.join("capture"), None, false).unwrap();
         fs::rename(&original, root.join("saved")).unwrap();
         fs::rename(&replacement, &original).unwrap();
         let mut file = open_file_at(&parent, &name, false, true).unwrap();
@@ -383,12 +420,14 @@ mod tests {
         let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: the path is a valid, terminated C string in this process.
         assert_eq!(unsafe { libc::chown(c_path.as_ptr(), 2001, 2001) }, 0);
-        let error = open_private(&path, false, true, None).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        for trust_any_output_dir in [false, true] {
+            let error = open_private(&path, false, true, None, trust_any_output_dir).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
         assert_eq!(fs::read(&path).unwrap(), b"keep existing bytes");
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o644);
         assert_eq!(fs::metadata(&path).unwrap().uid(), 2001);
-        let file = open_private(&path, false, true, Some(2001)).unwrap();
+        let file = open_private(&path, false, true, Some(2001), false).unwrap();
         assert_eq!(file.metadata().unwrap().uid(), 2001);
     }
 }
