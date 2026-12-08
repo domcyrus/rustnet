@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Buffer TUI frame writes and bracket non-empty updates with DEC Mode 2026 synchronized updates when the terminal supports ANSI escape sequences, skipping writes on unchanged frames (#776)
 - Keep scrolling graphs animating at the 20 fps heartbeat while the Help overlay is open instead of throttling visible background graphs to 500 ms (#776)
 - Classify SSH, and OpenVPN connections that open with a plain or `tls-auth` hard reset, on TCP port 443 as SSH and OpenVPN instead of HTTPS
+- Move an accepted TCP connection from `SYN_RECV` to `ESTABLISHED` on the peer's ACK, so a peer that connects and closes before this host sends anything no longer stays `SYN_RECV`
 
 ### Documentation
 - Refresh the README positioning (English, Simplified Chinese, Japanese), surface official distribution repositories (including Arch Linux `extra`, Void Linux, Homebrew Core, Alpine `community`, Nixpkgs, WinGet, Scoop Main, and `cargo binstall`), and document Void Linux and `--doctor` in the installation and usage guides
