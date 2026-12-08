@@ -95,6 +95,8 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let headless = matches.get_flag("headless");
+    #[cfg(unix)]
+    let trust_any_output_dir = matches.get_flag("trust-any-output-dir");
 
     // Never start terminal control or privileged capture accidentally from a
     // pipe, scheduler, or service. Machine consumers must opt in explicitly.
@@ -130,7 +132,11 @@ pub fn run() -> Result<()> {
         let log_level = log_level_str
             .parse::<LevelFilter>()
             .map_err(|_| anyhow::anyhow!("Invalid log level: {}", log_level_str))?;
-        setup_logging(log_level)?;
+        setup_logging(
+            log_level,
+            #[cfg(unix)]
+            trust_any_output_dir,
+        )?;
     }
 
     // Check privileges BEFORE initializing TUI (so error messages are visible)
@@ -302,7 +308,11 @@ pub fn run() -> Result<()> {
     // Retaining these descriptors also avoids reopening paths after the UID
     // drop or granting pathname write access through the sandbox.
     #[cfg(unix)]
-    let prepared = app::prepare_output_handles_for_invoking_uid(&config, invoking_output_uid());
+    let prepared = app::prepare_output_handles_for_invoking_uid(
+        &config,
+        invoking_output_uid(),
+        trust_any_output_dir,
+    );
     #[cfg(not(unix))]
     let prepared = app::prepare_output_handles(&config);
     let (output_handles, pcap_export_file) =
@@ -549,7 +559,7 @@ fn ensure_clean_shutdown(report: app::StopReport) -> Result<()> {
     Ok(())
 }
 
-fn setup_logging(level: LevelFilter) -> Result<()> {
+fn setup_logging(level: LevelFilter, #[cfg(unix)] trust_any_output_dir: bool) -> Result<()> {
     let log_dir = Path::new("logs");
     #[cfg(not(unix))]
     if !log_dir.exists() {
@@ -567,7 +577,11 @@ fn setup_logging(level: LevelFilter) -> Result<()> {
             } else {
                 log_dir.join(format!("rustnet_{timestamp}_{suffix}.log"))
             };
-            match app::create_private_diagnostic_file(&path, invoking_output_uid()) {
+            match app::create_private_diagnostic_file(
+                &path,
+                invoking_output_uid(),
+                trust_any_output_dir,
+            ) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => None,
                 result => Some(result),
             }
