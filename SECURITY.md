@@ -130,6 +130,8 @@ All three flags work normally within the sandbox.
 
 **Available since v1.7.0:** On Unix, existing explicit output files must belong to the effective user or a valid sudo caller. Output paths are opened relative to validated directory descriptors. Directories with unsafe ownership or permissions are rejected. Automatic diagnostic logs are created only as new files in a validated `logs/` directory. Use trusted private launch and output directories; changing permissions on an existing file cannot revoke descriptors another process already holds.
 
+On Unix, `--trust-any-output-dir` skips directory ownership and write-permission checks for diagnostic logs, JSON logs, PCAP and its sidecar, and PCAPNG. File checks still apply. Use this option only when you trust the users who can modify entries along those paths.
+
 ### Security Benefits
 
 If an attacker exploits a vulnerability in DPI/packet parsing:

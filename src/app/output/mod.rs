@@ -102,7 +102,7 @@ fn validate_output_paths_with_stdout(
 /// A failed open or overlapping descriptor leaves existing contents intact.
 /// JSON logging appends; capture files and their sidecar start empty.
 pub fn prepare_output_handles(config: &Config) -> io::Result<(AppOutputHandles, Option<fs::File>)> {
-    prepare_output_handles_with_owner(config, None, stdout_file_identity)
+    prepare_output_handles_with_owner(config, None, false, stdout_file_identity)
 }
 
 /// Accept existing files owned by the confirmed invoking user for explicit
@@ -110,8 +110,14 @@ pub fn prepare_output_handles(config: &Config) -> io::Result<(AppOutputHandles, 
 pub fn prepare_output_handles_for_invoking_uid(
     config: &Config,
     invoking_uid: Option<u32>,
+    trust_any_output_dir: bool,
 ) -> io::Result<(AppOutputHandles, Option<fs::File>)> {
-    prepare_output_handles_with_owner(config, invoking_uid, stdout_file_identity)
+    prepare_output_handles_with_owner(
+        config,
+        invoking_uid,
+        trust_any_output_dir,
+        stdout_file_identity,
+    )
 }
 
 #[cfg(test)]
@@ -119,27 +125,34 @@ fn prepare_output_handles_with_stdout(
     config: &Config,
     stdout_identity: impl FnOnce() -> io::Result<Option<(u64, u64)>>,
 ) -> io::Result<(AppOutputHandles, Option<fs::File>)> {
-    prepare_output_handles_with_owner(config, None, stdout_identity)
+    prepare_output_handles_with_owner(config, None, false, stdout_identity)
 }
 
 fn prepare_output_handles_with_owner(
     config: &Config,
     invoking_uid: Option<u32>,
+    trust_any_output_dir: bool,
     stdout_identity: impl FnOnce() -> io::Result<Option<(u64, u64)>>,
 ) -> io::Result<(AppOutputHandles, Option<fs::File>)> {
     let mut opened: Vec<OpenedOutput> = Vec::new();
     for (kind, path) in output_paths(config) {
-        let file = open_private_with_owner(&path, kind == OutputKind::JsonLog, false, invoking_uid)
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!(
-                        "failed to open {} output '{}': {error}",
-                        kind.label(),
-                        path.display()
-                    ),
-                )
-            })?;
+        let file = open_private_with_owner(
+            &path,
+            kind == OutputKind::JsonLog,
+            false,
+            invoking_uid,
+            trust_any_output_dir,
+        )
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "failed to open {} output '{}': {error}",
+                    kind.label(),
+                    path.display()
+                ),
+            )
+        })?;
         let identity = opened_file_identity(&file)?;
         if let Some(other) = opened.iter().find(|other| other.identity == identity) {
             return Err(io::Error::new(
@@ -321,8 +334,9 @@ pub fn open_private_append_file(path: impl AsRef<Path>) -> io::Result<fs::File> 
 pub fn create_private_diagnostic_file(
     path: impl AsRef<Path>,
     invoking_uid: Option<u32>,
+    trust_any_output_dir: bool,
 ) -> io::Result<fs::File> {
-    unix::create_diagnostic(path.as_ref(), invoking_uid)
+    unix::create_diagnostic(path.as_ref(), invoking_uid, trust_any_output_dir)
 }
 
 #[cfg(target_os = "windows")]
@@ -336,13 +350,14 @@ fn open_private_with_owner(
     append: bool,
     truncate: bool,
     _invoking_uid: Option<u32>,
+    _trust_any_output_dir: bool,
 ) -> io::Result<fs::File> {
     open_private(path, append, truncate)
 }
 
 #[cfg(not(target_os = "windows"))]
 fn open_private(path: impl AsRef<Path>, append: bool, truncate: bool) -> io::Result<fs::File> {
-    open_private_with_owner(path.as_ref(), append, truncate, None)
+    open_private_with_owner(path.as_ref(), append, truncate, None, false)
 }
 
 #[cfg(unix)]
@@ -351,8 +366,9 @@ fn open_private_with_owner(
     append: bool,
     truncate: bool,
     invoking_uid: Option<u32>,
+    trust_any_output_dir: bool,
 ) -> io::Result<fs::File> {
-    unix::open_private(path, append, truncate, invoking_uid)
+    unix::open_private(path, append, truncate, invoking_uid, trust_any_output_dir)
 }
 
 #[cfg(not(any(unix, target_os = "windows")))]
@@ -361,6 +377,7 @@ fn open_private_with_owner(
     append: bool,
     truncate: bool,
     _invoking_uid: Option<u32>,
+    _trust_any_output_dir: bool,
 ) -> io::Result<fs::File> {
     let path = path.as_ref();
     let mut options = fs::OpenOptions::new();
@@ -607,6 +624,31 @@ mod tests {
 
     fn scratch(tag: &str) -> ScratchDir {
         ScratchDir::new("output", tag)
+    }
+
+    #[test]
+    fn directory_opt_in_applies_to_all_explicit_outputs() {
+        let root = scratch("trust-directories");
+        let directory = root.join("shared");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let [json_log, pcap, pcapng] = ["events.jsonl", "capture.pcap", "capture.pcapng"]
+            .map(|name| directory.join(name).to_str().unwrap().to_owned());
+        let config = Config {
+            json_log_file: Some(json_log),
+            pcap_export_file: Some(pcap),
+            pcapng_export_file: Some(pcapng),
+            ..Config::default()
+        };
+
+        let error = super::prepare_output_handles(&config).err().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let (handles, capture) =
+            super::prepare_output_handles_for_invoking_uid(&config, None, true).unwrap();
+        assert!(handles.json_log.is_some());
+        assert!(capture.is_some());
+        assert!(handles.pcap_sidecar.is_some());
+        assert!(handles.pcapng_export.is_some());
     }
 
     #[test]

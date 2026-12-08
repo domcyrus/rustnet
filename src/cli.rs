@@ -319,6 +319,14 @@ pub fn build_cli() -> Command {
             .action(clap::ArgAction::SetTrue),
     );
 
+    #[cfg(unix)]
+    let cmd = cmd.arg(
+        Arg::new("trust-any-output-dir")
+            .long("trust-any-output-dir")
+            .help("Skip ownership and write-permission checks on output directories")
+            .action(clap::ArgAction::SetTrue),
+    );
+
     cmd
 }
 
