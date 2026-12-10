@@ -4,30 +4,29 @@
 
 > **最終確認日:** 2026-12-10。ネットワーク監視ツールは継続的に変化します。以下の内容は、この時点で公開されていた一次情報に基づいています。変更や誤りがある場合は、出典リンクを添えて Issue または Pull Request を作成してください。
 
-ネットワーク監視ツールは、軽量な帯域幅の確認からアクティブな診断、詳細なパケットフォレンジックまで、それぞれ異なる用途向けに設計されています。このページでは、ライセンス、ガバナンス、プライバシー、技術的機能の各観点から、RustNet と代表的なオープンソースツールを比較します。
+ネットワーク監視ツールは、軽量な帯域幅の確認からアクティブな診断、詳細なパケットフォレンジックまで、それぞれ異なる用途向けに設計されています。このページでは、RustNet が意図的に実装していない機能も含め、ライセンス、ガバナンス、プライバシー、技術的機能の各観点から RustNet と代表的なオープンソースツールを比較します。
 
 ## ライセンス、ガバナンス、データ処理
 
 | 項目 | RustNet | NetWatch | Wireshark / TShark | bandwhich | NetHogs | iftop |
 | --- | --- | --- | --- | --- | --- | --- |
-| **ライセンス** | Apache 2.0 | MIT（TUI および `netwatch-sdk`） | GPL-2.0-or-later | MIT | GPL-2.0-or-later | GPL-2.0-or-later |
-| **明示的な特許許諾** | あり（Apache 2.0 第 3 条） | なし（MIT には明示的な特許許諾条項なし） | なし（GPL-2.0 には明示的な特許許諾条項なし） | なし | なし | なし |
-| **プロジェクトの独立性と運営** | 独立したオープンソースプロジェクト | NetWatch Labs によるオープンソース TUI および SDK | Wireshark Foundation（非営利団体） | 独立したオープンソースプロジェクト（受動的メンテナンス中） | 独立したオープンソースプロジェクト | 独立したオープンソースプロジェクト |
-| **商用版・クラウドサービス** | なし | 別途ホスト型の NetWatch Cloud SaaS を提供（クローズドソースのバックエンド） | トレーニングやサポート等のサードパーティエコシステムあり。本体はオープンソース | なし | なし | なし |
-| **アカウントまたはサブスクリプション** | 不要 | オープンソース TUI では不要（NetWatch Cloud 利用時に必要） | 不要 | 不要 | 不要 | 不要 |
-| **クラウド依存** | なし | ローカルでの TUI 利用には不要。任意の `--remote` ストリーミング機能あり | なし | なし | なし | なし |
+| **ライセンス** | Apache 2.0（明示的な特許許諾あり） | MIT（TUI および `netwatch-sdk`。明示的な特許許諾なし） | GPL-2.0-or-later | MIT | GPL-2.0-or-later | GPL-2.0-or-later |
+| **プロジェクト運営** | 独立したオープンソースプロジェクト | NetWatch Labs によるオープンソース TUI および SDK | Wireshark Foundation（非営利団体） | 独立したオープンソースプロジェクト | 独立したオープンソースプロジェクト | 独立したオープンソースプロジェクト |
+| **商用版・クラウドエコシステム** | なし | 別途ホスト型の NetWatch Cloud SaaS を提供（クローズドソースのバックエンド） | トレーニングやサポート等のサードパーティエコシステムあり。本体はオープンソース | なし | なし | なし |
+| **アカウントとクラウド依存** | なし | ローカルでの TUI 利用には不要（アカウントは NetWatch Cloud 向け。任意の `--remote` ストリーミングあり） | なし | なし | なし | なし |
 | **テレメトリとローカルデータ処理** | ローカル処理、テレメトリなし。逆引き DNS はデフォルトで有効（`--no-resolve-dns` で無効化可能）。ローカル GeoIP データベースを使用 | デフォルトでローカル処理、クラウドへの自動送信なし。任意の `--remote`、`geoip update`、アクティブプローブ、デフォルト無効の AI Insights を搭載 | ローカル処理、テレメトリなし。名前解決は無効化可能 | ローカル処理、テレメトリなし。逆引き DNS は任意（`--no-resolve` で無効化可能） | ローカル処理、テレメトリなし | ローカル処理、テレメトリなし。逆引き DNS は任意（`-n` で無効化可能） |
 
 ## 技術的機能と対応プラットフォーム
 
 | 項目 | RustNet | NetWatch | Wireshark / TShark | bandwhich | NetHogs | iftop |
 | --- | --- | --- | --- | --- | --- | --- |
-| **監視方式** | パッシブな読み取り専用キャプチャ（アクティブプローブなし） | パケットキャプチャとソケット検査に加え、アクティブプローブ（レイテンシ、traceroute、ターゲットプローブ）を実行 | パッシブキャプチャおよびオフラインのパケット解析 | パッシブなパケットキャプチャ（パケットサイズ集計） | パッシブなパケットキャプチャ | パッシブなパケットキャプチャ |
+| **監視方式** | パッシブな読み取り専用キャプチャ（アクティブプローブなし。キャプチャ権限が必要） | パケットキャプチャとソケット検査に加え、アクティブプローブ（レイテンシ、traceroute、ターゲットプローブ）を実行。基本的なインターフェース・ソケット表示は非特権で動作 | パッシブキャプチャおよびオフラインのパケット解析 | パッシブなパケットキャプチャ（パケットサイズ集計） | パッシブなパケットキャプチャ | パッシブなパケットキャプチャ |
 | **プロセス帰属** | Linux（eBPF + procfs）、macOS（PKTAP + `lsof`）、Windows（ETW + IP Helper）、FreeBSD（`sockstat`） | Linux（procfs + `netwatch-sdk` 経由の eBPF ヒント）、macOS（`lsof` / PKTAP）、Windows（IP Helper）、FreeBSD（`sockstat`） | OS ネイティブのプロセス帰属なし（PCAPNG に埋め込まれたプロセス注釈の表示は可能） | Linux（`/proc`）、macOS（`lsof`）、Windows（WinAPI） | Linux（`/proc`）。macOS および FreeBSD は接続のみ表示 | なし（ホストとポートの組ごとに集計） |
 | **コンテナおよび Kubernetes 帰属** | Linux コンテナ帰属を標準搭載（cgroup による Docker、Podman、LXC 識別）および任意の `kubernetes` 機能（ローカル cgroup と kubelet ログ、`kubectl-rustnet` 対応） | 現バージョンでは組み込みの Kubernetes や cgroup Pod 帰属の記載なし（`--net=host --pid=host` でコンテナ実行は可能） | ネイティブのホスト Pod/コンテナ帰属なし（デバッグコンテナで `tshark`/`dumpcap` が広く利用される） | 組み込みのコンテナ・Kubernetes 帰属なし | 組み込みのコンテナ・Kubernetes 帰属なし | 組み込みのコンテナ・Kubernetes 帰属なし |
-| **ディープパケットインスペクション（DPI）** | 約 20 の主要プロトコル向けパッシブ DPI を内蔵（HTTP、TLS/SNI、DNS、SSH、QUIC、データベース、VPN ハンドシェイク、LAN プロトコルなど） | パケットデコードを内蔵（HTTP、TLS/SNI、DNS、QUIC、JA4、`SSLKEYLOGFILE` による任意の TLS 復号） | 数千のプロトコルディセクタ、ストリーム再構築、ペイロード全体の復号 | なし | なし | なし |
-| **サンドボックスと権限削減** | 初期化後のケーパビリティ削除および root UID 降格（Linux、macOS、FreeBSD）、Linux Landlock、macOS Seatbelt、Windows トークン特権削除および Job Object 子プロセス制限 | Linux でのケーパビリティ削除および Landlock ワーカーポリシー。macOS、Windows、FreeBSD のサンドボックスは未実装 | `dumpcap` による権限分離（キャプチャ処理と非特権ディセクタを分離） | Linux ファイルケーパビリティ（`setcap`）対応。組み込みの初期化後サンドボックスなし | Linux ファイルケーパビリティ（`setcap`）対応。組み込みの初期化後サンドボックスなし | 組み込みの初期化後サンドボックスなし |
-| **ヘッドレス動作** | `--headless` によりバージョン付き JSONL（増分更新やパッシブ診断結果を含む）または単一の JSON スナップショットを出力 | `diagnose run --format json`、`daemon --metrics`（Prometheus）、任意の `--remote` ストリーミング | `tshark` および `dumpcap`（JSON、EK、PDML、テキスト出力） | 生テキスト出力モード（`--raw`） | トレースモード（`-t`） | テキストモード（`-t`） |
+| **プロトコル解析（メタデータ / DPI）** | 約 20 の主要プロトコル向けパッシブ DPI を内蔵（HTTP、TLS/SNI、DNS、SSH、QUIC、データベース、VPN ハンドシェイク、LAN プロトコルなど） | パケットデコードを内蔵（HTTP、TLS/SNI、DNS、QUIC、JA4）に加え、ベースライン診断およびエグレスポリシー検査を搭載 | 数千のプロトコルディセクタ | なし | なし | なし |
+| **ペイロード検査と TLS 復号** | なし（メタデータのみの DPI。ペイロード全体や TLS 復号には Wireshark または NetWatch を使用） | あり（ライブパケット検査および `SSLKEYLOGFILE` による任意の TLS 1.2/1.3 復号） | あり（ペイロード全体の検査、ストリーム再構築、TLS/プロトコル復号） | なし | なし | なし |
+| **サンドボックスと権限削減** | 初期化後のケーパビリティ削除および root UID 降格（Linux、macOS、FreeBSD）、Linux Landlock、macOS Seatbelt、Windows トークン特権削除および Job Object 制限（Windows はファイルシステム・ネットワークのサンドボックスなし。FreeBSD は UID 降格のみで Capsicum 未対応） | Linux でのケーパビリティ削除、Landlock ワーカーポリシー、対応 Linux アーキテクチャでのスレッド単位 `socket(2)` 制限。macOS、Windows、FreeBSD のサンドボックスは未実装 | `dumpcap` による権限分離（キャプチャ処理と非特権ディセクタを分離） | Linux ファイルケーパビリティ（`setcap`）対応。組み込みの初期化後サンドボックスなし | Linux ファイルケーパビリティ（`setcap`）対応。組み込みの初期化後サンドボックスなし | 組み込みの初期化後サンドボックスなし |
+| **ヘッドレス動作とメトリクス** | `--headless` によりバージョン付き JSONL（増分更新やパッシブ診断結果を含む）または単一の JSON スナップショットを出力。Prometheus 連携は外部エクスポーターを使用 | `diagnose run --format json`、内蔵 Prometheus エクスポーター（`daemon --metrics`）、任意の `--remote` ストリーミング | `tshark` および `dumpcap`（JSON、EK、PDML、テキスト出力） | 生テキスト出力モード（`--raw`） | トレースモード（`-t`） | テキストモード（`-t`） |
 | **キャプチャ出力** | PCAP（`.connections.jsonl` サイドカー付き）およびリアルタイム注釈付き PCAPNG | PCAP および PCAPNG（実験的な JSON パケットコメント付き） | PCAPNG および PCAP にネイティブ対応 | 非対応 | 非対応 | 非対応 |
 | **対応 OS** | Linux、macOS、Windows、FreeBSD | Linux、macOS、Windows、FreeBSD | Linux、macOS、Windows、BSD およびその他の Unix 系 OS | Linux、macOS、Windows（Android はベストエフォート） | Linux（完全なプロセス帰属）、macOS・FreeBSD（接続のみ） | Linux、macOS、BSD およびその他の Unix 系 OS |
 
@@ -35,11 +34,11 @@
 
 ### RustNet
 
-RustNet は Apache 2.0 の独立したオープンソースプロジェクトであり、商用版、有料機能プラン、クラウドサービスはありません。パッシブかつローカルファーストなリアルタイム接続監視に特化しており、プロセス・コンテナ・Kubernetes 帰属、内蔵 DPI、ヘッドレス JSON スナップショット、Wireshark 互換の PCAP/PCAPNG 出力、および複数プラットフォームでの初期化後サンドボックスを備えています。サンドボックスの適用範囲やネットワーク通信の詳細は [SECURITY.md](SECURITY.md)、プラットフォームごとのバックエンド構成は [ARCHITECTURE.md](ARCHITECTURE.md) を参照してください。
+RustNet は Apache 2.0 の独立したオープンソースプロジェクトであり、商用版、有料機能プラン、クラウドサービスはありません。パッシブかつローカルファーストなリアルタイム接続監視に特化しており、プロセス・コンテナ・Kubernetes 帰属、メタデータのみの DPI、ヘッドレス JSON スナップショット、Wireshark 互換の PCAP/PCAPNG 出力、および複数プラットフォームでの初期化後サンドボックスを備えています。アクティブプローブ、TLS 復号、ペイロード全体の保持は意図的に行いません。サンドボックスの適用範囲やネットワーク通信の詳細は [SECURITY.md](SECURITY.md)、プラットフォームごとのバックエンド構成は [ARCHITECTURE.md](ARCHITECTURE.md) を参照してください。
 
 ### NetWatch
 
-NetWatch（`netwatch-tui`）は Rust 製のターミナル向けネットワーク診断ツールで、パケットキャプチャやソケット検査に加え、ホップ単位のレイテンシ測定、traceroute、診断ルールといったアクティブ診断機能や、`SSLKEYLOGFILE` による任意の TLS 復号を備えています。
+NetWatch（`netwatch-tui`）は Rust 製のターミナル向けネットワーク診断ツールで、パケットキャプチャやソケット検査に加え、ホップ単位のレイテンシ測定、traceroute、エグレスポリシー検査、診断ルールといったアクティブ診断機能、内蔵 Prometheus メトリクスデーモン、非特権でのインターフェース・ソケット表示、および `SSLKEYLOGFILE` による任意の TLS 復号を備えています。
 
 ライセンスとエコシステムは次の 3 つの要素に分かれています。
 
