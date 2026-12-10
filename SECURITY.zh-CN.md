@@ -4,7 +4,7 @@
 
 > **文档版本：** `main` 分支上的本指南描述开发中的代码，可能包含尚未发布的变更。使用 v1.8.0 时，请参阅 [v1.8.0 安全指南](https://github.com/domcyrus/rustnet/blob/v1.8.0/SECURITY.zh-CN.md)。运行 `rustnet --version` 查看已安装的版本。
 
-RustNet 处理不受信任的网络数据，因此纵深防御至关重要。本文档描述了已实现的安全措施。
+RustNet 处理不受信任的网络数据，因此纵深防御至关重要。本文档描述了已实现的安全机制、各平台的适用范围及其局限性。这些措施用于降低风险并缩小影响范围，属于工程防护手段，而非绝对的安全保证。
 
 > **自 v1.7.0 起可用的加固：** 请求的 UID/GID 降权失败时中止启动、保留安全打开的输出文件描述符且不为 Seatbelt 添加输出路径例外，以及检测输出文件冲突。下文的 Linux 启动 socket 清单也自 v1.7.0 起可用。
 
@@ -259,9 +259,12 @@ RustNet 仅监控流量，不会：
 
 ## 网络通信<a id="no-external-communication"></a>
 
-RustNet 没有遥测、云服务或远程 API。GeoIP 查询使用本地数据库文件。
-反向 DNS 默认启用，可能向系统配置的 DNS 解析器发送针对所观察 IP 地址的 PTR 查询。
-使用 `--no-resolve-dns` 可避免这些查询。除非你自行分享，捕获的流量、日志和导出文件均保存在本地。
+RustNet 在本地处理网络数据，不包含遥测端点、账号、云服务或必需的远程 API。
+
+- **被动流量监控**：数据包捕获以只读、非混杂模式运行，不会注入探测包或修改流量。
+- **可选反向 DNS 查询**：反向 DNS 默认启用，可能向系统配置的 DNS 解析器发送针对所观察 IP 地址的 PTR 查询（跳过未指定地址和特殊用途地址）。使用 `--no-resolve-dns` 可完全禁用这些查询。
+- **本地 GeoIP 数据库**：国家、城市和 ASN 信息仅从本地 MaxMind `.mmdb` 数据库文件读取，不发起任何外部请求。
+- **显式本地导出**：捕获数据包（`--pcap-export`、`--pcapng-export`）、JSON 日志（`--json-log`）、无界面快照和诊断日志（`--log-level`）仅在用户显式请求时写入，除非你主动传输或分享，否则都保留在本地文件系统中。
 
 ## 日志文件隐私<a id="log-file-privacy"></a>
 
@@ -318,6 +321,7 @@ RustNet 采取以下措施防护供应链攻击：
 
 - **依赖锁文件**：`Cargo.lock` 已提交到仓库，固定所有传递依赖版本并记录源校验和。这防止静默版本升级。
 - **安全审计**：`cargo audit` 在每次 push 和 pull request 时于 CI 中运行，对照 RustSec Advisory Database 检查依赖并检测已撤回的版本。一个每日定时工作流会重新检查已提交的 `Cargo.lock`，因此新发布的公告和版本撤回无需 push 即可被发现。
+- **公开 CI 与解析器测试**：Pull Request 会自动运行格式检查、clippy、多平台构建和测试，包括针对 `rustnet-core` 协议解析器的 32 位 `i686` 专项测试，覆盖调试模式溢出检查与发布模式算术运算。
 - **CI action 固定**：所有 GitHub Actions 均通过 commit SHA（而非标签）固定，防止对上游 action 的标签重写攻击。
 - **保守的依赖策略**：新依赖需要说明理由，并审查其维护状态和安全记录（参见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)）。
 - **构建时完整性**：Windows Npcap SDK 下载在 `build.rs` 中对照硬编码的 SHA256 校验和进行验证。

@@ -18,7 +18,7 @@
 
 **See which apps are talking to the internet, where your traffic goes, and when connections break, all from your terminal.**
 
-RustNet bridges the gap between `ss`/`iftop` and Wireshark. It passively monitors live TCP, UDP, and QUIC connections on Linux, macOS, Windows, and FreeBSD with kernel-level process attribution, deep protocol inspection, and post-init sandboxing — working cleanly over SSH without sending a single probe packet on the wire.
+RustNet is an independent, local-first terminal network monitor that bridges the gap between `ss`/`iftop` and Wireshark. It passively monitors live TCP, UDP, and QUIC connections on Linux, macOS, Windows, and FreeBSD with kernel-level process attribution, deep protocol inspection, and post-init sandboxing, working cleanly over SSH without sending active probe packets on the wire.
 
 <p align="center">
   <img src="./assets/rustnet.gif" alt="RustNet demo" width="800">
@@ -26,10 +26,11 @@ RustNet bridges the gap between `ss`/`iftop` and Wireshark. It passively monitor
 
 ## Why RustNet?
 
+- **Independent and privacy-first:** Fully open source under Apache 2.0. No accounts, subscriptions, telemetry, or cloud dependencies. All features are available to everyone, and your network data stays under your control.
 - **Process & container attribution:** Matches connections to processes (even short-lived ones) using Linux eBPF (`fentry`/`fexit` and `kprobe`), macOS PKTAP, Windows ETW/IP Helper, and FreeBSD `sockstat` — plus Docker, Podman, LXC, and Kubernetes pod/namespace attribution without daemon sockets.
 - **Built-in passive diagnostics:** Spots failed TCP handshakes, resets, zero-window stalls, DNS failures and timeouts, plaintext HTTP 4xx/5xx errors, and legacy/cleartext protocols in one expandable **Health & Host** view.
 - **Deep protocol visibility & instant filtering:** Inspects HTTP, HTTPS/TLS (SNI/ALPN), QUIC, DNS, SSH, MySQL, Redis, PostgreSQL, WireGuard, OpenVPN, MQTT, and 802.1Q VLANs. Filter live with vim/fzf-style queries (`process:`, `sni:`, `port:`, `state:`, `container:`, `/regex/`).
-- **Strictly passive & sandboxed:** Sends zero active probes, drops root and capture capabilities after initialization, and applies Linux Landlock, macOS Seatbelt, or Windows Job Object sandboxing.
+- **Strictly passive & security-conscious by design:** Sends zero active probes, supports least-privilege execution, drops root and capture capabilities after initialization, applies platform sandboxing where supported (Linux Landlock, macOS Seatbelt, and Windows token privilege removal with Job Object child-process limits), validates output files, and processes captured data locally. See [SECURITY.md](SECURITY.md) for scope, limits, and optional reverse DNS behavior.
 - **Scriptable headless mode & Wireshark exports:** Stream versioned JSON/JSONL deltas (`--headless`) for automation or separate unprivileged metrics exporters, and export PCAP or annotated PCAPNG captures.
 - **Shipped in official repositories:** Packaged in **Homebrew Core**, **Arch Linux `extra`**, **Void Linux**, **Alpine `community`**, **Nixpkgs**, **WinGet**, and **Scoop Main**, alongside portable static Linux binaries.
 
@@ -92,8 +93,9 @@ On macOS, configuring BPF access also allows running without `sudo` (falling bac
 
 - [Installation](INSTALL.md): platforms, permissions, static binaries, and troubleshooting
 - [Usage](USAGE.md): controls, filtering, headless automation, and capture exports
-- [Security](SECURITY.md): sandboxing and privilege management
+- [Security](SECURITY.md): sandboxing, privilege management, network communication, and supply chain security
 - [Architecture](ARCHITECTURE.md): platform backends and performance
+- [Profiling](PROFILING.md): CPU and headless snapshot performance profiling
 - [Kubernetes and containers](KUBERNETES.md): pod/container attribution and capture exports
 - [QUIC inspection](QUIC.md): handshake storage and library compatibility (available since v1.7.0)
 - [Changelog](CHANGELOG.md): releases and upcoming changes
@@ -105,6 +107,19 @@ On macOS, configuring BPF access also allows running without `sudo` (falling bac
 - **Unix output safety (v1.7.0+):** RustNet requires trusted directories for Unix output files and creates diagnostic logs exclusively.
 - **ARM DEB packages (v1.7.0+):** Fixes ARM DEB compatibility with older glibc and Debian 13's time64 libraries; see [INSTALL.md](INSTALL.md#debianubuntu-deb-packages).
 - **Windows Npcap (v1.7.0+):** Default Npcap settings are supported since v1.7.0; v1.6.0 requires "WinPcap API compatible mode".
+
+## Project Commitment
+
+Your network. Your data. Your tool.
+
+RustNet is an independent open-source project. As an ongoing project commitment (not a legally binding guarantee):
+
+- All features remain freely available under [Apache License 2.0](LICENSE).
+- No commercial editions, paid feature tiers, or hosted cloud versions. RustNet is built on the belief that open-source software should stay genuinely open, with every feature freely available to everyone.
+- No mandatory accounts, subscriptions, or cloud services are required.
+- RustNet does not include telemetry or automatically transmit captured network data.
+- Users remain in control of their data, with local processing and explicit, user-initiated exports.
+- Development priorities are driven by user needs, technical quality, security, and reliability.
 
 The `rustnet` binary is the supported product. Workspace crate APIs are internal and may change without compatibility shims.
 
