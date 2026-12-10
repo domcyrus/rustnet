@@ -96,6 +96,7 @@ On macOS, configuring BPF access also allows running without `sudo` (falling bac
 - [Architecture](ARCHITECTURE.md): platform backends and performance
 - [Kubernetes and containers](KUBERNETES.md): pod/container attribution and capture exports
 - [QUIC inspection](QUIC.md): handshake storage and library compatibility (available since v1.7.0)
+- [Tool comparison](COMPARISON.md): how RustNet compares with similar tools
 - [Changelog](CHANGELOG.md): releases and upcoming changes
 - [Contributing](CONTRIBUTING.md): how to contribute
 
