@@ -34,6 +34,22 @@ pub struct SshKexInit {
     pub has_strict_kex_c: bool,
     /// Server offered `kex-strict-s-v00@openssh.com` (Terrapin mitigation).
     pub has_strict_kex_s: bool,
+    /// Bitmask of name-lists that were truncated or unreached because the
+    /// `SSH_MSG_KEXINIT` exceeded a single TCP segment (e.g. default OpenSSH
+    /// 10.0 > 1,448-byte MSS). `0` means all six algorithm lists were complete.
+    pub truncated_fields: u8,
+}
+
+impl SshKexInit {
+    pub const TRUNC_HOST_KEY: u8 = 1 << 0;
+    pub const TRUNC_CIPHER_C2S: u8 = 1 << 1;
+    pub const TRUNC_CIPHER_S2C: u8 = 1 << 2;
+    pub const TRUNC_MAC_C2S: u8 = 1 << 3;
+    pub const TRUNC_MAC_S2C: u8 = 1 << 4;
+
+    pub const fn is_truncated(&self, flag: u8) -> bool {
+        (self.truncated_fields & flag) != 0
+    }
 }
 
 /// Deterministic SSHv2 negotiated algorithms derived by intersecting both

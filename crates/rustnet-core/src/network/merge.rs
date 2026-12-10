@@ -1554,6 +1554,7 @@ mod tests {
                 mac_s2c: vec!["hmac-sha2-256".into()],
                 has_strict_kex_c: true,
                 has_strict_kex_s: false,
+                truncated_fields: 0,
             })),
             ..SshInfo::default()
         };
@@ -1567,6 +1568,7 @@ mod tests {
                 mac_s2c: vec!["hmac-sha2-256".into()],
                 has_strict_kex_c: false,
                 has_strict_kex_s: true,
+                truncated_fields: 0,
             })),
             ..SshInfo::default()
         };
