@@ -1285,16 +1285,10 @@ pub(in crate::ui) fn draw_connection_details(
         details.section_styled(title, theme::bold_fg(non_dpi_app_color()));
     }
     crate::connection_details::visit_application_fields(conn, |field| {
-        if let Some(val) = field.value.as_deref() {
+        if field.value.is_some() {
             if field.warning {
                 details.field_styled_opt(field.label, field.value, theme::fg(theme::warn()));
-            } else if field.label == "Cipher Suite"
-                || (field.label == "TLS Security"
-                    && (val.contains("AEAD")
-                        || val.contains("PFS")
-                        || val.contains("EMS")
-                        || val.contains("PQ")))
-            {
+            } else if field.positive {
                 details.field_styled_opt(field.label, field.value, theme::fg(theme::ok()));
             } else {
                 details.field_opt(field.label, field.value);

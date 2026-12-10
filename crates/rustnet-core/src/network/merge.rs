@@ -764,17 +764,24 @@ pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -
         dst_tls.cipher_suite = src_tls.cipher_suite;
         updated = true;
     }
-    if let Some(src_group) = src_tls.key_exchange_group {
-        let promote_group = dst_tls.key_exchange_group.is_none()
-            || (src_tls.key_exchange_from_server && !dst_tls.key_exchange_from_server);
-        if promote_group
-            && (dst_tls.key_exchange_group != Some(src_group)
-                || dst_tls.key_exchange_from_server != src_tls.key_exchange_from_server)
-        {
-            dst_tls.key_exchange_group = Some(src_group);
-            dst_tls.key_exchange_from_server = src_tls.key_exchange_from_server;
-            updated = true;
+    let kex_rank = |t: &TlsInfo| -> u8 {
+        if t.key_exchange_group.is_none() {
+            0
+        } else if t.key_exchange_from_server {
+            3
+        } else if t.key_exchange_from_key_share {
+            2
+        } else {
+            1
         }
+    };
+    if let Some(src_group) = src_tls.key_exchange_group
+        && kex_rank(src_tls) > kex_rank(dst_tls)
+    {
+        dst_tls.key_exchange_group = Some(src_group);
+        dst_tls.key_exchange_from_key_share = src_tls.key_exchange_from_key_share;
+        dst_tls.key_exchange_from_server = src_tls.key_exchange_from_server;
+        updated = true;
     }
     if src_tls.client_offered_tls13 && !dst_tls.client_offered_tls13 {
         dst_tls.client_offered_tls13 = true;
@@ -1420,6 +1427,54 @@ mod tests {
         assert_eq!(merged.key_exchange_group, Some(0x001d));
         assert!(merged.key_exchange_from_server);
         assert_eq!(merged.sni.as_deref(), Some("legacy.example"));
+    }
+
+    #[test]
+    fn test_merge_tls_info_promotes_reassembled_key_share_and_handles_provisional_server_version() {
+        // 1. Reassembled QUIC ClientHello `key_share` replaces earlier `supported_groups` fallback.
+        let mut quic_tls = Some(TlsInfo {
+            version: Some(TlsVersion::Tls13),
+            key_exchange_group: Some(0x001d), // x25519 from supported_groups fallback
+            key_exchange_from_key_share: false,
+            key_exchange_from_server: false,
+            ..TlsInfo::new()
+        });
+        let reassembled_client_key_share = Some(TlsInfo {
+            version: Some(TlsVersion::Tls13),
+            key_exchange_group: Some(0x11ec), // X25519MLKEM768 from actual key_share
+            key_exchange_from_key_share: true,
+            key_exchange_from_server: false,
+            ..TlsInfo::new()
+        });
+        assert!(merge_tls_info(&mut quic_tls, &reassembled_client_key_share));
+        let merged = quic_tls.as_ref().unwrap();
+        assert_eq!(merged.key_exchange_group, Some(0x11ec));
+        assert!(merged.key_exchange_from_key_share);
+        assert!(!merged.key_exchange_from_server);
+
+        // 2. Provisional TLS 1.2 from a truncated TLS 1.3 ServerHello is replaced once a
+        //    complete TLS 1.3 ServerHello with `supported_versions` arrives.
+        let mut provisional = Some(TlsInfo {
+            version: Some(TlsVersion::Tls12),
+            version_from_server: false,
+            cipher_suite: Some(0x1301),
+            ..TlsInfo::new()
+        });
+        let negotiated_tls13 = Some(TlsInfo {
+            version: Some(TlsVersion::Tls13),
+            version_from_server: true,
+            cipher_suite: Some(0x1301),
+            key_exchange_group: Some(0x11ec),
+            key_exchange_from_key_share: true,
+            key_exchange_from_server: true,
+            ..TlsInfo::new()
+        });
+        assert!(merge_tls_info(&mut provisional, &negotiated_tls13));
+        let merged = provisional.unwrap();
+        assert_eq!(merged.version, Some(TlsVersion::Tls13));
+        assert!(merged.version_from_server);
+        assert_eq!(merged.key_exchange_group, Some(0x11ec));
+        assert!(merged.key_exchange_from_server);
     }
 
     /// A follow-up query on the same socket must not erase the last response

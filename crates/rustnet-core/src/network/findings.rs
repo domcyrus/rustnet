@@ -740,14 +740,8 @@ fn inspect_tls(
     let cbc_without_etm =
         cipher.is_some_and(|c| c.is_cbc) && tls.is_some_and(|t| t.encrypt_then_mac == Some(false));
     let weak_kex = tls
-        .filter(|t| t.key_exchange_from_server)
-        .and_then(TlsInfo::key_exchange_info)
-        .filter(|g| {
-            matches!(
-                g.kind,
-                NamedGroupKind::ObsoletePqDraft | NamedGroupKind::ClassicalLegacy
-            )
-        });
+        .filter(|t| t.is_deprecated_key_exchange())
+        .and_then(TlsInfo::key_exchange_info);
 
     if let Some(alert) = alert {
         counts.alerts += 1;
@@ -827,7 +821,7 @@ fn inspect_tls(
                     NamedGroupKind::ObsoletePqDraft => reasons.push(format!(
                         "obsolete PQ draft group {name} (superseded by RFC 10024)"
                     )),
-                    NamedGroupKind::ClassicalLegacy => {
+                    NamedGroupKind::ClassicalLegacy | NamedGroupKind::Ffdhe => {
                         reasons.push(format!("legacy key exchange group {name}"))
                     }
                     _ => {}
@@ -1533,5 +1527,47 @@ mod tests {
         assert_eq!(sec_f.severity, FindingSeverity::Error);
         assert_eq!(sec_f.affected_count, 1);
         assert!(sec_f.observations[0].detail.contains("SSH-1"));
+
+        // FFDHE deprecation is scoped to TLS 1.2 (RFC 10015), not TLS 1.3 (RFC 7919 / RFC 9846).
+        let mut tls13_ffdhe = tcp_conn("198.51.100.38:443");
+        tls13_ffdhe.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    version_from_server: true,
+                    cipher_suite: Some(0x1301),
+                    key_exchange_group: Some(0x0100), // ffdhe2048
+                    key_exchange_from_key_share: true,
+                    key_exchange_from_server: true,
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let mut tls12_ffdhe = tcp_conn("198.51.100.39:443");
+        tls12_ffdhe.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls12),
+                    version_from_server: true,
+                    cipher_suite: Some(0xc02f),
+                    key_exchange_group: Some(0x0100), // ffdhe2048
+                    key_exchange_from_key_share: true,
+                    key_exchange_from_server: true,
+                    extended_master_secret: Some(true),
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let ffdhe_entries = evaluate_extended_findings(
+            &[tls13_ffdhe, tls12_ffdhe],
+            &DnsAnalyticsSnapshot::default(),
+            &[],
+        );
+        let ffdhe_tls = ffdhe_entries
+            .iter()
+            .find(|e| e.id == FindingId::TlsHealth)
+            .expect("TLS 1.2 FFDHE should trigger finding");
+        assert_eq!(ffdhe_tls.affected_count, 1);
+        assert!(ffdhe_tls.observations[0].detail.contains("ffdhe2048"));
     }
 }

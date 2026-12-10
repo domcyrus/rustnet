@@ -387,15 +387,18 @@ fn parse_extensions_block(
 }
 
 fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: TlsParseOptions) {
-    // Legacy server version. On TCP this intentionally overwrites the
-    // record-layer version even when unparseable; the supported_versions
-    // extension overrides it again.
+    // Legacy server version. Keep TLS 1.2 (0x0303) provisional until
+    // `supported_versions` (0x002b) is seen or the extensions block is known to
+    // be complete without it, since TLS 1.3 ServerHello always carries 0x0303
+    // in `legacy_version` (RFC 8446 §4.1.3).
+    let mut legacy_version = None;
     if opts.use_legacy_version() {
         if data.len() < 2 {
             return;
         }
-        info.version = version_from_bytes(data[0], data[1]);
-        info.version_from_server = info.version.is_some();
+        legacy_version = version_from_bytes(data[0], data[1]);
+        info.version = legacy_version;
+        info.version_from_server = legacy_version.is_some_and(|v| v != TlsVersion::Tls12);
     }
 
     // Inspect ServerHello.random (bytes 2..34) for HelloRetryRequest and
@@ -436,6 +439,19 @@ fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: 
 
     // Extensions (optional in TLS 1.2 and earlier)
     let ext_flags = parse_extensions_block(data, offset, info, false, is_hrr, opts);
+
+    // If `legacy_version` was 0x0303 (TLS 1.2) and `supported_versions` (0x002b)
+    // was not observed, promote `version_from_server = true` only when the
+    // ServerHello extensions block was completely parsed (or absent on a
+    // complete ServerHello), proving TLS 1.2 was negotiated rather than a
+    // truncated TLS 1.3 ServerHello.
+    if !is_hrr && !info.version_from_server && legacy_version == Some(TlsVersion::Tls12) {
+        let extensions_complete = ext_flags.as_ref().is_some_and(|f| f.complete)
+            || (ext_flags.is_none() && is_complete && offset == data.len());
+        if extensions_complete {
+            info.version_from_server = true;
+        }
+    }
 
     if !is_hrr {
         match ext_flags {
@@ -523,6 +539,7 @@ fn parse_extensions(
                     if !client_key_share_seen && let Some(group) = parse_supported_groups(ext_data)
                     {
                         info.key_exchange_group = Some(group);
+                        info.key_exchange_from_key_share = false;
                         info.key_exchange_from_server = false;
                     }
                 }
@@ -557,11 +574,13 @@ fn parse_extensions(
                     if is_client {
                         if let Some(group) = parse_client_key_share(ext_data) {
                             info.key_exchange_group = Some(group);
+                            info.key_exchange_from_key_share = true;
                             info.key_exchange_from_server = false;
                             client_key_share_seen = true;
                         }
                     } else if let Some(group) = parse_server_key_share(ext_data) {
                         info.key_exchange_group = Some(group);
+                        info.key_exchange_from_key_share = true;
                         info.key_exchange_from_server = !is_hrr;
                     }
                 }
@@ -1144,7 +1163,10 @@ mod tests {
         assert_eq!(bare_info.extended_master_secret, Some(false));
         assert_eq!(bare_info.encrypt_then_mac, Some(false));
 
-        // 5. Truncated TLS 1.2 ServerHello -> EMS/EtM stay None (no false positives)
+        // 5. Truncated ServerHello (cut before extensions finish):
+        //    - EMS/EtM stay None (no false positives)
+        //    - legacy_version 0x0303 stays provisional (`version_from_server == false`) so a
+        //      partial TLS 1.3 ServerHello cannot lock the connection to TLS 1.2 forever.
         let truncated = &tls12_hardened[..tls12_hardened.len() - 4];
         let mut trunc_info = TlsInfo::new();
         assert!(parse_handshake(
@@ -1152,8 +1174,41 @@ mod tests {
             &mut trunc_info,
             TlsParseOptions::tcp()
         ));
+        assert_eq!(trunc_info.version, Some(TlsVersion::Tls12));
+        assert!(!trunc_info.version_from_server);
         assert_eq!(trunc_info.extended_master_secret, None);
         assert_eq!(trunc_info.encrypt_then_mac, None);
+
+        // 5b. Truncated TLS 1.3 ServerHello cut before `supported_versions`:
+        //     `version_from_server` stays false so a later complete ServerHello overwrites it.
+        let sh_tls13_trailing_sv = build_server_hello(&[
+            0x00, 0x33, 0x00, 0x08, 0x11, 0xec, 0x00, 0x04, 0xaa, 0xbb, 0xcc,
+            0xdd, // key_share
+            0x00, 0x2b, 0x00, 0x02, 0x03, 0x04, // supported_versions = TLS 1.3
+        ]);
+        let tls13_cut = &sh_tls13_trailing_sv[..sh_tls13_trailing_sv.len() - 6];
+        let mut tls13_trunc_info = TlsInfo::new();
+        assert!(parse_handshake(
+            tls13_cut,
+            &mut tls13_trunc_info,
+            TlsParseOptions::tcp()
+        ));
+        assert_eq!(tls13_trunc_info.version, Some(TlsVersion::Tls12));
+        assert!(!tls13_trunc_info.version_from_server);
+
+        // 5c. Non-0x0303 ServerHello legacy version (e.g. TLS 1.0) can never be TLS 1.3,
+        //     so it is negotiated immediately even without extensions.
+        let mut sh_tls10 = build_server_hello(&[]);
+        sh_tls10[4] = 0x03;
+        sh_tls10[5] = 0x01;
+        let mut tls10_info = TlsInfo::new();
+        assert!(parse_handshake(
+            &sh_tls10,
+            &mut tls10_info,
+            TlsParseOptions::tcp()
+        ));
+        assert_eq!(tls10_info.version, Some(TlsVersion::Tls10));
+        assert!(tls10_info.version_from_server);
 
         // 6. Downgrade canary + non-null compression
         let mut downgraded = build_server_hello(&[]);

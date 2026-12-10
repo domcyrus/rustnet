@@ -8,6 +8,9 @@ pub(crate) struct DetailField {
     pub label: &'static str,
     pub value: Option<String>,
     pub warning: bool,
+    /// UI-only hint for green (`theme::ok()`) styling; omitted from JSON wire output.
+    #[serde(skip)]
+    pub positive: bool,
 }
 
 struct Fields<F>(F);
@@ -18,6 +21,7 @@ impl<F: FnMut(DetailField)> Fields<F> {
                 label,
                 value,
                 warning: false,
+                positive: false,
             });
         }
     }
@@ -27,8 +31,28 @@ impl<F: FnMut(DetailField)> Fields<F> {
             label,
             value,
             warning,
+            positive: false,
         });
     }
+
+    fn styled_row(
+        &mut self,
+        label: &'static str,
+        value: Option<String>,
+        warning: bool,
+        positive: bool,
+    ) {
+        (self.0)(DetailField {
+            label,
+            value,
+            warning,
+            positive: !warning && positive,
+        });
+    }
+}
+
+fn tls_legacy_version_warning(tls: Option<&TlsInfo>) -> bool {
+    tls.is_some_and(|t| t.version_from_server && t.version.is_some_and(TlsVersion::is_legacy))
 }
 
 fn tls_cipher_warning(tls: Option<&TlsInfo>) -> bool {
@@ -36,35 +60,37 @@ fn tls_cipher_warning(tls: Option<&TlsInfo>) -> bool {
         .is_some_and(|c| matches!(c.grade, CryptoGrade::Weak | CryptoGrade::Broken))
 }
 
+fn tls_cipher_recommended(tls: Option<&TlsInfo>) -> bool {
+    tls.and_then(TlsInfo::assess_cipher_suite)
+        .is_some_and(|c| c.grade == CryptoGrade::Recommended)
+}
+
 fn tls_kex_warning(tls: Option<&TlsInfo>) -> bool {
-    tls.filter(|t| t.key_exchange_from_server)
-        .and_then(TlsInfo::key_exchange_info)
-        .is_some_and(|g| {
-            matches!(
-                g.kind,
-                NamedGroupKind::ObsoletePqDraft | NamedGroupKind::ClassicalLegacy
-            )
-        })
+    tls.is_some_and(TlsInfo::is_deprecated_key_exchange)
 }
 
 /// Compact human-readable TLS cryptographic posture summary for the Details
-/// card and headless JSON, returning `(summary, has_warning)`.
+/// card and headless JSON, returning `(summary, has_warning, has_positive)`.
 ///
 /// Only properties actually verified from the wire are reported:
+/// - Legacy TLS/SSL warnings require a negotiated ServerHello version
+///   (`version_from_server`), never a ClientHello record-layer compatibility byte.
 /// - `PFS` in TLS 1.3 requires an observed final `ServerHello` `key_share`
 ///   (RFC 9846 §4.1.1; the cipher suite alone allows non-PFS `psk_ke`).
 /// - `PQ-Hybrid` / `PQ` / KEX warnings require a final `ServerHello`-selected
-///   group (`key_exchange_from_server`), never a ClientHello offer or HRR.
+///   group (`key_exchange_from_server`), never a ClientHello offer or HRR;
+///   RFC 7919 FFDHE is deprecated only for TLS 1.2 (RFC 10015), not TLS 1.3.
 /// - `ECH extension seen` reflects presence of `0xFE0D` without claiming
 ///   acceptance (RFC 9849 §6.2 allows GREASE dummy extensions).
-fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
+fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool, bool) {
     let Some(tls) = tls else {
-        return (None, false);
+        return (None, false, false);
     };
     let mut issues: Vec<&'static str> = Vec::new();
     let mut positives: Vec<&'static str> = Vec::new();
+    let mut has_verified_positive = false;
 
-    if tls.version.is_some_and(TlsVersion::is_legacy) {
+    if tls.version_from_server && tls.version.is_some_and(TlsVersion::is_legacy) {
         issues.push("Legacy TLS/SSL");
     }
     if tls.is_downgrade_detected() {
@@ -88,12 +114,14 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
                     issues.push("Deprecated cipher");
                 }
             }
-            CryptoGrade::Recommended => {
+            CryptoGrade::Recommended | CryptoGrade::Acceptable => {
                 if c.is_aead {
                     positives.push("AEAD");
+                    has_verified_positive = true;
                 }
                 if tls.observed_forward_secrecy() == Some(true) {
                     positives.push("PFS");
+                    has_verified_positive = true;
                 }
             }
             CryptoGrade::Unknown => {}
@@ -101,7 +129,10 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
     }
     if tls.version == Some(TlsVersion::Tls12) {
         match tls.extended_master_secret {
-            Some(true) => positives.push("EMS"),
+            Some(true) => {
+                positives.push("EMS");
+                has_verified_positive = true;
+            }
             Some(false) => issues.push("No EMS"),
             None => {}
         }
@@ -110,11 +141,20 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
         && let Some(group) = tls.key_exchange_info()
     {
         match group.kind {
-            NamedGroupKind::PqHybrid => positives.push("PQ-Hybrid"),
-            NamedGroupKind::PqPure => positives.push("PQ"),
+            NamedGroupKind::PqHybrid => {
+                positives.push("PQ-Hybrid");
+                has_verified_positive = true;
+            }
+            NamedGroupKind::PqPure => {
+                positives.push("PQ");
+                has_verified_positive = true;
+            }
             NamedGroupKind::ObsoletePqDraft => issues.push("Obsolete PQ draft"),
             NamedGroupKind::ClassicalLegacy => issues.push("Legacy KEX"),
-            NamedGroupKind::ClassicalModern | NamedGroupKind::Unknown => {}
+            NamedGroupKind::Ffdhe if tls.is_deprecated_key_exchange() => {
+                issues.push("Legacy KEX");
+            }
+            NamedGroupKind::Ffdhe | NamedGroupKind::ClassicalModern | NamedGroupKind::Unknown => {}
         }
     }
     if tls.ech_present {
@@ -125,11 +165,11 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
     }
 
     if !issues.is_empty() {
-        (Some(issues.join(" · ")), true)
+        (Some(issues.join(" · ")), true, false)
     } else if !positives.is_empty() {
-        (Some(positives.join(" · ")), false)
+        (Some(positives.join(" · ")), false, has_verified_positive)
     } else {
-        (None, false)
+        (None, false, false)
     }
 }
 
@@ -157,7 +197,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
             }
             crate::network::types::ApplicationProtocol::Https(info) => {
                 let tls = info.tls_info.as_ref();
-                let (security_val, security_warn) = tls_security_summary(tls);
+                let (security_val, security_warn, security_pos) = tls_security_summary(tls);
                 details.app_rows([
                     ("SNI", tls.and_then(|t| t.sni.clone())),
                     (
@@ -168,20 +208,20 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 details.row(
                     "TLS Version",
                     tls.and_then(|t| t.version.map(|v| v.to_string())),
-                    tls.and_then(|t| t.version)
-                        .is_some_and(TlsVersion::is_legacy),
+                    tls_legacy_version_warning(tls),
                 );
-                details.row(
+                details.styled_row(
                     "Cipher Suite",
                     tls.and_then(|t| t.format_cipher_suite()),
                     tls_cipher_warning(tls),
+                    tls_cipher_recommended(tls),
                 );
                 details.row(
                     "Key Exchange",
                     tls.and_then(|t| t.format_key_exchange()),
                     tls_kex_warning(tls),
                 );
-                details.row("TLS Security", security_val, security_warn);
+                details.styled_row("TLS Security", security_val, security_warn, security_pos);
                 details.row(
                     "TLS Alert",
                     tls.and_then(|t| t.alert.map(|a| a.to_string())),
@@ -360,13 +400,13 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 details.row(
                     "TLS Version",
                     tls.and_then(|t| t.version.map(|v| v.to_string())),
-                    tls.and_then(|t| t.version)
-                        .is_some_and(TlsVersion::is_legacy),
+                    tls_legacy_version_warning(tls),
                 );
-                details.row(
+                details.styled_row(
                     "Cipher Suite",
                     tls.and_then(|t| t.format_cipher_suite()),
                     tls_cipher_warning(tls),
+                    tls_cipher_recommended(tls),
                 );
             }
             crate::network::types::ApplicationProtocol::Redis(info) => {
@@ -405,13 +445,13 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 details.row(
                     "TLS Version",
                     tls.and_then(|t| t.version.map(|v| v.to_string())),
-                    tls.and_then(|t| t.version)
-                        .is_some_and(TlsVersion::is_legacy),
+                    tls_legacy_version_warning(tls),
                 );
-                details.row(
+                details.styled_row(
                     "Cipher Suite",
                     tls.and_then(|t| t.format_cipher_suite()),
                     tls_cipher_warning(tls),
+                    tls_cipher_recommended(tls),
                 );
             }
             crate::network::types::ApplicationProtocol::Ftp(info) => {
@@ -823,6 +863,84 @@ mod http_status_tests {
             field("TLS Security").value.as_deref(),
             Some("AEAD · PFS · EMS")
         );
+        assert!(!field("TLS Security").warning);
+        assert!(field("Cipher Suite").positive);
+        assert!(field("TLS Security").positive);
+
+        // 6. Unknown/unmapped cipher suite: must NOT be styled green (`positive == false`).
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls12),
+                    version_from_server: true,
+                    cipher_suite: Some(0x9999),
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert!(!field("Cipher Suite").warning);
+        assert!(!field("Cipher Suite").positive);
+
+        // 7. Acceptable RFC-standardized ARIA-GCM cipher (policy vs deprecation):
+        //    no warning, Cipher Suite stays neutral, TLS Security still shows AEAD · PFS.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls12),
+                    version_from_server: true,
+                    cipher_suite: Some(0xc05c),
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert!(!field("Cipher Suite").warning);
+        assert!(!field("Cipher Suite").positive);
+        assert_eq!(field("TLS Security").value.as_deref(), Some("AEAD · PFS"));
+        assert!(!field("TLS Security").warning);
+
+        // 8. ClientHello record-layer legacy TLS 1.0 (not negotiated by ServerHello):
+        //    must NOT trigger legacy version warning or "Legacy TLS/SSL".
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls10),
+                    version_from_server: false,
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert!(!field("TLS Version").warning);
+        assert_eq!(field("TLS Security").value, None);
+        assert!(!field("TLS Security").warning);
+
+        // 9. RFC 7919 FFDHE in TLS 1.3 is NOT deprecated (no warning), whereas in TLS 1.2 it is.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    version_from_server: true,
+                    cipher_suite: Some(0x1301),
+                    key_exchange_group: Some(0x0100),
+                    key_exchange_from_key_share: true,
+                    key_exchange_from_server: true,
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("Key Exchange").value.as_deref(),
+            Some("ffdhe2048 (FFDHE)")
+        );
+        assert!(!field("Key Exchange").warning);
+        assert_eq!(field("TLS Security").value.as_deref(), Some("AEAD · PFS"));
         assert!(!field("TLS Security").warning);
     }
 }

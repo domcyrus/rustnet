@@ -295,6 +295,7 @@ fn full_details_invalidate_without_base_connection_changes() {
                     label: "test",
                     value: Some("late".into()),
                     warning: false,
+                    positive: false,
                 })
         },
         |value| value.details.request_health.quic_retries += 1,

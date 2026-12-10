@@ -568,7 +568,10 @@ pub struct TlsInfo {
     /// Key-exchange named group codepoint (`key_share` `0x0033`, or first
     /// non-GREASE `supported_groups` `0x000A` fallback from ClientHello).
     pub key_exchange_group: Option<u16>,
-    /// `true` when `key_exchange_group` was selected by a ServerHello.
+    /// `true` when `key_exchange_group` came from an actual `key_share` (`0x0033`)
+    /// extension rather than a `supported_groups` (`0x000A`) fallback.
+    pub key_exchange_from_key_share: bool,
+    /// `true` when `key_exchange_group` was selected by a final ServerHello.
     pub key_exchange_from_server: bool,
     /// `true` when the ClientHello carried `encrypted_client_hello` (`0xFE0D`,
     /// RFC 9849), including GREASE ECH.
@@ -639,6 +642,27 @@ impl TlsInfo {
                 (self.key_exchange_from_server && self.key_exchange_group.is_some()).then_some(true)
             }
             None => None,
+        }
+    }
+
+    /// Whether the final ServerHello selected a deprecated or obsolete
+    /// key-exchange group (scoping RFC 10015 FFDHE deprecation to TLS 1.2 and
+    /// below, since RFC 7919 FFDHE remains valid in TLS 1.3 per RFC 9846).
+    pub fn is_deprecated_key_exchange(&self) -> bool {
+        if !self.key_exchange_from_server {
+            return false;
+        }
+        let Some(group) = self.key_exchange_info() else {
+            return false;
+        };
+        match group.kind {
+            crate::network::dpi::NamedGroupKind::ObsoletePqDraft
+            | crate::network::dpi::NamedGroupKind::ClassicalLegacy => true,
+            crate::network::dpi::NamedGroupKind::Ffdhe => {
+                self.version_from_server
+                    && matches!(self.version, Some(v) if v != TlsVersion::Tls13)
+            }
+            _ => false,
         }
     }
 
