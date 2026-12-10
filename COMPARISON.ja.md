@@ -21,7 +21,7 @@
 | 項目 | RustNet | NetWatch | Wireshark / TShark | bandwhich | NetHogs | iftop |
 | --- | --- | --- | --- | --- | --- | --- |
 | **監視方式** | パッシブな読み取り専用キャプチャ（アクティブプローブなし。キャプチャ権限が必要） | パケットキャプチャとソケット検査に加え、アクティブプローブ（レイテンシ、traceroute、ターゲットプローブ）を実行。基本的なインターフェース・ソケット表示は非特権で動作 | パッシブキャプチャおよびオフラインのパケット解析 | パッシブなパケットキャプチャ（パケットサイズ集計） | パッシブなパケットキャプチャ | パッシブなパケットキャプチャ |
-| **プロセス帰属** | Linux（eBPF + procfs）、macOS（PKTAP + `lsof`）、Windows（ETW + IP Helper）、FreeBSD（`sockstat`） | Linux（procfs + `netwatch-sdk` 経由の eBPF ヒント）、macOS（`lsof` / PKTAP）、Windows（IP Helper）、FreeBSD（`sockstat`） | OS ネイティブのプロセス帰属なし（PCAPNG に埋め込まれたプロセス注釈の表示は可能） | Linux（`/proc`）、macOS（`lsof`）、Windows（WinAPI） | Linux（`/proc`）。macOS および FreeBSD は接続のみ表示 | なし（ホストとポートの組ごとに集計） |
+| **プロセス帰属** | Linux（eBPF + procfs）、macOS（PKTAP + `lsof`）、Windows（ETW + IP Helper）、FreeBSD（`sockstat`） | Linux（procfs + `netwatch-sdk` 経由の eBPF ヒント）、macOS（`lsof` / PKTAP）、Windows（IP Helper）、FreeBSD（`sockstat`） | 最近のリリースで対応（`dumpcap --process-info`）：Linux（`NETLINK_SOCK_DIAG` + `/proc/<pid>/fd`、他ユーザーのプロセス取得には `CAP_SYS_PTRACE` または root が必要で、すでに閉じたソケットは帰属不可）、macOS（`libproc`、および `pktap` デコード）、Windows（IP Helper + Toolhelp）。FreeBSD バックエンドは未実装 | Linux（`/proc`）、macOS（`lsof`）、Windows（WinAPI） | Linux（`/proc`）。macOS および FreeBSD は接続のみ表示 | なし（ホストとポートの組ごとに集計） |
 | **コンテナおよび Kubernetes 帰属** | Linux コンテナ帰属を標準搭載（cgroup による Docker、Podman、LXC 識別）および任意の `kubernetes` 機能（ローカル cgroup と kubelet ログ、`kubectl-rustnet` 対応） | 現バージョンでは組み込みの Kubernetes や cgroup Pod 帰属の記載なし（`--net=host --pid=host` でコンテナ実行は可能） | ネイティブのホスト Pod/コンテナ帰属なし（デバッグコンテナで `tshark`/`dumpcap` が広く利用される） | 組み込みのコンテナ・Kubernetes 帰属なし | 組み込みのコンテナ・Kubernetes 帰属なし | 組み込みのコンテナ・Kubernetes 帰属なし |
 | **プロトコル解析（メタデータ / DPI）** | 約 20 の主要プロトコル向けパッシブ DPI を内蔵（HTTP、TLS/SNI、DNS、SSH、QUIC、データベース、VPN ハンドシェイク、LAN プロトコルなど） | パケットデコードを内蔵（HTTP、TLS/SNI、DNS、QUIC、JA4）に加え、ベースライン診断およびエグレスポリシー検査を搭載 | 数千のプロトコルディセクタ | なし | なし | なし |
 | **ペイロード検査と TLS 復号** | なし（メタデータのみの DPI。ペイロード全体や TLS 復号には Wireshark または NetWatch を使用） | あり（ライブパケット検査および `SSLKEYLOGFILE` による任意の TLS 1.2/1.3 復号） | あり（ペイロード全体の検査、ストリーム再構築、TLS/プロトコル復号） | なし | なし | なし |
@@ -48,7 +48,7 @@ NetWatch（`netwatch-tui`）は Rust 製のターミナル向けネットワー�
 
 ### Wireshark と TShark
 
-Wireshark とそのコマンドライン版である TShark は、数千のプロトコルディセクタとペイロード全体の解析に対応するパケットフォレンジックの標準ツールです。Wireshark は OS のソケットテーブルではなくパケットキャプチャ層から読み取るため、ローカルプロセスへの自動紐づけは行いません。RustNet は `--pcapng-export`（ベストエフォートのプロセス注釈付き）および `--pcap-export`（`.connections.jsonl` サイドカー付き）を通じて Wireshark を補完します。
+Wireshark とそのコマンドライン版である TShark は、数千のプロトコルディセクタとペイロード全体の解析に対応するパケットフォレンジックの標準ツールです。最近のリリースでは、`dumpcap`、`tshark`、GUI に OS のソケットテーブル参照を用いたネイティブのプロセス帰属（`--process-info`）も追加されています（Linux は `NETLINK_SOCK_DIAG` と `/proc/<pid>/fd`、macOS は `libproc`、Windows は IP Helper）。Linux 側の実装は eBPF ではなくソケットテーブルと `/proc` のポーリングに基づくため、短命なソケットやすでに閉じたソケットを取りこぼす場合があり、他ユーザーのプロセス帰属には `CAP_SYS_PTRACE` または root 権限が必要です。RustNet は、Linux eBPF、macOS PKTAP、Windows ETW、FreeBSD `sockstat` を用いたリアルタイムのターミナル接続監視で Wireshark を補完し、`--pcapng-export` や `--pcap-export` により詳細な解析用のキャプチャを出力できます。
 
 ### bandwhich、NetHogs、iftop
 
@@ -62,7 +62,7 @@ Wireshark とそのコマンドライン版である TShark は、数千のプ�
 
 - **RustNet:** [リポジトリ](https://github.com/domcyrus/rustnet)、[Cargo.toml](Cargo.toml)、[SECURITY.md](SECURITY.md)、[ARCHITECTURE.md](ARCHITECTURE.md)、[KUBERNETES.ja.md](KUBERNETES.ja.md)
 - **NetWatch:** [netwatch リポジトリ](https://github.com/matthart1983/netwatch)、[netwatch Cargo.toml](https://github.com/matthart1983/netwatch/blob/main/Cargo.toml)、[netwatch CAPABILITIES.md](https://github.com/matthart1983/netwatch/blob/main/docs/CAPABILITIES.md)、[netwatch-sdk リポジトリ](https://github.com/matthart1983/netwatch-sdk)、[NetWatch Cloud](https://www.netwatchlabs.com/cloud)
-- **Wireshark / TShark:** [Wireshark 公式サイト](https://www.wireshark.org/)、[Wireshark リポジトリ](https://github.com/wireshark/wireshark)、[Wireshark COPYING](https://github.com/wireshark/wireshark/blob/master/COPYING)
+- **Wireshark / TShark:** [Wireshark 公式サイト](https://www.wireshark.org/)、[Wireshark リポジトリ](https://github.com/wireshark/wireshark)、[Wireshark COPYING](https://github.com/wireshark/wireshark/blob/master/COPYING)、[process_lookup-linux.c](https://github.com/wireshark/wireshark/blob/master/wsutil/process_lookup-linux.c)
 - **bandwhich:** [bandwhich リポジトリ](https://github.com/imsnif/bandwhich)、[bandwhich Cargo.toml](https://github.com/imsnif/bandwhich/blob/main/Cargo.toml)
 - **NetHogs:** [NetHogs リポジトリ](https://github.com/raboof/nethogs)、[NetHogs COPYING](https://github.com/raboof/nethogs/blob/main/COPYING)
 - **iftop:** [iftop ホームページ](https://www.ex-parrot.com/~pdw/iftop/)

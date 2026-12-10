@@ -21,7 +21,7 @@
 | 维度 | RustNet | NetWatch | Wireshark / TShark | bandwhich | NetHogs | iftop |
 | --- | --- | --- | --- | --- | --- | --- |
 | **监控方式** | 被动只读抓包（无主动探测；需要抓包权限） | 抓包与 socket 检查并结合主动探测（延迟、路由追踪、目标探测）；无需特权即可查看基础接口与 socket | 被动抓包与离线数据包取证 | 被动抓包（统计数据包大小） | 被动抓包 | 被动抓包 |
-| **进程归属** | Linux（eBPF + procfs）、macOS（PKTAP + `lsof`）、Windows（ETW + IP Helper）、FreeBSD（`sockstat`） | Linux（procfs + 通过 `netwatch-sdk` 获取的 eBPF 线索）、macOS（`lsof` / PKTAP）、Windows（IP Helper）、FreeBSD（`sockstat`） | 无原生操作系统进程归属（可显示嵌入在 PCAPNG 中的进程注释） | Linux（`/proc`）、macOS（`lsof`）、Windows（WinAPI） | Linux（`/proc`）；macOS 与 FreeBSD 仅显示连接 | 无（按主机与端口对分组） |
+| **进程归属** | Linux（eBPF + procfs）、macOS（PKTAP + `lsof`）、Windows（ETW + IP Helper）、FreeBSD（`sockstat`） | Linux（procfs + 通过 `netwatch-sdk` 获取的 eBPF 线索）、macOS（`lsof` / PKTAP）、Windows（IP Helper）、FreeBSD（`sockstat`） | 较新版本支持（通过 `dumpcap --process-info`）：Linux（`NETLINK_SOCK_DIAG` + `/proc/<pid>/fd`，查看其他用户进程需 `CAP_SYS_PTRACE` 或 root，无法归属已关闭 socket）、macOS（`libproc`，另支持解析 `pktap`）、Windows（IP Helper + Toolhelp）；暂无 FreeBSD 后端 | Linux（`/proc`）、macOS（`lsof`）、Windows（WinAPI） | Linux（`/proc`）；macOS 与 FreeBSD 仅显示连接 | 无（按主机与端口对分组） |
 | **容器与 Kubernetes 归属** | 内置 Linux 容器归属（通过 cgroup 识别 Docker、Podman、LXC）及可选 `kubernetes` 特性（基于本地 cgroup 与 kubelet 日志，配套 `kubectl-rustnet`） | 当前版本未记录内置 Kubernetes 或 cgroup Pod 归属（可通过 `--net=host --pid=host` 在容器中运行） | 无原生宿主机 Pod/容器归属（常在调试容器中使用 `tshark`/`dumpcap`） | 无内置容器或 Kubernetes 归属 | 无内置容器或 Kubernetes 归属 | 无内置容器或 Kubernetes 归属 |
 | **协议检测（元数据 / DPI）** | 内置约 20 种常见协议的被动 DPI（HTTP、TLS/SNI、DNS、SSH、QUIC、数据库、VPN 握手、局域网协议等） | 内置数据包解码（HTTP、TLS/SNI、DNS、QUIC、JA4），并包含基线诊断与出站策略检查 | 数千种协议解析器 | 无 | 无 | 无 |
 | **负载检查与 TLS 解密** | 无（仅元数据 DPI；完整负载或 TLS 解密请使用 Wireshark 或 NetWatch） | 支持（实时数据包检查及通过 `SSLKEYLOGFILE` 可选解密 TLS 1.2/1.3） | 支持（完整数据包负载检查、流重组与 TLS/协议解密） | 无 | 无 | 无 |
@@ -48,7 +48,7 @@ NetWatch（`netwatch-tui`）是一款使用 Rust 编写的终端网络诊断工�
 
 ### Wireshark 与 TShark
 
-Wireshark 及其命令行工具 TShark 是深度数据包取证的参考标准，支持数千种协议解析器和完整负载分析。由于 Wireshark 工作在抓包层而非操作系统 socket 表层，它不会原生将数据包映射到本机进程。RustNet 通过 `--pcapng-export`（实时尽力写入进程注释）和 `--pcap-export`（配合 `.connections.jsonl` sidecar）与 Wireshark 形成互补。
+Wireshark 及其命令行工具 TShark 是深度数据包取证的参考标准，支持数千种协议解析器和完整负载分析。较新版本也已在 `dumpcap`、`tshark` 和图形界面中加入原生本机进程归属（`--process-info`），通过操作系统 socket 表查询实现（Linux 使用 `NETLINK_SOCK_DIAG` 与 `/proc/<pid>/fd`，macOS 使用 `libproc`，Windows 使用 IP Helper）。由于 Linux 端依赖 socket 表与 `/proc` 轮询而非 eBPF，短生命周期或已关闭的 socket 可能无法归属，且查看其他用户进程需要 `CAP_SYS_PTRACE` 或 root 权限。RustNet 在实时终端连接监控方面（结合 Linux eBPF、macOS PKTAP、Windows ETW 和 FreeBSD `sockstat`）与 Wireshark 形成互补，并可通过 `--pcapng-export` 或 `--pcap-export` 导出抓包文件供 Wireshark 深入分析。
 
 ### bandwhich、NetHogs 与 iftop
 
@@ -62,7 +62,7 @@ Wireshark 及其命令行工具 TShark 是深度数据包取证的参考标准�
 
 - **RustNet：** [代码仓库](https://github.com/domcyrus/rustnet)、[Cargo.toml](Cargo.toml)、[SECURITY.zh-CN.md](SECURITY.zh-CN.md)、[ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md)、[KUBERNETES.zh-CN.md](KUBERNETES.zh-CN.md)
 - **NetWatch：** [netwatch 仓库](https://github.com/matthart1983/netwatch)、[netwatch Cargo.toml](https://github.com/matthart1983/netwatch/blob/main/Cargo.toml)、[netwatch CAPABILITIES.md](https://github.com/matthart1983/netwatch/blob/main/docs/CAPABILITIES.md)、[netwatch-sdk 仓库](https://github.com/matthart1983/netwatch-sdk)、[NetWatch Cloud](https://www.netwatchlabs.com/cloud)
-- **Wireshark / TShark：** [Wireshark 官网](https://www.wireshark.org/)、[Wireshark 仓库](https://github.com/wireshark/wireshark)、[Wireshark COPYING](https://github.com/wireshark/wireshark/blob/master/COPYING)
+- **Wireshark / TShark：** [Wireshark 官网](https://www.wireshark.org/)、[Wireshark 仓库](https://github.com/wireshark/wireshark)、[Wireshark COPYING](https://github.com/wireshark/wireshark/blob/master/COPYING)、[process_lookup-linux.c](https://github.com/wireshark/wireshark/blob/master/wsutil/process_lookup-linux.c)
 - **bandwhich：** [bandwhich 仓库](https://github.com/imsnif/bandwhich)、[bandwhich Cargo.toml](https://github.com/imsnif/bandwhich/blob/main/Cargo.toml)
 - **NetHogs：** [NetHogs 仓库](https://github.com/raboof/nethogs)、[NetHogs COPYING](https://github.com/raboof/nethogs/blob/main/COPYING)
 - **iftop：** [iftop 主页](https://www.ex-parrot.com/~pdw/iftop/)
