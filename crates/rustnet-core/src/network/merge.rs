@@ -4,11 +4,14 @@ use log::{debug, warn};
 use std::fmt::Debug;
 use std::time::{Duration, SystemTime};
 
-use crate::network::dpi::{DpiResult, is_partial_sni, try_extract_tls_from_reassembler};
+use crate::network::dpi::{
+    DpiResult, is_partial_sni, negotiate_ssh_kexinit, try_extract_tls_from_reassembler,
+};
 use crate::network::parser::{ParsedPacket, SynWindowScale, TcpFlags, TcpHeaderInfo};
 use crate::network::types::{
     ApplicationProtocol, Connection, DnsInfo, DpiInfo, FtpInfo, HttpInfo, MqttInfo, NetBiosInfo,
-    ProtocolState, QuicConnectionState, QuicInfo, SshInfo, TcpState, TlsInfo,
+    ProtocolState, QuicConnectionState, QuicInfo, SnmpInfo, SnmpV3SecurityLevel, SshInfo, TcpState,
+    TlsInfo,
 };
 
 /// Upper bound on DNS response IPs accumulated per connection across packets.
@@ -666,6 +669,10 @@ fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult) {
                     old.command.clone_from(&new.command);
                     overwrite_if_present(&mut old.requested_version, &new.requested_version);
                     overwrite_if_present(&mut old.requested_database, &new.requested_database);
+                    old.has_cleartext_auth |= new.has_cleartext_auth;
+                }
+                (ApplicationProtocol::Snmp(old), ApplicationProtocol::Snmp(new)) => {
+                    merge_snmp_info(old, new);
                 }
                 (ApplicationProtocol::PostgreSql(old), ApplicationProtocol::PostgreSql(new)) => {
                     set_if_absent(&mut old.protocol_minor, &new.protocol_minor);
@@ -846,6 +853,8 @@ fn merge_http_info(old_info: &mut HttpInfo, new_info: &HttpInfo) {
     set_if_absent(&mut old_info.host, &new_info.host);
     set_if_absent(&mut old_info.user_agent, &new_info.user_agent);
     old_info.has_basic_auth |= new_info.has_basic_auth;
+    old_info.has_bearer_auth |= new_info.has_bearer_auth;
+    old_info.has_proxy_auth |= new_info.has_proxy_auth;
     // Keep the numeric code and observed token from the same first response.
     if old_info.status_code.is_none() && old_info.status_token.is_none() {
         old_info.status_code = new_info.status_code;
@@ -1056,6 +1065,57 @@ fn merge_ssh_info(old_info: &mut SshInfo, new_info: &SshInfo) {
     }
 
     set_if_absent(&mut old_info.auth_method, &new_info.auth_method);
+
+    // Intersect client and server KEXINIT offers into deterministic negotiated
+    // algorithms per RFC 4253 §7.1, then discard raw offer lists.
+    if old_info.negotiated.is_none() {
+        if let Some(neg) = &new_info.negotiated {
+            old_info.negotiated = Some(neg.clone());
+            old_info.client_kexinit = None;
+            old_info.server_kexinit = None;
+        } else {
+            if old_info.client_kexinit.is_none() && new_info.client_kexinit.is_some() {
+                old_info.client_kexinit.clone_from(&new_info.client_kexinit);
+            }
+            if old_info.server_kexinit.is_none() && new_info.server_kexinit.is_some() {
+                old_info.server_kexinit.clone_from(&new_info.server_kexinit);
+            }
+            if let (Some(client), Some(server)) =
+                (&old_info.client_kexinit, &old_info.server_kexinit)
+            {
+                old_info.negotiated = Some(Box::new(negotiate_ssh_kexinit(client, server)));
+                old_info.client_kexinit = None;
+                old_info.server_kexinit = None;
+            }
+        }
+    }
+}
+
+/// Merge SNMP information across packets in the same flow.
+///
+/// Promotes SNMPv3 `authPriv` over earlier RFC 3414 `noAuthNoPriv` discovery
+/// probes so an encrypted SNMPv3 session is never falsely flagged because of
+/// its initial engine-ID discovery exchange.
+fn merge_snmp_info(old_info: &mut SnmpInfo, new_info: &SnmpInfo) {
+    set_if_absent(&mut old_info.community, &new_info.community);
+    old_info.pdu_type = new_info.pdu_type;
+
+    let rank = |level: Option<SnmpV3SecurityLevel>, discovery: bool| -> u8 {
+        match (level, discovery) {
+            (Some(SnmpV3SecurityLevel::AuthPriv), _) => 3,
+            (Some(SnmpV3SecurityLevel::AuthNoPriv), _) => 2,
+            (Some(SnmpV3SecurityLevel::NoAuthNoPriv), false) => 2,
+            (Some(SnmpV3SecurityLevel::NoAuthNoPriv), true) => 1,
+            (None, _) => 0,
+        }
+    };
+    if rank(new_info.v3_security_level, new_info.v3_discovery)
+        >= rank(old_info.v3_security_level, old_info.v3_discovery)
+        && new_info.v3_security_level.is_some()
+    {
+        old_info.v3_security_level = new_info.v3_security_level;
+        old_info.v3_discovery = new_info.v3_discovery;
+    }
 }
 
 /// Merge FTP information across packets in the same control connection.
@@ -1084,6 +1144,7 @@ fn merge_mqtt_info(old_info: &mut MqttInfo, new_info: &MqttInfo) {
     set_if_absent(&mut old_info.qos, &new_info.qos);
     // Always update packet_type to show the latest activity
     old_info.packet_type = new_info.packet_type;
+    old_info.has_credentials |= new_info.has_credentials;
 }
 
 /// Update connection rate calculations using sliding window
@@ -1108,6 +1169,8 @@ mod tests {
             status_token: token.map(str::to_string),
             user_agent: None,
             has_basic_auth: false,
+            has_bearer_auth: false,
+            has_proxy_auth: false,
         };
         let mut request = make_http(None, None);
         let response = make_http(Some(200), Some("+200"));
@@ -1475,6 +1538,79 @@ mod tests {
         assert!(merged.version_from_server);
         assert_eq!(merged.key_exchange_group, Some(0x11ec));
         assert!(merged.key_exchange_from_server);
+    }
+
+    #[test]
+    fn test_merge_ssh_kexinit_resolves_negotiated_and_drops_raw_offers() {
+        use crate::network::types::SshKexInit;
+
+        let mut ssh = SshInfo {
+            client_kexinit: Some(Box::new(SshKexInit {
+                kex_algorithms: vec!["mlkem768x25519-sha256".into(), "curve25519-sha256".into()],
+                host_key_algorithms: vec!["ssh-ed25519".into()],
+                cipher_c2s: vec!["chacha20-poly1305@openssh.com".into()],
+                cipher_s2c: vec!["chacha20-poly1305@openssh.com".into()],
+                mac_c2s: vec!["hmac-sha2-256".into()],
+                mac_s2c: vec!["hmac-sha2-256".into()],
+                has_strict_kex_c: true,
+                has_strict_kex_s: false,
+            })),
+            ..SshInfo::default()
+        };
+        let server = SshInfo {
+            server_kexinit: Some(Box::new(SshKexInit {
+                kex_algorithms: vec!["curve25519-sha256".into(), "mlkem768x25519-sha256".into()],
+                host_key_algorithms: vec!["ssh-ed25519".into()],
+                cipher_c2s: vec!["chacha20-poly1305@openssh.com".into()],
+                cipher_s2c: vec!["chacha20-poly1305@openssh.com".into()],
+                mac_c2s: vec!["hmac-sha2-256".into()],
+                mac_s2c: vec!["hmac-sha2-256".into()],
+                has_strict_kex_c: false,
+                has_strict_kex_s: true,
+            })),
+            ..SshInfo::default()
+        };
+
+        merge_ssh_info(&mut ssh, &server);
+        let neg = ssh.negotiated.as_ref().expect("negotiated should resolve");
+        assert_eq!(neg.kex.as_deref(), Some("mlkem768x25519-sha256"));
+        assert!(neg.strict_kex);
+        assert!(ssh.client_kexinit.is_none());
+        assert!(ssh.server_kexinit.is_none());
+    }
+
+    #[test]
+    fn test_merge_snmp_promotes_v3_auth_priv_over_discovery_probe() {
+        use crate::network::types::{SnmpPduType, SnmpVersion};
+
+        let mut flow = SnmpInfo {
+            version: SnmpVersion::V3,
+            community: None,
+            pdu_type: SnmpPduType::GetRequest,
+            v3_security_level: Some(SnmpV3SecurityLevel::NoAuthNoPriv),
+            v3_discovery: true,
+        };
+        let encrypted = SnmpInfo {
+            version: SnmpVersion::V3,
+            community: None,
+            pdu_type: SnmpPduType::Encrypted,
+            v3_security_level: Some(SnmpV3SecurityLevel::AuthPriv),
+            v3_discovery: false,
+        };
+        merge_snmp_info(&mut flow, &encrypted);
+        assert_eq!(flow.v3_security_level, Some(SnmpV3SecurityLevel::AuthPriv));
+        assert!(!flow.v3_discovery);
+
+        // A later discovery/Report packet must not downgrade an established authPriv flow.
+        let report = SnmpInfo {
+            version: SnmpVersion::V3,
+            community: None,
+            pdu_type: SnmpPduType::Report,
+            v3_security_level: Some(SnmpV3SecurityLevel::NoAuthNoPriv),
+            v3_discovery: true,
+        };
+        merge_snmp_info(&mut flow, &report);
+        assert_eq!(flow.v3_security_level, Some(SnmpV3SecurityLevel::AuthPriv));
     }
 
     /// A follow-up query on the same socket must not erase the last response

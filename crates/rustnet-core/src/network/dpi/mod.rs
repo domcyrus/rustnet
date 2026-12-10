@@ -33,6 +33,11 @@ pub use cipher_suites::{
     is_secure_cipher_suite,
 };
 pub(crate) use quic::try_extract_tls_from_reassembler;
+pub(crate) use ssh::negotiate_ssh_kexinit;
+pub use ssh::{
+    SshKexKind, classify_ssh_cipher, classify_ssh_host_key, classify_ssh_kex, classify_ssh_mac,
+    format_ssh_kex, is_ssh_aead_cipher, is_ssh_terrapin_vulnerable,
+};
 pub(crate) use tls_common::is_partial_sni;
 #[cfg(test)]
 pub(crate) use tls_common::test_fixtures;

@@ -15,6 +15,8 @@ pub(super) fn analyze_http(payload: &[u8]) -> Option<HttpInfo> {
         status_token: None,
         user_agent: None,
         has_basic_auth: false,
+        has_bearer_auth: false,
+        has_proxy_auth: false,
     };
 
     let text = String::from_utf8_lossy(payload);
@@ -64,14 +66,23 @@ pub(super) fn analyze_http(payload: &[u8]) -> Option<HttpInfo> {
                 info.host = Some(value.to_string());
             } else if key.eq_ignore_ascii_case("user-agent") {
                 info.user_agent = Some(value.to_string());
-            } else if key.eq_ignore_ascii_case("authorization")
-                && value
+            } else if key.eq_ignore_ascii_case("authorization") {
+                // Flag cleartext HTTP auth schemes without retaining credentials/tokens.
+                if value
                     .as_bytes()
                     .get(..6)
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"basic "))
-            {
-                // Flag cleartext HTTP Basic auth without retaining credentials.
-                info.has_basic_auth = true;
+                {
+                    info.has_basic_auth = true;
+                } else if value
+                    .as_bytes()
+                    .get(..7)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"bearer "))
+                {
+                    info.has_bearer_auth = true;
+                }
+            } else if key.eq_ignore_ascii_case("proxy-authorization") && !value.is_empty() {
+                info.has_proxy_auth = true;
             }
         }
     }
@@ -171,7 +182,15 @@ mod tests {
 
         let bearer =
             b"GET /api HTTP/1.1\r\nHost: intranet.local\r\nAuthorization: Bearer tok123\r\n\r\n";
-        assert!(!analyze_http(bearer).unwrap().has_basic_auth);
+        let bearer_info = analyze_http(bearer).unwrap();
+        assert!(!bearer_info.has_basic_auth);
+        assert!(bearer_info.has_bearer_auth);
+        assert!(!bearer_info.has_proxy_auth);
+
+        let proxy =
+            b"GET / HTTP/1.1\r\nHost: intranet.local\r\nProxy-Authorization: Basic abc\r\n\r\n";
+        let proxy_info = analyze_http(proxy).unwrap();
+        assert!(proxy_info.has_proxy_auth);
 
         let non_ascii = "GET / HTTP/1.1\r\nAuthorization: Basicé\r\n\r\n";
         assert!(!analyze_http(non_ascii.as_bytes()).unwrap().has_basic_auth);

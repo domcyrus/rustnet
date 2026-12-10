@@ -19,6 +19,40 @@ static_names! {
     }
 }
 
+/// Parsed algorithm offer lists from one side's `SSH_MSG_KEXINIT` (RFC 4253 §7.1).
+/// Held only until both client and server offers are observed and intersected into
+/// [`SshNegotiated`], then cleared to keep per-connection memory bounded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SshKexInit {
+    pub kex_algorithms: Vec<String>,
+    pub host_key_algorithms: Vec<String>,
+    pub cipher_c2s: Vec<String>,
+    pub cipher_s2c: Vec<String>,
+    pub mac_c2s: Vec<String>,
+    pub mac_s2c: Vec<String>,
+    /// Client offered `kex-strict-c-v00@openssh.com` (Terrapin mitigation).
+    pub has_strict_kex_c: bool,
+    /// Server offered `kex-strict-s-v00@openssh.com` (Terrapin mitigation).
+    pub has_strict_kex_s: bool,
+}
+
+/// Deterministic SSHv2 negotiated algorithms derived by intersecting both
+/// client and server `SSH_MSG_KEXINIT` messages per RFC 4253 §7.1.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SshNegotiated {
+    pub kex: Option<String>,
+    pub host_key: Option<String>,
+    pub cipher_c2s: Option<String>,
+    pub cipher_s2c: Option<String>,
+    /// Effective MAC for client→server (`None` when `cipher_c2s` is AEAD).
+    pub mac_c2s: Option<String>,
+    /// Effective MAC for server→client (`None` when `cipher_s2c` is AEAD).
+    pub mac_s2c: Option<String>,
+    /// `true` when both endpoints advertised their respective `kex-strict`
+    /// pseudo-algorithms (`kex-strict-c-v00@openssh.com` and `kex-strict-s-v00@openssh.com`).
+    pub strict_kex: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct SshInfo {
     pub version: Option<SshVersion>,
@@ -27,6 +61,28 @@ pub struct SshInfo {
     pub connection_state: SshConnectionState,
     pub algorithms: Vec<String>,
     pub auth_method: Option<String>,
+    /// Client's parsed `SSH_MSG_KEXINIT` (cleared once `negotiated` is resolved).
+    pub client_kexinit: Option<Box<SshKexInit>>,
+    /// Server's parsed `SSH_MSG_KEXINIT` (cleared once `negotiated` is resolved).
+    pub server_kexinit: Option<Box<SshKexInit>>,
+    /// Deterministically negotiated SSHv2 algorithms once both KEXINIT flights are seen.
+    pub negotiated: Option<Box<SshNegotiated>>,
+}
+
+impl Default for SshInfo {
+    fn default() -> Self {
+        Self {
+            version: None,
+            client_software: None,
+            server_software: None,
+            connection_state: SshConnectionState::Banner,
+            algorithms: Vec::new(),
+            auth_method: None,
+            client_kexinit: None,
+            server_kexinit: None,
+            negotiated: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +185,9 @@ pub struct MqttInfo {
     pub client_id: Option<String>,
     pub topic: Option<String>,
     pub qos: Option<u8>,
+    /// `true` when an MQTT `CONNECT` packet set the username or password flag
+    /// bits over plaintext. Credentials themselves are never retained.
+    pub has_credentials: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,6 +441,9 @@ pub struct RedisInfo {
     pub requested_version: Option<u8>,
     /// Database index requested by SELECT, not a confirmed server selection.
     pub requested_database: Option<u32>,
+    /// `true` when plaintext `AUTH` or `HELLO ... AUTH` was observed. Credentials
+    /// are never retained.
+    pub has_cleartext_auth: bool,
 }
 
 /// Metadata from PostgreSQL startup messages, SSLRequest or GSSENCRequest.
@@ -443,6 +505,12 @@ pub struct HttpInfo {
     /// `true` when an `Authorization: Basic ...` header was observed on a
     /// plaintext HTTP flow. The credential bytes themselves are never stored.
     pub has_basic_auth: bool,
+    /// `true` when an `Authorization: Bearer ...` header was observed on a
+    /// plaintext HTTP flow. Token bytes are never stored.
+    pub has_bearer_auth: bool,
+    /// `true` when a `Proxy-Authorization` header was observed on a plaintext
+    /// HTTP flow. Credential bytes are never stored.
+    pub has_proxy_auth: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -993,12 +1061,34 @@ impl std::fmt::Display for DhcpMessageType {
     }
 }
 
+/// SNMPv3 message security level decoded from `msgFlags` (RFC 3412 §6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnmpV3SecurityLevel {
+    NoAuthNoPriv,
+    AuthNoPriv,
+    AuthPriv,
+}
+
+static_names! {
+    SnmpV3SecurityLevel {
+        NoAuthNoPriv => "noAuthNoPriv",
+        AuthNoPriv => "authNoPriv",
+        AuthPriv => "authPriv",
+    }
+}
+
 // SNMP-specific types
 #[derive(Debug, Clone)]
 pub struct SnmpInfo {
     pub version: SnmpVersion,
     pub community: Option<String>,
     pub pdu_type: SnmpPduType,
+    /// Security level decoded from SNMPv3 `msgFlags` (`None` for v1/v2c).
+    pub v3_security_level: Option<SnmpV3SecurityLevel>,
+    /// `true` when an SNMPv3 `noAuthNoPriv` packet looks like an RFC 3414 USM
+    /// engine-ID discovery probe/report (empty `contextEngineID` or `Report` PDU),
+    /// which is normal before `authPriv` traffic begins.
+    pub v3_discovery: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

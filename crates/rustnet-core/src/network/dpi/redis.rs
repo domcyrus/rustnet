@@ -11,6 +11,7 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
     }
     let mut command = &[][..];
     let mut argument = &[][..];
+    let mut hello_has_auth = false;
     for index in 0..count {
         rest = rest.strip_prefix(b"$")?;
         let length = number(&mut rest)?;
@@ -23,6 +24,9 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
         match index {
             0 => command = value,
             1 => argument = value,
+            // HELLO <protover> [AUTH <username> <password>] [SETNAME <clientname>]
+            // Only record the boolean presence of AUTH without retaining secrets.
+            _ if value.eq_ignore_ascii_case(b"AUTH") => hello_has_auth = true,
             _ => {}
         }
     }
@@ -106,10 +110,13 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
     } else {
         None
     };
+    let has_cleartext_auth =
+        (command == "AUTH" && count >= 2) || (command == "HELLO" && hello_has_auth);
     Some(RedisInfo {
         command,
         requested_version,
         requested_database,
+        has_cleartext_auth,
     })
 }
 
@@ -122,4 +129,27 @@ fn number(bytes: &mut &[u8]) -> Option<usize> {
     let result = std::str::from_utf8(digits).ok()?.parse().ok()?;
     *bytes = bytes.get(end..)?.strip_prefix(b"\r\n")?;
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_cleartext_auth_and_hello_auth_without_retaining_secrets() {
+        let auth = b"*2\r\n$4\r\nAUTH\r\n$6\r\nsecret\r\n";
+        let info = analyze_redis(auth, true).unwrap();
+        assert_eq!(info.command, "AUTH");
+        assert!(info.has_cleartext_auth);
+
+        let hello_auth =
+            b"*5\r\n$5\r\nHELLO\r\n$1\r\n3\r\n$4\r\nAUTH\r\n$7\r\ndefault\r\n$6\r\nsecret\r\n";
+        let info = analyze_redis(hello_auth, true).unwrap();
+        assert_eq!(info.command, "HELLO");
+        assert_eq!(info.requested_version, Some(3));
+        assert!(info.has_cleartext_auth);
+
+        let ping = b"*1\r\n$4\r\nPING\r\n";
+        assert!(!analyze_redis(ping, true).unwrap().has_cleartext_auth);
+    }
 }

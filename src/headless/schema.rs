@@ -1113,6 +1113,7 @@ mod tests {
                     command: "GET".into(),
                     requested_version: None,
                     requested_database: None,
+                    has_cleartext_auth: false,
                 }),
             ),
         ] {
@@ -1852,6 +1853,8 @@ mod findings_json_tests {
                 status_token: Some("503".into()),
                 user_agent: None,
                 has_basic_auth: true,
+                has_bearer_auth: false,
+                has_proxy_auth: false,
             }),
         });
         app.set_connections_snapshot_for_test(vec![tls, http]);

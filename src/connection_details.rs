@@ -1,6 +1,13 @@
 //! Shared observed application fields for terminal details and headless consumers.
-use crate::network::dpi::{CryptoGrade, NamedGroupKind};
-use crate::network::types::{Connection, HttpInfo, ProtocolState, SshVersion, TlsInfo, TlsVersion};
+use crate::network::dpi::{
+    CryptoGrade, NamedGroupKind, SshKexKind, classify_ssh_cipher, classify_ssh_host_key,
+    classify_ssh_kex, classify_ssh_mac, format_ssh_kex, is_ssh_aead_cipher,
+    is_ssh_terrapin_vulnerable,
+};
+use crate::network::types::{
+    Connection, HttpInfo, ProtocolState, SnmpV3SecurityLevel, SnmpVersion, SshInfo, SshNegotiated,
+    SshVersion, TlsInfo, TlsVersion,
+};
 use serde::Serialize;
 
 #[derive(PartialEq, Serialize)]
@@ -173,6 +180,143 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool, bool) {
     }
 }
 
+fn ssh_kex_field(info: &SshInfo) -> (Option<String>, bool) {
+    if let Some(kex) = info.negotiated.as_ref().and_then(|n| n.kex.as_deref()) {
+        let (kind, _) = classify_ssh_kex(kex);
+        let warn = matches!(kind, SshKexKind::Weak | SshKexKind::Broken);
+        (Some(format_ssh_kex(kex)), warn)
+    } else if !info.algorithms.is_empty() {
+        (Some(info.algorithms.join(", ")), false)
+    } else {
+        (None, false)
+    }
+}
+
+fn ssh_cipher_mac_field(neg: Option<&SshNegotiated>) -> (Option<String>, bool) {
+    let Some(neg) = neg else {
+        return (None, false);
+    };
+    let cipher = neg.cipher_c2s.as_deref().or(neg.cipher_s2c.as_deref());
+    let mac = neg.mac_c2s.as_deref().or(neg.mac_s2c.as_deref());
+
+    let mut warn = false;
+    for c in [neg.cipher_c2s.as_deref(), neg.cipher_s2c.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if matches!(
+            classify_ssh_cipher(c).0,
+            CryptoGrade::Weak | CryptoGrade::Broken
+        ) {
+            warn = true;
+        }
+    }
+    for m in [neg.mac_c2s.as_deref(), neg.mac_s2c.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if matches!(
+            classify_ssh_mac(m).0,
+            CryptoGrade::Weak | CryptoGrade::Broken
+        ) {
+            warn = true;
+        }
+    }
+
+    let value = match (cipher, mac) {
+        (Some(c), _) if is_ssh_aead_cipher(c) => Some(format!("{c} (AEAD)")),
+        (Some(c), Some(m)) => Some(format!("{c} / {m}")),
+        (Some(c), None) => Some(c.to_string()),
+        (None, Some(m)) => Some(m.to_string()),
+        (None, None) => None,
+    };
+    (value, warn)
+}
+
+/// Compact SSH cryptographic posture summary from verified signals only
+/// (`SSH-1` banner or both-sides RFC 4253 `KEXINIT` negotiation).
+fn ssh_security_summary(info: &SshInfo) -> (Option<String>, bool) {
+    let mut issues: Vec<&'static str> = Vec::new();
+    let mut positives: Vec<&'static str> = Vec::new();
+
+    if info.version == Some(SshVersion::V1) {
+        issues.push("SSH-1 (broken)");
+    }
+
+    if let Some(neg) = &info.negotiated {
+        if let Some(kex) = neg.kex.as_deref() {
+            match classify_ssh_kex(kex).0 {
+                SshKexKind::PqHybrid => positives.push("PQ-Hybrid"),
+                SshKexKind::Broken => issues.push("Broken KEX"),
+                SshKexKind::Weak => issues.push("Weak KEX"),
+                SshKexKind::ClassicalModern | SshKexKind::Unknown => {}
+            }
+        }
+        if let Some(hk) = neg.host_key.as_deref() {
+            match classify_ssh_host_key(hk).0 {
+                CryptoGrade::Broken => issues.push("Broken host key"),
+                CryptoGrade::Weak => issues.push("Weak host key"),
+                _ => {}
+            }
+        }
+
+        let mut all_aead = neg.cipher_c2s.is_some() || neg.cipher_s2c.is_some();
+        let mut saw_broken_cipher = false;
+        let mut saw_weak_cipher = false;
+        for c in [neg.cipher_c2s.as_deref(), neg.cipher_s2c.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            let (grade, is_aead, _, _) = classify_ssh_cipher(c);
+            all_aead &= is_aead;
+            match grade {
+                CryptoGrade::Broken => saw_broken_cipher = true,
+                CryptoGrade::Weak => saw_weak_cipher = true,
+                _ => {}
+            }
+        }
+        if saw_broken_cipher {
+            issues.push("Broken cipher");
+        } else if saw_weak_cipher {
+            issues.push("Weak cipher");
+        } else if all_aead {
+            positives.push("AEAD");
+        }
+
+        let mut saw_broken_mac = false;
+        let mut saw_weak_mac = false;
+        for m in [neg.mac_c2s.as_deref(), neg.mac_s2c.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            match classify_ssh_mac(m).0 {
+                CryptoGrade::Broken => saw_broken_mac = true,
+                CryptoGrade::Weak => saw_weak_mac = true,
+                _ => {}
+            }
+        }
+        if saw_broken_mac {
+            issues.push("Broken MAC");
+        } else if saw_weak_mac {
+            issues.push("Weak MAC");
+        }
+
+        if is_ssh_terrapin_vulnerable(neg) {
+            issues.push("Terrapin (no kex-strict)");
+        } else if neg.strict_kex {
+            positives.push("Strict KEX");
+        }
+    }
+
+    if !issues.is_empty() {
+        (Some(issues.join(" · ")), true)
+    } else if !positives.is_empty() {
+        (Some(positives.join(" · ")), false)
+    } else {
+        (None, false)
+    }
+}
+
 pub(crate) fn application_fields(conn: &Connection) -> Vec<DetailField> {
     let mut fields = Vec::new();
     visit_application_fields(conn, |field| fields.push(field));
@@ -273,6 +417,9 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 ]);
             }
             crate::network::types::ApplicationProtocol::Ssh(info) => {
+                let (kex_val, kex_warn) = ssh_kex_field(info);
+                let (cipher_val, cipher_warn) = ssh_cipher_mac_field(info.negotiated.as_deref());
+                let (sec_val, sec_warn) = ssh_security_summary(info);
                 details.row(
                     "SSH Version",
                     info.version.as_ref().map(|v| v.to_string()),
@@ -282,12 +429,10 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                     ("Connection State", Some(info.connection_state.to_string())),
                     ("Server Software", info.server_software.clone()),
                     ("Client Software", info.client_software.clone()),
-                    (
-                        "Algorithms",
-                        (!info.algorithms.is_empty()).then(|| info.algorithms.join(", ")),
-                    ),
-                    ("Auth Method", info.auth_method.clone()),
                 ]);
+                details.row("Key Exchange", kex_val, kex_warn);
+                details.row("Cipher / MAC", cipher_val, cipher_warn);
+                details.row("SSH Security", sec_val, sec_warn);
             }
             crate::network::types::ApplicationProtocol::Ntp(info) => {
                 details.app_rows([
@@ -327,8 +472,24 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 ]);
             }
             crate::network::types::ApplicationProtocol::Snmp(info) => {
+                let sec_warn = matches!(
+                    info.v3_security_level,
+                    Some(SnmpV3SecurityLevel::AuthNoPriv)
+                ) || (matches!(
+                    info.v3_security_level,
+                    Some(SnmpV3SecurityLevel::NoAuthNoPriv)
+                ) && !info.v3_discovery);
+                details.row(
+                    "SNMP Version",
+                    Some(info.version.to_string()),
+                    matches!(info.version, SnmpVersion::V1 | SnmpVersion::V2c),
+                );
+                details.row(
+                    "Security Level",
+                    info.v3_security_level.map(|l| l.to_string()),
+                    sec_warn,
+                );
                 details.app_rows([
-                    ("SNMP Version", Some(info.version.to_string())),
                     ("PDU Type", Some(info.pdu_type.to_string())),
                     ("Community", info.community.clone()),
                 ]);
@@ -647,6 +808,8 @@ mod http_status_tests {
             status_token: None,
             user_agent: None,
             has_basic_auth: false,
+            has_bearer_auth: false,
+            has_proxy_auth: false,
         };
         for token in ["100", "200", "599"] {
             info.status_token = Some(token.to_string());
@@ -942,5 +1105,97 @@ mod http_status_tests {
         assert!(!field("Key Exchange").warning);
         assert_eq!(field("TLS Security").value.as_deref(), Some("AEAD · PFS"));
         assert!(!field("TLS Security").warning);
+    }
+
+    #[test]
+    fn ssh_details_surface_pq_hybrid_terrapin_and_avoid_single_sided_claims() {
+        use super::application_fields;
+        use crate::network::types::{
+            ApplicationProtocol, Connection, DpiInfo, Protocol, ProtocolState, SshInfo, SshKexInit,
+            SshNegotiated, SshVersion, TcpState,
+        };
+
+        let mut conn = Connection::new(
+            Protocol::Tcp,
+            "192.168.1.10:50000".parse().unwrap(),
+            "198.51.100.3:22".parse().unwrap(),
+            ProtocolState::Tcp(TcpState::Established),
+        );
+
+        // 1. Complete negotiated OpenSSH 10.x PQ-Hybrid + AEAD + Strict KEX
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Ssh(SshInfo {
+                version: Some(SshVersion::V2),
+                negotiated: Some(Box::new(SshNegotiated {
+                    kex: Some("mlkem768x25519-sha256".into()),
+                    host_key: Some("ssh-ed25519".into()),
+                    cipher_c2s: Some("chacha20-poly1305@openssh.com".into()),
+                    cipher_s2c: Some("chacha20-poly1305@openssh.com".into()),
+                    mac_c2s: None,
+                    mac_s2c: None,
+                    strict_kex: true,
+                })),
+                ..SshInfo::default()
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("Key Exchange").value.as_deref(),
+            Some("mlkem768x25519-sha256 (PQ Hybrid)")
+        );
+        assert!(!field("Key Exchange").warning);
+        assert_eq!(
+            field("Cipher / MAC").value.as_deref(),
+            Some("chacha20-poly1305@openssh.com (AEAD)")
+        );
+        assert!(!field("Cipher / MAC").warning);
+        assert_eq!(
+            field("SSH Security").value.as_deref(),
+            Some("PQ-Hybrid · AEAD · Strict KEX")
+        );
+        assert!(!field("SSH Security").warning);
+
+        // 2. Single-sided KEXINIT only (incomplete capture): must NOT claim PQ-Hybrid or warnings.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Ssh(SshInfo {
+                version: Some(SshVersion::V2),
+                client_kexinit: Some(Box::new(SshKexInit {
+                    kex_algorithms: vec!["mlkem768x25519-sha256".into()],
+                    ..SshKexInit::default()
+                })),
+                ..SshInfo::default()
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(field("Key Exchange").value, None);
+        assert_eq!(field("Cipher / MAC").value, None);
+        assert_eq!(field("SSH Security").value, None);
+        assert!(!field("SSH Security").warning);
+
+        // 3. Terrapin-vulnerable ChaCha20-Poly1305 without kex-strict
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Ssh(SshInfo {
+                version: Some(SshVersion::V2),
+                negotiated: Some(Box::new(SshNegotiated {
+                    kex: Some("curve25519-sha256".into()),
+                    host_key: Some("ssh-ed25519".into()),
+                    cipher_c2s: Some("chacha20-poly1305@openssh.com".into()),
+                    cipher_s2c: Some("chacha20-poly1305@openssh.com".into()),
+                    mac_c2s: None,
+                    mac_s2c: None,
+                    strict_kex: false,
+                })),
+                ..SshInfo::default()
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("SSH Security").value.as_deref(),
+            Some("Terrapin (no kex-strict)")
+        );
+        assert!(field("SSH Security").warning);
     }
 }
