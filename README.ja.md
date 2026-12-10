@@ -125,10 +125,6 @@ RustNet は独立したオープンソースプロジェクトです。法的拘
 - データの管理権は利用者にあり、処理はローカルで行われ、エクスポートは利用者が明示的に実行した場合にのみ行われます。
 - 開発の優先順位は、利用者のニーズ、技術的品質、セキュリティ、信頼性に基づいて決定します。
 
-## プロジェクトについて
-
-RustNet は、Kubernetes、ネットワーク、セキュリティ、インフラエンジニアリングの経験を持つサイトリライアビリティエンジニア（SRE）である [Marco Cadetg](https://github.com/domcyrus) によって作成・メンテナンスされています。Istio、Kubernetes、Grafana などのオープンソースプロジェクトへの貢献に加え、Istio における [CVE-2026-145372](https://istio.io/latest/news/security/istio-security-2026-010/) の発見と責任ある開示を行っています。
-
 サポート対象の製品は `rustnet` バイナリです。ワークスペース内の crate の API は内部用であり、互換性を維持するための処理を残さずに変更される場合があります。
 
 RustNet のターミナル UI には [ratatui](https://github.com/ratatui-org/ratatui)、パケットキャプチャには [libpcap](https://www.tcpdump.org/)/[Npcap](https://npcap.com/) を使用しています。貢献者は [CONTRIBUTORS.md](CONTRIBUTORS.md) を参照してください。

@@ -121,10 +121,6 @@ RustNet 是一个独立的开源项目。作为一项持续的项目承诺（而
 - 数据始终由用户掌控，所有处理均在本地完成，导出仅由用户显式发起。
 - 开发优先级由用户需求、技术质量、安全性和可靠性驱动。
 
-## 关于项目
-
-RustNet 由 [Marco Cadetg](https://github.com/domcyrus) 创建并维护。他是一名站点可靠性工程师（SRE），拥有 Kubernetes、网络、安全与基础设施工程背景。他的开源贡献涵盖 Istio、Kubernetes 和 Grafana，并曾发现且负责任地披露了 Istio 中的 [CVE-2026-145372](https://istio.io/latest/news/security/istio-security-2026-010/)。
-
 受支持的产品是 `rustnet` 可执行程序。工作区 crate 的 API 属于内部接口，变更时不保证兼容，也不保留兼容层。
 
 RustNet 使用 [ratatui](https://github.com/ratatui-org/ratatui) 构建终端界面，使用 [libpcap](https://www.tcpdump.org/)/[Npcap](https://npcap.com/) 抓包。项目贡献者见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。

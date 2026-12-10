@@ -121,10 +121,6 @@ RustNet is an independent open-source project. As an ongoing project commitment 
 - Users remain in control of their data, with local processing and explicit, user-initiated exports.
 - Development priorities are driven by user needs, technical quality, security, and reliability.
 
-## About the Project
-
-RustNet is created and maintained by [Marco Cadetg](https://github.com/domcyrus), a Site Reliability Engineer with a background in Kubernetes, networking, security, and infrastructure engineering. His open-source contributions include Istio, Kubernetes, and Grafana, as well as the discovery and responsible disclosure of [CVE-2026-145372](https://istio.io/latest/news/security/istio-security-2026-010/) in Istio.
-
 The `rustnet` binary is the supported product. Workspace crate APIs are internal and may change without compatibility shims.
 
 RustNet uses [ratatui](https://github.com/ratatui-org/ratatui) for its terminal UI and [libpcap](https://www.tcpdump.org/)/[Npcap](https://npcap.com/) for packet capture. See [CONTRIBUTORS.md](CONTRIBUTORS.md) for project contributors.
