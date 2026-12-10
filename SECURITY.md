@@ -4,7 +4,7 @@
 
 > **Documentation version:** On `main`, this guide describes development code and may include unreleased changes. For v1.8.0, use the [v1.8.0 security guide](https://github.com/domcyrus/rustnet/blob/v1.8.0/SECURITY.md). Check `rustnet --version` for your installed version.
 
-RustNet processes untrusted network data, making defense-in-depth security critical. This document describes the security measures implemented.
+RustNet processes untrusted network data, making defense-in-depth security critical. This document describes the security mechanisms implemented, their platform-specific scope, and their limitations. These measures reduce risk and blast radius; they are engineering controls rather than absolute security guarantees.
 
 > **Hardening available since v1.7.0:** RustNet aborts on a failed requested UID/GID drop, retains secure output descriptors without Seatbelt output-path exceptions, and checks for output-file collisions. The Linux startup socket inventory described below is also available since v1.7.0.
 
@@ -272,11 +272,21 @@ The packet capture is opened in non-promiscuous, read-only mode.
 
 ## Network Communication <a id="no-external-communication"></a>
 
-RustNet has no telemetry, cloud service, or remote API. Its GeoIP lookups use
-local database files. Reverse DNS is enabled by default and may send PTR
-queries for observed IP addresses to the system's configured DNS resolver.
-Use `--no-resolve-dns` to avoid those lookups. Captured traffic, logs, and
-exports are written locally unless you choose to share them.
+RustNet processes network data locally and has no telemetry endpoints, accounts,
+cloud services, or mandatory remote APIs.
+
+- **Passive traffic monitoring**: Packet capture runs in read-only, non-promiscuous
+  mode and does not inject probes or alter traffic.
+- **Optional reverse DNS lookups**: Reverse DNS is enabled by default and may send
+  PTR queries for observed IP addresses (skipping unspecified and special-purpose
+  addresses) to the system's configured DNS resolver. Pass `--no-resolve-dns` to
+  disable these queries completely.
+- **Local GeoIP databases**: Country, city, and ASN enrichment reads local MaxMind
+  `.mmdb` database files only and makes no external requests.
+- **Explicit local exports**: Captured packets (`--pcap-export`, `--pcapng-export`),
+  JSON logs (`--json-log`), headless snapshots, and diagnostic logs (`--log-level`)
+  are written only when explicitly requested by the user and stay on the local
+  filesystem unless you choose to transfer or share them.
 
 ## Log File Privacy
 
@@ -333,6 +343,7 @@ RustNet takes the following measures to protect against supply chain attacks:
 
 - **Dependency lockfile**: `Cargo.lock` is committed to the repository, pinning all transitive dependency versions and recording source checksums. This prevents silent version upgrades.
 - **Security audit**: `cargo audit` runs in CI on every push and pull request, checking dependencies against the RustSec Advisory Database and detecting yanked releases. A scheduled daily workflow re-checks the committed `Cargo.lock`, so newly published advisories and yanks surface without requiring a push.
+- **Public CI and parser testing**: Pull requests run automated formatting, clippy, multi-platform build, and test checks, including a dedicated 32-bit `i686` test job for `rustnet-core` protocol parsers covering both debug overflow checks and release arithmetic.
 - **CI action pinning**: All GitHub Actions are pinned by commit SHA (not tags), preventing tag-rewriting attacks on upstream actions.
 - **Conservative dependency policy**: New dependencies require justification and are reviewed for maintenance status and security track record (see `CONTRIBUTING.md`).
 - **Build-time integrity**: The Windows Npcap SDK download in `build.rs` is verified against a hardcoded SHA256 checksum.

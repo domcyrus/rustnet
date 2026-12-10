@@ -18,7 +18,7 @@
 
 **どのアプリが外部と通信しているか、どこへ通信しているか、いつ接続が壊れたかをターミナル上でリアルタイムに把握できます。**
 
-RustNet は `ss`/`iftop` と Wireshark の間を埋めるターミナル向けネットワークモニターです。Linux、macOS、Windows、FreeBSD 上で TCP、UDP、QUIC の接続をパッシブに観測し、カーネルレベルのプロセス特定、深いプロトコル解析、起動後サンドボックスを提供します。SSH 越しでも軽快に動作し、ネットワークへ能動的なプローブパケットを一切送信しません。
+RustNet は、`ss`/`iftop` と Wireshark の間を埋める独立したローカルファーストのターミナル向けネットワークモニターです。Linux、macOS、Windows、FreeBSD 上で TCP、UDP、QUIC の接続をパッシブに観測し、カーネルレベルのプロセス特定、深いプロトコル解析、起動後サンドボックスを提供します。SSH 越しでも軽快に動作し、ネットワークへ能動的なプローブパケットを一切送信しません。
 
 <p align="center">
   <img src="./assets/rustnet.gif" alt="RustNet デモ" width="800">
@@ -26,10 +26,11 @@ RustNet は `ss`/`iftop` と Wireshark の間を埋めるターミナル向け�
 
 ## RustNet を選ぶ理由
 
+- **独立性とプライバシー重視:** Apache 2.0 ライセンスの完全なオープンソースです。アカウント、サブスクリプション、テレメトリ、クラウド依存はありません。すべての機能を誰でも利用でき、ネットワークデータは利用者の管理下に留まります。
 - **プロセスとコンテナの特定:** Linux eBPF（`fentry`/`fexit` と `kprobe`）、macOS PKTAP、Windows ETW/IP Helper、FreeBSD `sockstat` により短命なプロセスも含めて接続元を特定します。さらにデーモンソケット不要で Docker、Podman、LXC、Kubernetes の Pod / Namespace 帰属にも対応しています。
 - **内蔵パッシブ診断:** 展開可能な **Health & Host** ビューで、TCP ハンドシェイク失敗、リセット、ゼロウィンドウによる停滞、DNS の失敗・タイムアウト、平文 HTTP 4xx/5xx エラー、レガシー・平文プロトコルをひと目で把握できます。
 - **深いプロトコル解析と高速フィルタリング:** HTTP、HTTPS/TLS（SNI/ALPN）、QUIC、DNS、SSH、MySQL、Redis、PostgreSQL、WireGuard、OpenVPN、MQTT、802.1Q VLAN を識別。vim/fzf 風のクエリ（`process:`、`sni:`、`port:`、`state:`、`container:`、`/regex/`）でリアルタイムに絞り込めます。
-- **完全パッシブかつサンドボックス化:** 能動的なプローブ通信を行わず、初期化後に root とキャプチャ権限を破棄したうえで Linux Landlock、macOS Seatbelt、または Windows Job Object によるサンドボックスを適用します。
+- **完全パッシブかつセキュリティ重視の設計:** 能動的なプローブ通信を行わず、最小権限での実行に対応し、初期化後に root とキャプチャ権限を破棄したうえで、対応プラットフォームでサンドボックスを適用します（Linux Landlock、macOS Seatbelt、Windows のトークン特権削除および Job Object による子プロセス制限）。出力ファイルを検証し、キャプチャしたデータはローカルで処理します。適用範囲、制約、およびオプションの逆引き DNS の動作は [SECURITY.md](SECURITY.md) を参照してください。
 - **スクリプト向けヘッドレスモードと Wireshark 出力:** バージョン付き JSON/JSONL 差分ストリーム（`--headless`）で自動化や別プロセスの非特権メトリクスエクスポーターと連携でき、PCAP や注釈付き PCAPNG として出力できます。
 - **公式リポジトリで広く提供:** **Homebrew Core**、**Arch Linux 公式 `extra`**、**Void Linux 公式リポジトリ**、**Alpine `community`**、**Nixpkgs**、**WinGet**、**Scoop Main** に収録されており、可搬性の高い Linux 静的バイナリも提供しています。
 
@@ -99,8 +100,9 @@ macOS で BPF へのアクセスを設定すれば `sudo` なしでも実行で�
 
 - [インストール](INSTALL.md)：対応プラットフォーム、権限設定、静的バイナリ、トラブルシューティング
 - [使用方法の詳細](USAGE.md)：全オプション、フィルター、自動化、キャプチャの出力
-- [セキュリティ](SECURITY.md)：サンドボックスと権限管理
+- [セキュリティ](SECURITY.md)：サンドボックス、権限管理、ネットワーク通信、サプライチェーンセキュリティ
 - [アーキテクチャ](ARCHITECTURE.md)：プラットフォーム別の実装と性能
+- [プロファイリング](PROFILING.md)：CPU およびヘッドレススナップショットの性能計測
 - [変更履歴](CHANGELOG.md)：リリース済みおよび今後の変更
 
 ### リリースと互換性に関する注意
@@ -109,6 +111,23 @@ macOS で BPF へのアクセスを設定すれば `sudo` なしでも実行で�
 - **Unix の出力安全性（v1.7.0 以降）:** Unix の出力先に信頼できるディレクトリが必要で、診断ログは排他的に新規作成されます。
 - **ARM DEB パッケージ（v1.7.0 以降）:** 古い glibc および Debian 13 の time64 ライブラリとの互換性を修正しています。詳細は [INSTALL.md](INSTALL.md#debianubuntu-deb-packages) を参照してください。
 - **Windows Npcap（v1.7.0 以降）:** v1.7.0 以降はデフォルト設定に対応しています。v1.6.0 では「WinPcap API compatible mode」が必要です。
+
+## プロジェクトの方針
+
+あなたのネットワーク、あなたのデータ、あなたのツール。
+
+RustNet は独立したオープンソースプロジェクトです。法的拘束力のある保証ではなく、継続的なプロジェクトの方針として以下を掲げています。
+
+- すべての機能は [Apache License 2.0](LICENSE) の下で引き続き無償で提供します。
+- 商用版や有料機能プランの予定はありません。
+- アカウント、サブスクリプション、クラウドサービスは不要です。
+- テレメトリの収集や、キャプチャしたネットワークデータの自動送信は行いません。
+- データの管理権は利用者にあり、処理はローカルで行われ、エクスポートは利用者が明示的に実行した場合にのみ行われます。
+- 開発の優先順位は、利用者のニーズ、技術的品質、セキュリティ、信頼性に基づいて決定します。
+
+## プロジェクトについて
+
+RustNet は、Kubernetes、ネットワーク、セキュリティ、インフラエンジニアリングの経験を持つサイトリライアビリティエンジニア（SRE）である [Marco Cadetg](https://github.com/domcyrus) によって作成・メンテナンスされています。Istio、Kubernetes、Grafana などのオープンソースプロジェクトへの貢献に加え、Istio における [CVE-2026-145372](https://istio.io/latest/news/security/istio-security-2026-010/) の発見と責任ある開示を行っています。
 
 サポート対象の製品は `rustnet` バイナリです。ワークスペース内の crate の API は内部用であり、互換性を維持するための処理を残さずに変更される場合があります。
 
