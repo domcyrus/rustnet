@@ -98,6 +98,7 @@ sudo rustnet
 - [性能分析](PROFILING.zh-CN.md)：CPU 与无界面快照性能分析
 - [Kubernetes 与容器](KUBERNETES.zh-CN.md)：Pod/容器归属识别与抓包导出
 - [QUIC 检查](QUIC.zh-CN.md)：握手存储及库兼容性（自 v1.7.0 起可用）
+- [工具对比](COMPARISON.zh-CN.md)：RustNet 与同类工具的对比
 - [更新日志](CHANGELOG.md)：已发布和即将发布的变更
 - [参与贡献](CONTRIBUTING.zh-CN.md)：贡献指南
 

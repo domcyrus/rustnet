@@ -503,4 +503,4 @@ sudo rustnet -i eth0 --pcapng-export annotated.pcapng
 python scripts/pcap_enrich.py capture.pcap -o enriched.pcapng
 ```
 
-输出细节和限制见[PCAP 导出](USAGE.zh-CN.md#pcap-export)。
+输出细节和限制见[PCAP 导出](USAGE.zh-CN.md#pcap-export)；与同类网络监控工具的对比见 [COMPARISON.zh-CN.md](COMPARISON.zh-CN.md)。
