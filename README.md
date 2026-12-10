@@ -115,7 +115,7 @@ Your network. Your data. Your tool.
 RustNet is an independent open-source project. As an ongoing project commitment (not a legally binding guarantee):
 
 - All features remain freely available under [Apache License 2.0](LICENSE).
-- No commercial editions or paid feature tiers are planned.
+- No commercial editions, paid feature tiers, or hosted cloud versions. RustNet is built on the belief that open-source software should stay genuinely open, with every feature freely available to everyone.
 - No mandatory accounts, subscriptions, or cloud services are required.
 - RustNet does not include telemetry or automatically transmit captured network data.
 - Users remain in control of their data, with local processing and explicit, user-initiated exports.
