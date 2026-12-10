@@ -1,69 +1,70 @@
-# RustNet v1.8.0: live Overview, grouping, Details, Activity, Graph and Health & Host.
-# Published assets use the v1.8.0 Linux ARM64 release with eBPF and generated
-# traffic on an isolated Docker network. The commands below target native Linux.
+# RustNet: live Overview, browser inspection in Details, Activity, Graph (60s/30s),
+# and Health & Host diagnostics.
+# Published assets use the Linux ARM64 release with eBPF and live browser/CLI traffic.
+# The commands below target native Linux.
 # Render with scripts/record-rustnet-demo.sh on Linux after setting capture
-# capabilities. Use generated traffic and verify rustnet --version first.
-# Keep the warm-up hidden and allow time to read each view.
+# capabilities. Use live traffic and verify rustnet --version first.
+# Keep the warm-up hidden so the 60s traffic graphs are populated before showing.
 
 Output assets/rustnet.gif
 
 Set Theme "Catppuccin Mocha"
 Set FontFamily "JetBrainsMono Nerd Font Mono"
-Set FontSize 16
+Set FontSize 14
 Set Width 1600
-Set Height 1000
+Set Height 1060
 Set Padding 12
-Set TypingSpeed 30ms
-Set Framerate 15
+Set TypingSpeed 45ms
+Set Framerate 20
 Set PlaybackSpeed 1.0
 
 Hide
 Type "target/release/rustnet -i any --theme catppuccin-mocha"
 Enter
-Sleep 12s
+Sleep 55s
 Show
 
-# Follow the Overview health warning into the underlying evidence.
-Sleep 4s
-Type "5"
-Sleep 2s
-Type "tegj"
-Sleep 6s
+# Act 1: Full-width Overview with live browser + dev connections, Trend
+# sparklines, and the Health & Host alert in the header/sidebar.
+Sleep 4.5s
 
-# Show process groups and their throughput trends at full width.
-Type "1"
-Type "i"
+# Act 2: Group by process, step down to Chromium, expand its connection list,
+# and open an h2/TLS 1.3 connection in the full multi-pane Details dashboard.
 Type "a"
-Sleep 3s
-Type "/process:curl"
-Enter
-Sleep 1s
-Space
-Sleep 2s
+Sleep 2.2s
 Down
+Sleep 1.0s
+Space
+Sleep 2.5s
+Down
+Sleep 1.0s
 Enter
-Sleep 4s
+Sleep 4.5s
+Type "j"
+Sleep 3.5s
 
-# Restore the full traffic view, then compare Activity and Graph.
-Type "1"
-Escape
-Type "a"
-Type "i"
+# Act 3: Compare all apps in Activity, then inspect macro RX/TX waves in
+# Graph (60s + 30s live zoom).
 Type "3"
-Sleep 4s
+Sleep 4.0s
 Type "4"
-Sleep 4s
+Sleep 4.5s
+Type "w"
+Sleep 3.5s
 
-# Visit socket inventory and passive DNS analytics.
+# Act 4: Follow up on the Health & Host alert across Findings, Sockets,
+# Interfaces, and Passive DNS.
 Type "5"
+Sleep 1.5s
+Type "e"
+Sleep 3.8s
 Type "v"
-Sleep 3s
-Type "vv"
-Sleep 3s
+Sleep 2.8s
+Type "v"
+Sleep 2.0s
+Type "v"
+Sleep 3.5s
 
-# Return to the opening view for a gentle loop.
-Type "1"
-Sleep 3s
 Hide
 Type "q"
 Sleep 200ms
