@@ -28,7 +28,12 @@ pub struct CipherSuiteAssessment {
     pub code: u16,
     pub name: Option<&'static str>,
     pub grade: CryptoGrade,
-    pub forward_secrecy: bool,
+    /// Whether the cipher suite itself determines forward secrecy:
+    /// - `Some(true)`: ephemeral key exchange encoded in suite (TLS 1.2 ECDHE/DHE)
+    /// - `Some(false)`: static key transport/exchange encoded in suite (TLS 1.2 RSA/ECDH/PSK)
+    /// - `None`: cipher suite does not specify key exchange (TLS 1.3 per RFC 9846 §4.1.1,
+    ///   where PFS requires observing a ServerHello `key_share`, or an unknown suite)
+    pub forward_secrecy: Option<bool>,
     pub is_aead: bool,
     pub is_cbc: bool,
     pub uses_sha1: bool,
@@ -51,10 +56,31 @@ const fn entry(
         code,
         name: Some(name),
         grade,
-        forward_secrecy,
+        forward_secrecy: Some(forward_secrecy),
         is_aead,
         is_cbc,
         uses_sha1,
+        reason,
+    }
+}
+
+/// TLS 1.3 cipher suites specify only AEAD + HKDF hash; forward secrecy is
+/// established by a ServerHello `key_share` rather than the cipher suite
+/// codepoint alone (RFC 9846 §4.1.1).
+const fn tls13_entry(
+    code: u16,
+    name: &'static str,
+    grade: CryptoGrade,
+    reason: Option<&'static str>,
+) -> CipherSuiteAssessment {
+    CipherSuiteAssessment {
+        code,
+        name: Some(name),
+        grade,
+        forward_secrecy: None,
+        is_aead: true,
+        is_cbc: false,
+        uses_sha1: false,
         reason,
     }
 }
@@ -65,54 +91,14 @@ pub const fn assess_cipher_suite(code: u16) -> CipherSuiteAssessment {
 
     match code {
         // --- TLS 1.3 Cipher Suites (RFC 8446 / RFC 9846) ---
-        0x1301 => entry(
-            code,
-            "TLS_AES_128_GCM_SHA256",
-            G::Recommended,
-            true,
-            true,
-            false,
-            false,
-            None,
-        ),
-        0x1302 => entry(
-            code,
-            "TLS_AES_256_GCM_SHA384",
-            G::Recommended,
-            true,
-            true,
-            false,
-            false,
-            None,
-        ),
-        0x1303 => entry(
-            code,
-            "TLS_CHACHA20_POLY1305_SHA256",
-            G::Recommended,
-            true,
-            true,
-            false,
-            false,
-            None,
-        ),
-        0x1304 => entry(
-            code,
-            "TLS_AES_128_CCM_SHA256",
-            G::Recommended,
-            true,
-            true,
-            false,
-            false,
-            None,
-        ),
-        0x1305 => entry(
+        0x1301 => tls13_entry(code, "TLS_AES_128_GCM_SHA256", G::Recommended, None),
+        0x1302 => tls13_entry(code, "TLS_AES_256_GCM_SHA384", G::Recommended, None),
+        0x1303 => tls13_entry(code, "TLS_CHACHA20_POLY1305_SHA256", G::Recommended, None),
+        0x1304 => tls13_entry(code, "TLS_AES_128_CCM_SHA256", G::Recommended, None),
+        0x1305 => tls13_entry(
             code,
             "TLS_AES_128_CCM_8_SHA256",
             G::Weak,
-            true,
-            true,
-            false,
-            false,
             Some("truncated 64-bit AEAD tag (CCM_8)"),
         ),
 
@@ -1166,7 +1152,7 @@ pub const fn assess_cipher_suite(code: u16) -> CipherSuiteAssessment {
             code,
             name: None,
             grade: G::Unknown,
-            forward_secrecy: false,
+            forward_secrecy: None,
             is_aead: false,
             is_cbc: false,
             uses_sha1: false,
@@ -1334,9 +1320,13 @@ mod tests {
         assert!(is_secure_cipher_suite(0x1301));
         assert!(is_secure_cipher_suite(0xc02f));
 
+        // TLS 1.3 suites do not encode key exchange; PFS requires a ServerHello key_share.
+        assert_eq!(assess_cipher_suite(0x1301).forward_secrecy, None);
+        assert_eq!(assess_cipher_suite(0xc02f).forward_secrecy, Some(true));
+
         // RFC 10015 (July 2026) deprecates both static RSA and FFDH/DHE in TLS 1.2.
         assert_eq!(assess_cipher_suite(0x009c).grade, CryptoGrade::Weak);
-        assert!(!assess_cipher_suite(0x009c).forward_secrecy);
+        assert_eq!(assess_cipher_suite(0x009c).forward_secrecy, Some(false));
         assert_eq!(assess_cipher_suite(0x009e).grade, CryptoGrade::Weak);
         assert_eq!(assess_cipher_suite(0xccaa).grade, CryptoGrade::Weak);
         assert!(!is_secure_cipher_suite(0x009e));

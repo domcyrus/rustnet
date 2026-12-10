@@ -626,6 +626,22 @@ impl TlsInfo {
         })
     }
 
+    /// Whether forward secrecy was established on the wire:
+    /// - TLS 1.2: derived from the negotiated cipher suite (`ECDHE`/`DHE` vs static).
+    /// - TLS 1.3: `Some(true)` only when a final `ServerHello` carried a `key_share`;
+    ///   `None` otherwise (the cipher suite alone permits non-PFS `psk_ke` resumption
+    ///   per RFC 9846 §4.1.1).
+    pub fn observed_forward_secrecy(&self) -> Option<bool> {
+        let assessment = self.assess_cipher_suite()?;
+        match assessment.forward_secrecy {
+            Some(pfs) => Some(pfs),
+            None if assessment.grade != crate::network::dpi::CryptoGrade::Unknown => {
+                (self.key_exchange_from_server && self.key_exchange_group.is_some()).then_some(true)
+            }
+            None => None,
+        }
+    }
+
     /// `true` when both endpoints advertised TLS 1.3 (ClientHello offered 1.3 and
     /// ServerHello emitted the RFC 8446 / RFC 9846 §4.1.3 downgrade canary) yet
     /// negotiated an older version.

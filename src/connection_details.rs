@@ -37,16 +37,26 @@ fn tls_cipher_warning(tls: Option<&TlsInfo>) -> bool {
 }
 
 fn tls_kex_warning(tls: Option<&TlsInfo>) -> bool {
-    tls.and_then(TlsInfo::key_exchange_info).is_some_and(|g| {
-        matches!(
-            g.kind,
-            NamedGroupKind::ObsoletePqDraft | NamedGroupKind::ClassicalLegacy
-        )
-    })
+    tls.filter(|t| t.key_exchange_from_server)
+        .and_then(TlsInfo::key_exchange_info)
+        .is_some_and(|g| {
+            matches!(
+                g.kind,
+                NamedGroupKind::ObsoletePqDraft | NamedGroupKind::ClassicalLegacy
+            )
+        })
 }
 
 /// Compact human-readable TLS cryptographic posture summary for the Details
 /// card and headless JSON, returning `(summary, has_warning)`.
+///
+/// Only properties actually verified from the wire are reported:
+/// - `PFS` in TLS 1.3 requires an observed final `ServerHello` `key_share`
+///   (RFC 9846 §4.1.1; the cipher suite alone allows non-PFS `psk_ke`).
+/// - `PQ-Hybrid` / `PQ` / KEX warnings require a final `ServerHello`-selected
+///   group (`key_exchange_from_server`), never a ClientHello offer or HRR.
+/// - `ECH extension seen` reflects presence of `0xFE0D` without claiming
+///   acceptance (RFC 9849 §6.2 allows GREASE dummy extensions).
 fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
     let Some(tls) = tls else {
         return (None, false);
@@ -67,14 +77,14 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
         match c.grade {
             CryptoGrade::Broken => issues.push("Broken cipher"),
             CryptoGrade::Weak => {
-                if !c.forward_secrecy {
+                if c.forward_secrecy == Some(false) {
                     issues.push("No PFS");
                 }
                 if c.is_cbc && tls.encrypt_then_mac == Some(false) {
                     issues.push("CBC without EtM");
                 } else if c.is_cbc {
                     issues.push("CBC");
-                } else if c.forward_secrecy {
+                } else if c.forward_secrecy != Some(false) {
                     issues.push("Deprecated cipher");
                 }
             }
@@ -82,7 +92,7 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
                 if c.is_aead {
                     positives.push("AEAD");
                 }
-                if c.forward_secrecy {
+                if tls.observed_forward_secrecy() == Some(true) {
                     positives.push("PFS");
                 }
             }
@@ -96,7 +106,9 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
             None => {}
         }
     }
-    if let Some(group) = tls.key_exchange_info() {
+    if tls.key_exchange_from_server
+        && let Some(group) = tls.key_exchange_info()
+    {
         match group.kind {
             NamedGroupKind::PqHybrid => positives.push("PQ-Hybrid"),
             NamedGroupKind::PqPure => positives.push("PQ"),
@@ -106,7 +118,7 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool) {
         }
     }
     if tls.ech_present {
-        positives.push("ECH");
+        positives.push("ECH extension seen");
     }
     if tls.hello_retry_request {
         positives.push("HRR");
@@ -196,9 +208,9 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                     tls.and_then(TlsInfo::format_key_exchange),
                     tls.is_some_and(|t| t.ech_present),
                 ) {
-                    (Some(kex), true) => Some(format!("{kex} · ECH")),
+                    (Some(kex), true) => Some(format!("{kex} · ECH extension seen")),
                     (Some(kex), false) => Some(kex),
-                    (None, true) => Some("ECH".to_string()),
+                    (None, true) => Some("ECH extension seen".to_string()),
                     (None, false) => None,
                 };
                 details.app_rows([
@@ -653,7 +665,7 @@ mod http_status_tests {
         assert!(!field("Key Exchange").warning);
         assert_eq!(
             field("TLS Security").value.as_deref(),
-            Some("AEAD · PFS · PQ-Hybrid · ECH")
+            Some("AEAD · PFS · PQ-Hybrid · ECH extension seen")
         );
         assert!(!field("TLS Security").warning);
         assert_eq!(field("TLS Alert").value, None);
@@ -688,5 +700,129 @@ mod http_status_tests {
             field("TLS Alert").value.as_deref(),
             Some("fatal handshake_failure (40)")
         );
+    }
+
+    #[test]
+    fn client_hello_only_and_tls13_without_server_key_share_do_not_overclaim_security() {
+        use super::application_fields;
+        use crate::network::types::{
+            ApplicationProtocol, Connection, DpiInfo, HttpsInfo, Protocol, ProtocolState, TcpState,
+            TlsInfo, TlsVersion,
+        };
+
+        let mut conn = Connection::new(
+            Protocol::Tcp,
+            "192.168.1.10:50000".parse().unwrap(),
+            "198.51.100.2:443".parse().unwrap(),
+            ProtocolState::Tcp(TcpState::Established),
+        );
+
+        // 1. ClientHello-only capture with offered X25519MLKEM768 and GREASE/outer ECH:
+        //    must NOT claim PQ-Hybrid or PFS, and must describe ECH as observed extension only.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    version_from_server: false,
+                    client_offered_tls13: true,
+                    sni: Some("cloudflare-ech.com".into()),
+                    key_exchange_group: Some(0x11ec),
+                    key_exchange_from_server: false,
+                    ech_present: true,
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("Key Exchange").value.as_deref(),
+            Some("X25519MLKEM768 (PQ Hybrid) [offered]")
+        );
+        assert!(!field("Key Exchange").warning);
+        assert_eq!(
+            field("TLS Security").value.as_deref(),
+            Some("ECH extension seen")
+        );
+        assert!(!field("TLS Security").warning);
+
+        // 2. HelloRetryRequest before final ServerHello: key_exchange_from_server is false,
+        //    so neither PQ-Hybrid nor PFS is claimed yet.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    version_from_server: true,
+                    cipher_suite: Some(0x1302),
+                    key_exchange_group: Some(0x11ec),
+                    key_exchange_from_server: false,
+                    hello_retry_request: true,
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(field("TLS Security").value.as_deref(), Some("AEAD · HRR"));
+        assert!(!field("TLS Security").warning);
+
+        // 3. TLS 1.3 ServerHello without key_share (e.g. PSK-only psk_ke resumption):
+        //    cipher suite alone does not prove PFS (RFC 9846 §4.1.1).
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    version_from_server: true,
+                    cipher_suite: Some(0x1301),
+                    key_exchange_group: None,
+                    key_exchange_from_server: false,
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(field("TLS Security").value.as_deref(), Some("AEAD"));
+        assert!(!field("TLS Security").warning);
+
+        // 4. TLS 1.3 CCM_8 without key_share: warns as deprecated cipher, does not falsely
+        //    report "No PFS".
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls13),
+                    version_from_server: true,
+                    cipher_suite: Some(0x1305),
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("TLS Security").value.as_deref(),
+            Some("Deprecated cipher")
+        );
+        assert!(field("TLS Security").warning);
+
+        // 5. TLS 1.2 ECDHE-GCM + EMS: cipher suite encodes ephemeral key exchange -> PFS holds.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Https(HttpsInfo {
+                tls_info: Some(TlsInfo {
+                    version: Some(TlsVersion::Tls12),
+                    version_from_server: true,
+                    cipher_suite: Some(0xc02f),
+                    extended_master_secret: Some(true),
+                    ..TlsInfo::new()
+                }),
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("TLS Security").value.as_deref(),
+            Some("AEAD · PFS · EMS")
+        );
+        assert!(!field("TLS Security").warning);
     }
 }
