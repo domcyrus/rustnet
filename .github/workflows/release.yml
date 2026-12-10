@@ -110,14 +110,17 @@ jobs:
         run: |
           # Create the release if it doesn't exist
           if ! gh release view "$RELEASE_TAG" 2>/dev/null; then
+            policy_link="[Code signing policy]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/README.md#code-signing-policy)"
             if [ "$USE_GENERATED_NOTES" = "true" ]; then
               # Fallback to auto-generated notes if changelog extraction failed
               gh release create "$RELEASE_TAG" \
                 --title "Release $RELEASE_TAG" \
                 --draft \
+                --notes "$policy_link" \
                 --generate-notes
             else
               # Use extracted changelog content
+              printf '\n%s\n' "$policy_link" >> release_notes.md
               gh release create "$RELEASE_TAG" \
                 --title "Release $RELEASE_TAG" \
                 --draft \

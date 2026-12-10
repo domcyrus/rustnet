@@ -53,6 +53,14 @@ RustNet は各ディストリビューションやパッケージマネージャ
 
 Windows では [Npcap](https://npcap.com) も必要です（v1.7.0 以降はデフォルト設定に対応）。Linux 向け静的 musl バイナリ、`.deb`/`.rpm`、openSUSE、Pop!_OS、FreeBSD、Docker、Android（Termux）、ソースビルドについては[インストールガイド](INSTALL.md)を参照してください。
 
+### コード署名ポリシー（Code signing policy）
+
+[SignPath.io](https://signpath.io/) がコード署名サービスを無償で提供し、[SignPath Foundation](https://signpath.org/) が証明書を提供しています。
+
+このポリシーは RustNet リポジトリからビルドした Windows 実行ファイルに適用されます。コミッター、レビュアー、署名承認者の3つの役割は、いずれも [Marco Cadetg (@domcyrus)](https://github.com/domcyrus) が単独で担当します。本番用の署名申請は、一件ごとに本人が SignPath で手動承認する必要があります。
+
+**プライバシーポリシー。** RustNet は取得したトラフィックをローカルで処理し、テレメトリを収集しません。DNS 逆引きは既定で有効で、観測した IP アドレスがシステムに設定された DNS リゾルバーに送信される場合があります。問い合わせにはリゾルバーのプライバシーポリシーが適用されます。`--no-resolve-dns` で逆引きを無効にできます。詳しくは[ネットワーク通信（英語）](SECURITY.md#no-external-communication)を参照してください。
+
 ## クイックスタート
 
 パケットキャプチャにはプラットフォームに応じた権限設定が必要です。権限を設定したあと、TUI を起動します:
