@@ -16,9 +16,9 @@ Protocol              TCP                                             SSH Versio
 Status                Active (last seen <T> ago)                       Connection State      Established                                     
 Local Address         192.168.1.10:50000                              Server Software       OpenSSH_9.6p1                                   
 Remote Address        203.0.113.7:4433                                Client Software       OpenSSH_9.8                                     
-Scope                 DOCUMENTATION                                   Key Exchange          curve25519-sha256, ssh-ed25519                  
-State                 ESTABLISHED                                     Cipher / MAC          -                                               
-Process               proc                                            SSH Security          -                                               
+Scope                 DOCUMENTATION                                   Key Exchange          curve25519-sha256 (Classical)                   
+State                 ESTABLISHED                                     Cipher / MAC          chacha20-poly1305@openssh.com (AEAD)            
+Process               proc                                            SSH Security          AEAD · Strict KEX                               
 PID                   4242                                                                                                                  
 Service               -                                               Attributed Name       -                                               
 Observed VLANs        -                                               Attributed Via        -                                               

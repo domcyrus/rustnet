@@ -185,52 +185,73 @@ fn ssh_kex_field(info: &SshInfo) -> (Option<String>, bool) {
         let (kind, _) = classify_ssh_kex(kex);
         let warn = matches!(kind, SshKexKind::Weak | SshKexKind::Broken);
         (Some(format_ssh_kex(kex)), warn)
-    } else if !info.algorithms.is_empty() {
-        (Some(info.algorithms.join(", ")), false)
     } else {
         (None, false)
     }
 }
 
-fn ssh_cipher_mac_field(neg: Option<&SshNegotiated>) -> (Option<String>, bool) {
-    let Some(neg) = neg else {
-        return (None, false);
-    };
-    let cipher = neg.cipher_c2s.as_deref().or(neg.cipher_s2c.as_deref());
-    let mac = neg.mac_c2s.as_deref().or(neg.mac_s2c.as_deref());
-
-    let mut warn = false;
-    for c in [neg.cipher_c2s.as_deref(), neg.cipher_s2c.as_deref()]
-        .into_iter()
-        .flatten()
-    {
-        if matches!(
-            classify_ssh_cipher(c).0,
-            CryptoGrade::Weak | CryptoGrade::Broken
-        ) {
-            warn = true;
-        }
-    }
-    for m in [neg.mac_c2s.as_deref(), neg.mac_s2c.as_deref()]
-        .into_iter()
-        .flatten()
-    {
-        if matches!(
-            classify_ssh_mac(m).0,
-            CryptoGrade::Weak | CryptoGrade::Broken
-        ) {
-            warn = true;
-        }
-    }
-
-    let value = match (cipher, mac) {
+fn format_ssh_dir_cipher_mac(cipher: Option<&str>, mac: Option<&str>) -> Option<String> {
+    match (cipher, mac) {
         (Some(c), _) if is_ssh_aead_cipher(c) => Some(format!("{c} (AEAD)")),
         (Some(c), Some(m)) => Some(format!("{c} / {m}")),
         (Some(c), None) => Some(c.to_string()),
         (None, Some(m)) => Some(m.to_string()),
         (None, None) => None,
+    }
+}
+
+fn ssh_cipher_mac_field(neg: Option<&SshNegotiated>) -> (Option<String>, bool, bool) {
+    let Some(neg) = neg else {
+        return (None, false, false);
     };
-    (value, warn)
+
+    let mut warn = false;
+    let mut all_recommended = neg.cipher_c2s.is_some() && neg.cipher_s2c.is_some();
+    for (cipher, mac) in [
+        (neg.cipher_c2s.as_deref(), neg.mac_c2s.as_deref()),
+        (neg.cipher_s2c.as_deref(), neg.mac_s2c.as_deref()),
+    ] {
+        if let Some(c) = cipher {
+            let (grade, is_aead, _, _) = classify_ssh_cipher(c);
+            match grade {
+                CryptoGrade::Weak | CryptoGrade::Broken => {
+                    warn = true;
+                    all_recommended = false;
+                }
+                CryptoGrade::Recommended => {}
+                _ => all_recommended = false,
+            }
+            if !is_aead {
+                match mac.map(|m| classify_ssh_mac(m).0) {
+                    Some(CryptoGrade::Recommended) => {}
+                    Some(CryptoGrade::Weak | CryptoGrade::Broken) => {
+                        warn = true;
+                        all_recommended = false;
+                    }
+                    _ => all_recommended = false,
+                }
+            }
+        } else if let Some(m) = mac
+            && matches!(
+                classify_ssh_mac(m).0,
+                CryptoGrade::Weak | CryptoGrade::Broken
+            )
+        {
+            warn = true;
+            all_recommended = false;
+        }
+    }
+
+    let c2s = format_ssh_dir_cipher_mac(neg.cipher_c2s.as_deref(), neg.mac_c2s.as_deref());
+    let s2c = format_ssh_dir_cipher_mac(neg.cipher_s2c.as_deref(), neg.mac_s2c.as_deref());
+    let value = match (c2s, s2c) {
+        (Some(a), Some(b)) if a == b => Some(a),
+        (Some(a), Some(b)) => Some(format!("c2s: {a} · s2c: {b}")),
+        (Some(a), None) => Some(format!("c2s: {a}")),
+        (None, Some(b)) => Some(format!("s2c: {b}")),
+        (None, None) => None,
+    };
+    (value, warn, !warn && all_recommended)
 }
 
 /// Compact SSH cryptographic posture summary from verified signals only
@@ -260,7 +281,7 @@ fn ssh_security_summary(info: &SshInfo) -> (Option<String>, bool) {
             }
         }
 
-        let mut all_aead = neg.cipher_c2s.is_some() || neg.cipher_s2c.is_some();
+        let mut all_aead = neg.cipher_c2s.is_some() && neg.cipher_s2c.is_some();
         let mut saw_broken_cipher = false;
         let mut saw_weak_cipher = false;
         for c in [neg.cipher_c2s.as_deref(), neg.cipher_s2c.as_deref()]
@@ -418,8 +439,10 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
             }
             crate::network::types::ApplicationProtocol::Ssh(info) => {
                 let (kex_val, kex_warn) = ssh_kex_field(info);
-                let (cipher_val, cipher_warn) = ssh_cipher_mac_field(info.negotiated.as_deref());
+                let (cipher_val, cipher_warn, cipher_pos) =
+                    ssh_cipher_mac_field(info.negotiated.as_deref());
                 let (sec_val, sec_warn) = ssh_security_summary(info);
+                let sec_pos = sec_val.is_some() && !sec_warn;
                 details.row(
                     "SSH Version",
                     info.version.as_ref().map(|v| v.to_string()),
@@ -431,8 +454,8 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                     ("Client Software", info.client_software.clone()),
                 ]);
                 details.row("Key Exchange", kex_val, kex_warn);
-                details.row("Cipher / MAC", cipher_val, cipher_warn);
-                details.row("SSH Security", sec_val, sec_warn);
+                details.styled_row("Cipher / MAC", cipher_val, cipher_warn, cipher_pos);
+                details.styled_row("SSH Security", sec_val, sec_warn, sec_pos);
             }
             crate::network::types::ApplicationProtocol::Ntp(info) => {
                 details.app_rows([
@@ -484,10 +507,11 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                     Some(info.version.to_string()),
                     matches!(info.version, SnmpVersion::V1 | SnmpVersion::V2c),
                 );
-                details.row(
+                details.styled_row(
                     "Security Level",
                     info.v3_security_level.map(|l| l.to_string()),
                     sec_warn,
+                    info.v3_security_level == Some(SnmpV3SecurityLevel::AuthPriv),
                 );
                 details.app_rows([
                     ("PDU Type", Some(info.pdu_type.to_string())),
@@ -1156,11 +1180,13 @@ mod http_status_tests {
         );
         assert!(!field("SSH Security").warning);
 
-        // 2. Single-sided KEXINIT only (incomplete capture): must NOT claim PQ-Hybrid or warnings.
+        // 2. Single-sided KEXINIT or unnegotiated substring-scan `algorithms` only:
+        //    Key Exchange is reserved for negotiated KEX, and no PQ-Hybrid/warnings are claimed.
         conn.dpi_info = Some(DpiInfo {
             application: ApplicationProtocol::Ssh(SshInfo {
                 version: Some(SshVersion::V2),
-                client_kexinit: Some(Box::new(SshKexInit {
+                algorithms: vec!["curve25519-sha256".into(), "ssh-ed25519".into()],
+                outgoing_kexinit: Some(Box::new(SshKexInit {
                     kex_algorithms: vec!["mlkem768x25519-sha256".into()],
                     ..SshKexInit::default()
                 })),
@@ -1174,7 +1200,56 @@ mod http_status_tests {
         assert_eq!(field("SSH Security").value, None);
         assert!(!field("SSH Security").warning);
 
-        // 3. Terrapin-vulnerable ChaCha20-Poly1305 without kex-strict
+        // 3. Asymmetric c2s vs s2c algorithms: both directions must be displayed and warning set.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Ssh(SshInfo {
+                version: Some(SshVersion::V2),
+                negotiated: Some(Box::new(SshNegotiated {
+                    kex: Some("curve25519-sha256".into()),
+                    host_key: Some("ssh-ed25519".into()),
+                    cipher_c2s: Some("chacha20-poly1305@openssh.com".into()),
+                    cipher_s2c: Some("aes128-cbc".into()),
+                    mac_c2s: None,
+                    mac_s2c: Some("hmac-sha1".into()),
+                    strict_kex: true,
+                })),
+                ..SshInfo::default()
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("Cipher / MAC").value.as_deref(),
+            Some("c2s: chacha20-poly1305@openssh.com (AEAD) · s2c: aes128-cbc / hmac-sha1")
+        );
+        assert!(field("Cipher / MAC").warning);
+        assert!(field("SSH Security").warning);
+
+        // 4. Only one direction's cipher resolved as AEAD: must NOT claim session-wide AEAD badge.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Ssh(SshInfo {
+                version: Some(SshVersion::V2),
+                negotiated: Some(Box::new(SshNegotiated {
+                    kex: Some("curve25519-sha256".into()),
+                    host_key: Some("ssh-ed25519".into()),
+                    cipher_c2s: Some("aes256-gcm@openssh.com".into()),
+                    cipher_s2c: None,
+                    mac_c2s: None,
+                    mac_s2c: None,
+                    strict_kex: true,
+                })),
+                ..SshInfo::default()
+            }),
+        });
+        let fields = application_fields(&conn);
+        let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("Cipher / MAC").value.as_deref(),
+            Some("c2s: aes256-gcm@openssh.com (AEAD)")
+        );
+        assert_eq!(field("SSH Security").value.as_deref(), Some("Strict KEX"));
+
+        // 5. Terrapin-vulnerable ChaCha20-Poly1305 without kex-strict
         conn.dpi_info = Some(DpiInfo {
             application: ApplicationProtocol::Ssh(SshInfo {
                 version: Some(SshVersion::V2),

@@ -243,48 +243,99 @@ fn negotiate_list(client: &[String], server: &[String], server_truncated: bool) 
 
 /// Deterministically intersect client and server `SSH_MSG_KEXINIT` algorithm
 /// lists per RFC 4253 §7.1 (client preference order).
-pub(crate) fn negotiate_ssh_kexinit(client: &SshKexInit, server: &SshKexInit) -> SshNegotiated {
+///
+/// Returns `None` when the two offers are provably incompatible (so SSH must
+/// disconnect rather than establish a session):
+/// - No common key-exchange algorithm (`kex_algorithms` is always complete).
+/// - Any mandatory algorithm pair (`host_key`, `cipher_c2s`, `cipher_s2c`, or
+///   non-AEAD `mac_c2s`/`mac_s2c`) has no common algorithm while neither side
+///   was truncated or capped on that list.
+pub(crate) fn negotiate_ssh_kexinit(
+    client: &SshKexInit,
+    server: &SshKexInit,
+) -> Option<SshNegotiated> {
+    let kex = negotiate_list(&client.kex_algorithms, &server.kex_algorithms, false)?;
+
+    let host_key = negotiate_list(
+        &client.host_key_algorithms,
+        &server.host_key_algorithms,
+        server.is_truncated(SshKexInit::TRUNC_HOST_KEY),
+    );
+    if host_key.is_none()
+        && !client.is_truncated(SshKexInit::TRUNC_HOST_KEY)
+        && !server.is_truncated(SshKexInit::TRUNC_HOST_KEY)
+    {
+        return None;
+    }
+
     let cipher_c2s = negotiate_list(
         &client.cipher_c2s,
         &server.cipher_c2s,
         server.is_truncated(SshKexInit::TRUNC_CIPHER_C2S),
     );
+    if cipher_c2s.is_none()
+        && !client.is_truncated(SshKexInit::TRUNC_CIPHER_C2S)
+        && !server.is_truncated(SshKexInit::TRUNC_CIPHER_C2S)
+    {
+        return None;
+    }
+
     let cipher_s2c = negotiate_list(
         &client.cipher_s2c,
         &server.cipher_s2c,
         server.is_truncated(SshKexInit::TRUNC_CIPHER_S2C),
     );
+    if cipher_s2c.is_none()
+        && !client.is_truncated(SshKexInit::TRUNC_CIPHER_S2C)
+        && !server.is_truncated(SshKexInit::TRUNC_CIPHER_S2C)
+    {
+        return None;
+    }
+
     let mac_c2s = if cipher_c2s.as_deref().is_some_and(is_ssh_aead_cipher) {
         None
     } else {
-        negotiate_list(
+        let mac = negotiate_list(
             &client.mac_c2s,
             &server.mac_c2s,
             server.is_truncated(SshKexInit::TRUNC_MAC_C2S),
-        )
+        );
+        if cipher_c2s.is_some()
+            && mac.is_none()
+            && !client.is_truncated(SshKexInit::TRUNC_MAC_C2S)
+            && !server.is_truncated(SshKexInit::TRUNC_MAC_C2S)
+        {
+            return None;
+        }
+        mac
     };
     let mac_s2c = if cipher_s2c.as_deref().is_some_and(is_ssh_aead_cipher) {
         None
     } else {
-        negotiate_list(
+        let mac = negotiate_list(
             &client.mac_s2c,
             &server.mac_s2c,
             server.is_truncated(SshKexInit::TRUNC_MAC_S2C),
-        )
+        );
+        if cipher_s2c.is_some()
+            && mac.is_none()
+            && !client.is_truncated(SshKexInit::TRUNC_MAC_S2C)
+            && !server.is_truncated(SshKexInit::TRUNC_MAC_S2C)
+        {
+            return None;
+        }
+        mac
     };
-    SshNegotiated {
-        kex: negotiate_list(&client.kex_algorithms, &server.kex_algorithms, false),
-        host_key: negotiate_list(
-            &client.host_key_algorithms,
-            &server.host_key_algorithms,
-            server.is_truncated(SshKexInit::TRUNC_HOST_KEY),
-        ),
+
+    Some(SshNegotiated {
+        kex: Some(kex),
+        host_key,
         cipher_c2s,
         cipher_s2c,
         mac_c2s,
         mac_s2c,
         strict_kex: client.has_strict_kex_c && server.has_strict_kex_s,
-    }
+    })
 }
 
 /// Analyze payload for SSH protocol
@@ -328,16 +379,14 @@ pub(super) fn analyze_ssh(payload: &[u8], is_outgoing: bool) -> Option<SshInfo> 
         info.connection_state = state;
         debug!("SSH: Detected {} message at offset {}", label, offset);
         if payload[offset + 5] == 20
-            && let Some((kexinit, role)) = parse_structured_kexinit(payload, offset)
+            && let Some(kexinit) = parse_structured_kexinit(payload, offset)
         {
-            // Prefer explicit RFC 8308 / OpenSSH role pseudo-algorithms
-            // (`ext-info-{c,s}`, `kex-strict-{c,s}`) when present so inbound
-            // `sshd` sessions classify client vs server accurately too.
-            let is_client = role.unwrap_or(is_outgoing);
-            if is_client {
-                info.client_kexinit = Some(Box::new(kexinit));
+            // Store by wire direction; peer role (client vs server) is resolved
+            // during flow merge once both flights or connection direction are known.
+            if is_outgoing {
+                info.outgoing_kexinit = Some(Box::new(kexinit));
             } else {
-                info.server_kexinit = Some(Box::new(kexinit));
+                info.incoming_kexinit = Some(Box::new(kexinit));
             }
         }
     } else if info.server_software.is_some() || info.client_software.is_some() {
@@ -345,8 +394,8 @@ pub(super) fn analyze_ssh(payload: &[u8], is_outgoing: bool) -> Option<SshInfo> 
         info.connection_state = SshConnectionState::Banner;
     }
 
-    if info.client_kexinit.is_none()
-        && info.server_kexinit.is_none()
+    if info.outgoing_kexinit.is_none()
+        && info.incoming_kexinit.is_none()
         && let Some(algorithms) = parse_kexinit_algorithms(payload)
     {
         info.algorithms = algorithms;
@@ -472,16 +521,11 @@ fn is_valid_ssh_packet_at_offset(payload: &[u8], offset: usize) -> bool {
 /// Tolerates TCP MSS truncation on trailing algorithm lists (e.g. default
 /// unconfigured OpenSSH 10.0 `KEXINIT` exceeding a 1,448-byte segment so
 /// `mac_s2c` splits into the next segment): `kex_algorithms` must be complete
-/// (to preserve exact `kex-strict` and role signals), while subsequent lists
-/// retain every intact comma-delimited prefix entry and mark their
-/// [`SshKexInit::truncated_fields`] bit so negotiation never guesses across a
-/// truncated server list.
-///
-/// Returns `(kexinit, explicit_is_client)` where `explicit_is_client` is
-/// `Some(true)` if client-only pseudo-algorithms (`ext-info-c` /
-/// `kex-strict-c-v00@openssh.com`) were observed, `Some(false)` for the server
-/// equivalents, and `None` when neither appeared.
-fn parse_structured_kexinit(payload: &[u8], offset: usize) -> Option<(SshKexInit, Option<bool>)> {
+/// and uncapped (to preserve exact `kex-strict` and role signals), while
+/// subsequent lists retain intact prefix entries and mark their
+/// [`SshKexInit::truncated_fields`] bit whenever truncated by MSS or capped at
+/// [`MAX_KEXINIT_ENTRIES`].
+fn parse_structured_kexinit(payload: &[u8], offset: usize) -> Option<SshKexInit> {
     let header = payload.get(offset..offset + 6)?;
     if header[5] != 20 {
         return None;
@@ -505,7 +549,7 @@ fn parse_structured_kexinit(payload: &[u8], offset: usize) -> Option<(SshKexInit
     let body = &payload[..body_end];
 
     // `kex_algorithms` sits at the front (~250-350 B) and carries `kex-strict`
-    // and `ext-info` at the end, so require it to be complete.
+    // and `ext-info` at the end, so require it to be complete and uncapped.
     let NameListParse::Complete(raw_kex) = read_name_list(body, &mut pos, false) else {
         return None;
     };
@@ -519,6 +563,13 @@ fn parse_structured_kexinit(payload: &[u8], offset: usize) -> Option<(SshKexInit
         }
         match read_name_list(body, &mut pos, packet_truncated) {
             NameListParse::Complete(list) => Some(list),
+            // Full bytes consumed, but more than `MAX_KEXINIT_ENTRIES` entries
+            // were advertised: mark this list incomplete while continuing to
+            // parse subsequent complete lists.
+            NameListParse::Capped(list) => {
+                truncated_fields |= flag;
+                Some(list)
+            }
             NameListParse::Truncated(prefix) => {
                 hit_truncation = true;
                 truncated_fields |= flag;
@@ -563,26 +614,42 @@ fn parse_structured_kexinit(payload: &[u8], offset: usize) -> Option<(SshKexInit
         return None;
     }
 
-    Some((
-        SshKexInit {
-            kex_algorithms,
-            host_key_algorithms,
-            cipher_c2s,
-            cipher_s2c,
-            mac_c2s,
-            mac_s2c,
-            has_strict_kex_c,
-            has_strict_kex_s,
-            truncated_fields,
-        },
+    Some(SshKexInit {
+        kex_algorithms,
+        host_key_algorithms,
+        cipher_c2s,
+        cipher_s2c,
+        mac_c2s,
+        mac_s2c,
+        has_strict_kex_c,
+        has_strict_kex_s,
         explicit_is_client,
-    ))
+        truncated_fields,
+    })
 }
 
 enum NameListParse {
     Complete(Vec<String>),
+    /// Full name-list bytes were parsed, but the list exceeded
+    /// `MAX_KEXINIT_ENTRIES` and was capped to a prefix.
+    Capped(Vec<String>),
+    /// Packet ended mid-field due to TCP segment truncation; contains only
+    /// intact prefix tokens before the cut.
     Truncated(Vec<String>),
     Malformed,
+}
+
+fn collect_bounded_names(text: &str) -> (Vec<String>, bool) {
+    let mut items = Vec::new();
+    let mut capped = false;
+    for entry in text.split(',').filter(|s| !s.is_empty()) {
+        if items.len() == MAX_KEXINIT_ENTRIES {
+            capped = true;
+            break;
+        }
+        items.push(entry.to_owned());
+    }
+    (items, capped)
 }
 
 /// Read one RFC 4251 §5 `name-list` (`u32` big-endian length + comma-separated ASCII).
@@ -590,7 +657,9 @@ enum NameListParse {
 /// When `allow_truncated` is `true` (packet declared length exceeds the
 /// captured TCP segment), hitting `data.len()` mid-field yields
 /// `NameListParse::Truncated` containing only intact tokens strictly before the
-/// last `,` so a cut-off algorithm name is never emitted.
+/// last `,` so a cut-off algorithm name is never emitted. Lists exceeding
+/// [`MAX_KEXINIT_ENTRIES`] return `NameListParse::Capped` rather than
+/// `Complete`.
 fn read_name_list(data: &[u8], pos: &mut usize, allow_truncated: bool) -> NameListParse {
     if *pos >= data.len() {
         return if allow_truncated {
@@ -630,13 +699,12 @@ fn read_name_list(data: &[u8], pos: &mut usize, allow_truncated: bool) -> NameLi
         let Ok(text) = std::str::from_utf8(raw) else {
             return NameListParse::Malformed;
         };
-        NameListParse::Complete(
-            text.split(',')
-                .filter(|s| !s.is_empty())
-                .take(MAX_KEXINIT_ENTRIES)
-                .map(str::to_owned)
-                .collect(),
-        )
+        let (items, capped) = collect_bounded_names(text);
+        if capped {
+            NameListParse::Capped(items)
+        } else {
+            NameListParse::Complete(items)
+        }
     } else if allow_truncated {
         let raw = &data[start..];
         *pos = data.len();
@@ -652,13 +720,8 @@ fn read_name_list(data: &[u8], pos: &mut usize, allow_truncated: bool) -> NameLi
         let Ok(text) = std::str::from_utf8(intact) else {
             return NameListParse::Malformed;
         };
-        NameListParse::Truncated(
-            text.split(',')
-                .filter(|s| !s.is_empty())
-                .take(MAX_KEXINIT_ENTRIES)
-                .map(str::to_owned)
-                .collect(),
-        )
+        let (items, _) = collect_bounded_names(text);
+        NameListParse::Truncated(items)
     } else {
         NameListParse::Malformed
     }
@@ -1001,12 +1064,14 @@ mod tests {
             "hmac-sha1",
         );
 
-        // Even with is_outgoing=false (inbound sshd), kex-strict-c identifies the client.
+        // Even with is_outgoing=false (inbound sshd), explicit role tags identify client vs server.
         let c_info = analyze_ssh(&client_pkt, false).unwrap();
         let s_info = analyze_ssh(&server_pkt, true).unwrap();
-        let client_kex = c_info.client_kexinit.as_ref().unwrap();
-        let server_kex = s_info.server_kexinit.as_ref().unwrap();
-        let neg = negotiate_ssh_kexinit(client_kex, server_kex);
+        let client_kex = c_info.incoming_kexinit.as_ref().unwrap();
+        let server_kex = s_info.outgoing_kexinit.as_ref().unwrap();
+        assert_eq!(client_kex.explicit_is_client, Some(true));
+        assert_eq!(server_kex.explicit_is_client, Some(false));
+        let neg = negotiate_ssh_kexinit(client_kex, server_kex).expect("compatible offers");
 
         // Client preference wins (mlkem768x25519-sha256, chacha20-poly1305@openssh.com).
         assert_eq!(neg.kex.as_deref(), Some("mlkem768x25519-sha256"));
@@ -1123,7 +1188,7 @@ mod tests {
         let mss_segment = &full_client[..1448];
         let c_info = analyze_ssh(mss_segment, true).expect("split KEXINIT should parse");
         let client_kex = c_info
-            .client_kexinit
+            .outgoing_kexinit
             .as_ref()
             .expect("structured partial KEXINIT should be populated");
         assert!(client_kex.has_strict_kex_c);
@@ -1151,7 +1216,8 @@ mod tests {
             "hmac-sha2-256-etm@openssh.com",
         );
         let s_info = analyze_ssh(&aead_server, false).unwrap();
-        let neg = negotiate_ssh_kexinit(client_kex, s_info.server_kexinit.as_ref().unwrap());
+        let neg = negotiate_ssh_kexinit(client_kex, s_info.incoming_kexinit.as_ref().unwrap())
+            .expect("compatible AEAD offers");
         assert_eq!(neg.kex.as_deref(), Some("mlkem768x25519-sha256"));
         assert_eq!(neg.host_key.as_deref(), Some("ssh-ed25519"));
         assert_eq!(
@@ -1177,7 +1243,8 @@ mod tests {
             "hmac-sha2-256-etm@openssh.com",
         );
         let s_ctr = analyze_ssh(&ctr_server, false).unwrap();
-        let neg_ctr = negotiate_ssh_kexinit(client_kex, s_ctr.server_kexinit.as_ref().unwrap());
+        let neg_ctr = negotiate_ssh_kexinit(client_kex, s_ctr.incoming_kexinit.as_ref().unwrap())
+            .expect("compatible CTR offers");
         assert_eq!(neg_ctr.cipher_c2s.as_deref(), Some("aes256-ctr"));
         assert_eq!(
             neg_ctr.mac_c2s.as_deref(),
@@ -1210,7 +1277,7 @@ mod tests {
         );
         let cut_in_kex = &full[..50];
         let info = analyze_ssh(cut_in_kex, true).unwrap();
-        assert!(info.client_kexinit.is_none());
+        assert!(info.outgoing_kexinit.is_none());
 
         // Truncated server `mac_s2c`: client prefers `hmac-sha2-512` over `hmac-sha1`.
         // Even though `hmac-sha1` appears in the server's truncated prefix, `hmac-sha2-512`
@@ -1224,6 +1291,7 @@ mod tests {
             mac_s2c: vec!["hmac-sha2-512".into(), "hmac-sha1".into()],
             has_strict_kex_c: true,
             has_strict_kex_s: false,
+            explicit_is_client: Some(true),
             truncated_fields: 0,
         };
         let server_trunc_miss = SshKexInit {
@@ -1235,9 +1303,10 @@ mod tests {
             mac_s2c: vec!["hmac-sha1".into()],
             has_strict_kex_c: false,
             has_strict_kex_s: true,
+            explicit_is_client: Some(false),
             truncated_fields: SshKexInit::TRUNC_MAC_S2C,
         };
-        let neg = negotiate_ssh_kexinit(&client, &server_trunc_miss);
+        let neg = negotiate_ssh_kexinit(&client, &server_trunc_miss).expect("truncated mac_s2c");
         assert_eq!(neg.mac_c2s.as_deref(), Some("hmac-sha1"));
         assert_eq!(neg.mac_s2c, None);
 
@@ -1247,7 +1316,92 @@ mod tests {
             mac_s2c: vec!["hmac-sha2-512".into()],
             ..server_trunc_miss
         };
-        let neg_hit = negotiate_ssh_kexinit(&client, &server_trunc_hit);
+        let neg_hit = negotiate_ssh_kexinit(&client, &server_trunc_hit).expect("hit");
         assert_eq!(neg_hit.mac_s2c.as_deref(), Some("hmac-sha2-512"));
+    }
+
+    #[test]
+    fn incompatible_ssh_offers_return_none_and_capped_lists_are_marked_incomplete() {
+        // 1. Disjoint KEX with shared ChaCha20-Poly1305 and no kex-strict: handshake MUST fail,
+        //    so negotiation returns None (preventing false Terrapin findings).
+        let client_disjoint_kex = SshKexInit {
+            kex_algorithms: vec!["mlkem768x25519-sha256".into()],
+            host_key_algorithms: vec!["ssh-ed25519".into()],
+            cipher_c2s: vec!["chacha20-poly1305@openssh.com".into()],
+            cipher_s2c: vec!["chacha20-poly1305@openssh.com".into()],
+            mac_c2s: vec!["hmac-sha2-256".into()],
+            mac_s2c: vec!["hmac-sha2-256".into()],
+            ..SshKexInit::default()
+        };
+        let server_disjoint_kex = SshKexInit {
+            kex_algorithms: vec!["curve25519-sha256".into()],
+            host_key_algorithms: vec!["ssh-ed25519".into()],
+            cipher_c2s: vec!["chacha20-poly1305@openssh.com".into()],
+            cipher_s2c: vec!["chacha20-poly1305@openssh.com".into()],
+            mac_c2s: vec!["hmac-sha2-256".into()],
+            mac_s2c: vec!["hmac-sha2-256".into()],
+            ..SshKexInit::default()
+        };
+        assert!(negotiate_ssh_kexinit(&client_disjoint_kex, &server_disjoint_kex).is_none());
+
+        // 2. Disjoint non-AEAD MACs when both sides are complete -> incompatible -> None.
+        let client_disjoint_mac = SshKexInit {
+            kex_algorithms: vec!["curve25519-sha256".into()],
+            host_key_algorithms: vec!["ssh-ed25519".into()],
+            cipher_c2s: vec!["aes256-ctr".into()],
+            cipher_s2c: vec!["aes256-ctr".into()],
+            mac_c2s: vec!["hmac-sha2-512".into()],
+            mac_s2c: vec!["hmac-sha2-512".into()],
+            ..SshKexInit::default()
+        };
+        let server_disjoint_mac = SshKexInit {
+            mac_c2s: vec!["hmac-sha2-256".into()],
+            mac_s2c: vec!["hmac-sha2-256".into()],
+            ..client_disjoint_mac.clone()
+        };
+        assert!(negotiate_ssh_kexinit(&client_disjoint_mac, &server_disjoint_mac).is_none());
+
+        // 3. Over-cap (> 64 entries) kex_algorithms is rejected (would otherwise hide trailing
+        //    `kex-strict`), while over-cap host_key is flagged truncated and subsequent fields
+        //    still parse cleanly.
+        let big_kex = (0..=MAX_KEXINIT_ENTRIES)
+            .map(|i| format!("kex-{i}"))
+            .chain(std::iter::once("kex-strict-c-v00@openssh.com".to_string()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let pkt_big_kex = build_kexinit_packet(
+            &big_kex,
+            "ssh-ed25519",
+            "aes256-ctr",
+            "aes256-ctr",
+            "hmac-sha2-256",
+            "hmac-sha2-256",
+        );
+        assert!(
+            analyze_ssh(&pkt_big_kex, true)
+                .unwrap()
+                .outgoing_kexinit
+                .is_none()
+        );
+
+        let big_hk = (0..=MAX_KEXINIT_ENTRIES)
+            .map(|i| format!("hk-{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let pkt_big_hk = build_kexinit_packet(
+            "curve25519-sha256,kex-strict-s-v00@openssh.com",
+            &big_hk,
+            "aes256-gcm@openssh.com",
+            "aes256-gcm@openssh.com",
+            "hmac-sha2-256",
+            "hmac-sha2-256",
+        );
+        let parsed = analyze_ssh(&pkt_big_hk, false)
+            .unwrap()
+            .incoming_kexinit
+            .expect("capped host_key should still parse packet");
+        assert!(parsed.is_truncated(SshKexInit::TRUNC_HOST_KEY));
+        assert!(!parsed.is_truncated(SshKexInit::TRUNC_CIPHER_C2S));
+        assert_eq!(parsed.cipher_c2s, vec!["aes256-gcm@openssh.com"]);
     }
 }

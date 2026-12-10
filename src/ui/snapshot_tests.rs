@@ -5608,6 +5608,15 @@ fn dpi_variants_full() -> Vec<crate::network::types::ApplicationProtocol> {
             connection_state: SshConnectionState::Established,
             algorithms: vec!["curve25519-sha256".to_string(), "ssh-ed25519".to_string()],
             auth_method: Some("publickey".to_string()),
+            negotiated: Some(Box::new(crate::network::types::SshNegotiated {
+                kex: Some("curve25519-sha256".to_string()),
+                host_key: Some("ssh-ed25519".to_string()),
+                cipher_c2s: Some("chacha20-poly1305@openssh.com".to_string()),
+                cipher_s2c: Some("chacha20-poly1305@openssh.com".to_string()),
+                mac_c2s: None,
+                mac_s2c: None,
+                strict_kex: true,
+            })),
             ..SshInfo::default()
         }),
         ApplicationProtocol::Quic(Box::new(quic)),

@@ -20,7 +20,7 @@ static_names! {
 }
 
 /// Parsed algorithm offer lists from one side's `SSH_MSG_KEXINIT` (RFC 4253 §7.1).
-/// Held only until both client and server offers are observed and intersected into
+/// Held only until both directions' offers are observed and intersected into
 /// [`SshNegotiated`], then cleared to keep per-connection memory bounded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SshKexInit {
@@ -34,9 +34,13 @@ pub struct SshKexInit {
     pub has_strict_kex_c: bool,
     /// Server offered `kex-strict-s-v00@openssh.com` (Terrapin mitigation).
     pub has_strict_kex_s: bool,
-    /// Bitmask of name-lists that were truncated or unreached because the
-    /// `SSH_MSG_KEXINIT` exceeded a single TCP segment (e.g. default OpenSSH
-    /// 10.0 > 1,448-byte MSS). `0` means all six algorithm lists were complete.
+    /// Explicit peer role signaled by RFC 8308 / OpenSSH pseudo-algorithms
+    /// (`ext-info-{c,s}`, `kex-strict-{c,s}-v00@openssh.com`): `Some(true)` for
+    /// client, `Some(false)` for server, `None` when neither appeared.
+    pub explicit_is_client: Option<bool>,
+    /// Bitmask of name-lists that were truncated or capped (exceeded either a
+    /// TCP MSS boundary or the per-list entry cap). `0` means all six algorithm
+    /// lists were complete.
     pub truncated_fields: u8,
 }
 
@@ -77,11 +81,12 @@ pub struct SshInfo {
     pub connection_state: SshConnectionState,
     pub algorithms: Vec<String>,
     pub auth_method: Option<String>,
-    /// Client's parsed `SSH_MSG_KEXINIT` (cleared once `negotiated` is resolved).
-    pub client_kexinit: Option<Box<SshKexInit>>,
-    /// Server's parsed `SSH_MSG_KEXINIT` (cleared once `negotiated` is resolved).
-    pub server_kexinit: Option<Box<SshKexInit>>,
-    /// Deterministically negotiated SSHv2 algorithms once both KEXINIT flights are seen.
+    /// Local→remote `SSH_MSG_KEXINIT` (cleared once both directions resolve).
+    pub outgoing_kexinit: Option<Box<SshKexInit>>,
+    /// Remote→local `SSH_MSG_KEXINIT` (cleared once both directions resolve).
+    pub incoming_kexinit: Option<Box<SshKexInit>>,
+    /// Deterministically negotiated SSHv2 algorithms once both KEXINIT flights
+    /// are resolved and compatible.
     pub negotiated: Option<Box<SshNegotiated>>,
 }
 
@@ -94,8 +99,8 @@ impl Default for SshInfo {
             connection_state: SshConnectionState::Banner,
             algorithms: Vec::new(),
             auth_method: None,
-            client_kexinit: None,
-            server_kexinit: None,
+            outgoing_kexinit: None,
+            incoming_kexinit: None,
             negotiated: None,
         }
     }

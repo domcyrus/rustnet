@@ -530,12 +530,6 @@ pub fn evaluate_extended_findings(
                             conn.packets_sent
                         )
                     });
-                } else if ovpn.packet_type == OpenVpnPacketType::DataV1 {
-                    cleartext.record_connection(
-                        FindingSeverity::Warning,
-                        conn,
-                        || "OpenVPN legacy Data v1 framing (pre-2.4)",
-                    );
                 }
             }
             ApplicationProtocol::Ftp(f)
@@ -601,15 +595,15 @@ pub fn evaluate_extended_findings(
             ApplicationProtocol::PostgreSql(p)
                 if !is_loopback_conn(conn)
                     && p.protocol_minor.is_some()
-                    && !p.tls_requested
-                    && !p.gss_encryption_requested
                     && p.tls_info.is_none() =>
             {
-                cleartext.record_connection(
-                    FindingSeverity::Warning,
-                    conn,
-                    || "PostgreSQL plaintext startup without TLS/GSSAPI",
-                );
+                cleartext.record_connection(FindingSeverity::Warning, conn, || {
+                    if p.tls_requested || p.gss_encryption_requested {
+                        "PostgreSQL plaintext startup after rejected TLS/GSSAPI upgrade"
+                    } else {
+                        "PostgreSQL plaintext startup without TLS/GSSAPI"
+                    }
+                });
             }
             ApplicationProtocol::Ssh(s) => {
                 inspect_ssh(conn, s, &mut ssh_sec, &mut ssh_counts);
@@ -1835,7 +1829,7 @@ mod tests {
         ssh_half.dpi_info = Some(DpiInfo {
             application: ApplicationProtocol::Ssh(SshInfo {
                 version: Some(SshVersion::V2),
-                client_kexinit: Some(Box::new(SshKexInit {
+                outgoing_kexinit: Some(Box::new(SshKexInit {
                     kex_algorithms: vec!["diffie-hellman-group1-sha1".into()],
                     ..SshKexInit::default()
                 })),
@@ -1923,7 +1917,9 @@ mod tests {
             }),
         );
 
-        // 6. Remote unencrypted MySQL & PostgreSQL -> flagged; loopback PostgreSQL -> clean
+        // 6. Remote unencrypted MySQL & PostgreSQL (including plaintext fallback after a
+        //    rejected SSLRequest/GSSENCRequest) -> flagged; loopback PostgreSQL & OpenVPN
+        //    DataV1 framing -> clean.
         let mut mysql_no_tls = tcp_conn("198.51.100.47:3306");
         mysql_no_tls.dpi_info = Some(DpiInfo {
             application: ApplicationProtocol::MySql(MySqlInfo {
@@ -1937,6 +1933,17 @@ mod tests {
             application: ApplicationProtocol::PostgreSql(PostgreSqlInfo {
                 protocol_minor: Some(0),
                 database: Some("prod".into()),
+                ..PostgreSqlInfo::default()
+            }),
+        });
+        let mut pg_rejected_upgrade = tcp_conn("198.51.100.49:5432");
+        pg_rejected_upgrade.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::PostgreSql(PostgreSqlInfo {
+                protocol_minor: Some(0),
+                database: Some("fallback".into()),
+                tls_requested: true,
+                gss_encryption_requested: true,
+                tls_info: None,
                 ..PostgreSqlInfo::default()
             }),
         });
@@ -1967,6 +1974,7 @@ mod tests {
             ovpn_v1,
             mysql_no_tls,
             pg_plain,
+            pg_rejected_upgrade,
             pg_loopback,
         ];
         let entries = evaluate_extended_findings(&conns, &DnsAnalyticsSnapshot::default(), &[]);
@@ -2008,10 +2016,11 @@ mod tests {
                 .any(|o| o.detail.contains("HTTP Bearer"))
         );
         assert!(
-            clear_f
+            !clear_f
                 .observations
                 .iter()
-                .any(|o| o.detail.contains("OpenVPN legacy Data v1"))
+                .any(|o| o.detail.contains("OpenVPN")),
+            "OpenVPN DataV1 framing must not be flagged as cleartext"
         );
         assert!(
             clear_f
@@ -2019,11 +2028,15 @@ mod tests {
                 .iter()
                 .any(|o| o.detail.contains("MySQL server does not advertise TLS"))
         );
+        assert!(clear_f.observations.iter().any(|o| {
+            o.detail
+                .contains("PostgreSQL plaintext startup without TLS/GSSAPI")
+        }));
         assert!(
             clear_f
                 .observations
                 .iter()
-                .any(|o| o.detail.contains("PostgreSQL plaintext startup"))
+                .any(|o| o.detail.contains("rejected TLS/GSSAPI upgrade"))
         );
     }
 }

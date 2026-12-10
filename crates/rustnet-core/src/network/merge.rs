@@ -10,8 +10,8 @@ use crate::network::dpi::{
 use crate::network::parser::{ParsedPacket, SynWindowScale, TcpFlags, TcpHeaderInfo};
 use crate::network::types::{
     ApplicationProtocol, Connection, DnsInfo, DpiInfo, FtpInfo, HttpInfo, MqttInfo, NetBiosInfo,
-    ProtocolState, QuicConnectionState, QuicInfo, SnmpInfo, SnmpV3SecurityLevel, SshInfo, TcpState,
-    TlsInfo,
+    ProtocolState, QuicConnectionState, QuicInfo, SnmpInfo, SnmpV3SecurityLevel, SshInfo,
+    SshKexInit, TcpState, TlsInfo,
 };
 
 /// Upper bound on DNS response IPs accumulated per connection across packets.
@@ -599,6 +599,9 @@ pub(crate) fn create_connection_from_packet(parsed: &ParsedPacket, now: SystemTi
 
 /// Merge DPI information into an existing connection
 fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult) {
+    let connection_direction = conn.connection_direction;
+    let local_port = conn.local_addr.port();
+    let remote_port = conn.remote_addr.port();
     match &mut conn.dpi_info {
         None => {
             // No existing DPI info, use the new one
@@ -639,7 +642,13 @@ fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult) {
                 }
 
                 (ApplicationProtocol::Ssh(old_info), ApplicationProtocol::Ssh(new_info)) => {
-                    merge_ssh_info(old_info, new_info);
+                    merge_ssh_info(
+                        old_info,
+                        new_info,
+                        connection_direction,
+                        local_port,
+                        remote_port,
+                    );
                 }
 
                 (
@@ -1028,8 +1037,48 @@ fn merge_netbios_info(old_info: &mut NetBiosInfo, new_info: &NetBiosInfo) {
     overwrite_if_present(&mut old_info.response_status, &new_info.response_status);
 }
 
+/// Resolve `(client, server)` SSH KEXINIT roles independently of local packet
+/// direction: prefer explicit RFC 8308 / OpenSSH pseudo-algorithms on either
+/// side, fall back to TCP handshake direction (`connection_direction`), then
+/// well-known port 22. Returns `None` if roles contradict or cannot be proved.
+fn resolve_ssh_kexinit_roles<'a>(
+    outgoing: &'a SshKexInit,
+    incoming: &'a SshKexInit,
+    connection_direction: Option<bool>,
+    local_port: u16,
+    remote_port: u16,
+) -> Option<(&'a SshKexInit, &'a SshKexInit)> {
+    let outgoing_is_client = match (outgoing.explicit_is_client, incoming.explicit_is_client) {
+        (Some(true), Some(true)) | (Some(false), Some(false)) => return None,
+        (Some(o), _) => o,
+        (None, Some(i)) => !i,
+        (None, None) => {
+            if let Some(local_initiated) = connection_direction {
+                local_initiated
+            } else if remote_port == 22 && local_port != 22 {
+                true
+            } else if local_port == 22 && remote_port != 22 {
+                false
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(if outgoing_is_client {
+        (outgoing, incoming)
+    } else {
+        (incoming, outgoing)
+    })
+}
+
 /// Merge SSH information
-fn merge_ssh_info(old_info: &mut SshInfo, new_info: &SshInfo) {
+fn merge_ssh_info(
+    old_info: &mut SshInfo,
+    new_info: &SshInfo,
+    connection_direction: Option<bool>,
+    local_port: u16,
+    remote_port: u16,
+) {
     set_if_absent(&mut old_info.version, &new_info.version);
     set_if_absent(&mut old_info.client_software, &new_info.client_software);
     set_if_absent(&mut old_info.server_software, &new_info.server_software);
@@ -1066,26 +1115,40 @@ fn merge_ssh_info(old_info: &mut SshInfo, new_info: &SshInfo) {
 
     set_if_absent(&mut old_info.auth_method, &new_info.auth_method);
 
-    // Intersect client and server KEXINIT offers into deterministic negotiated
-    // algorithms per RFC 4253 §7.1, then discard raw offer lists.
+    // Intersect outgoing and incoming KEXINIT offers into deterministic
+    // negotiated algorithms per RFC 4253 §7.1 once roles are resolved, then
+    // discard raw offer lists. Incompatible offers leave `negotiated` unset.
     if old_info.negotiated.is_none() {
         if let Some(neg) = &new_info.negotiated {
             old_info.negotiated = Some(neg.clone());
-            old_info.client_kexinit = None;
-            old_info.server_kexinit = None;
+            old_info.outgoing_kexinit = None;
+            old_info.incoming_kexinit = None;
         } else {
-            if old_info.client_kexinit.is_none() && new_info.client_kexinit.is_some() {
-                old_info.client_kexinit.clone_from(&new_info.client_kexinit);
+            if old_info.outgoing_kexinit.is_none() && new_info.outgoing_kexinit.is_some() {
+                old_info
+                    .outgoing_kexinit
+                    .clone_from(&new_info.outgoing_kexinit);
             }
-            if old_info.server_kexinit.is_none() && new_info.server_kexinit.is_some() {
-                old_info.server_kexinit.clone_from(&new_info.server_kexinit);
+            if old_info.incoming_kexinit.is_none() && new_info.incoming_kexinit.is_some() {
+                old_info
+                    .incoming_kexinit
+                    .clone_from(&new_info.incoming_kexinit);
             }
-            if let (Some(client), Some(server)) =
-                (&old_info.client_kexinit, &old_info.server_kexinit)
+            if let (Some(outgoing), Some(incoming)) =
+                (&old_info.outgoing_kexinit, &old_info.incoming_kexinit)
             {
-                old_info.negotiated = Some(Box::new(negotiate_ssh_kexinit(client, server)));
-                old_info.client_kexinit = None;
-                old_info.server_kexinit = None;
+                if let Some((client, server)) = resolve_ssh_kexinit_roles(
+                    outgoing,
+                    incoming,
+                    connection_direction,
+                    local_port,
+                    remote_port,
+                ) && let Some(negotiated) = negotiate_ssh_kexinit(client, server)
+                {
+                    old_info.negotiated = Some(Box::new(negotiated));
+                }
+                old_info.outgoing_kexinit = None;
+                old_info.incoming_kexinit = None;
             }
         }
     }
@@ -1093,18 +1156,19 @@ fn merge_ssh_info(old_info: &mut SshInfo, new_info: &SshInfo) {
 
 /// Merge SNMP information across packets in the same flow.
 ///
-/// Promotes SNMPv3 `authPriv` over earlier RFC 3414 `noAuthNoPriv` discovery
-/// probes so an encrypted SNMPv3 session is never falsely flagged because of
-/// its initial engine-ID discovery exchange.
+/// Promotes real SNMPv3 traffic (`authPriv`, `authNoPriv`, or non-discovery
+/// `noAuthNoPriv`) over RFC 3414 `noAuthNoPriv` engine-ID discovery probes,
+/// while preserving any observed non-discovery plaintext exchange so a later
+/// `authPriv` packet on the same flow never suppresses observed plaintext.
 fn merge_snmp_info(old_info: &mut SnmpInfo, new_info: &SnmpInfo) {
     set_if_absent(&mut old_info.community, &new_info.community);
     old_info.pdu_type = new_info.pdu_type;
 
     let rank = |level: Option<SnmpV3SecurityLevel>, discovery: bool| -> u8 {
         match (level, discovery) {
-            (Some(SnmpV3SecurityLevel::AuthPriv), _) => 3,
-            (Some(SnmpV3SecurityLevel::AuthNoPriv), _) => 2,
-            (Some(SnmpV3SecurityLevel::NoAuthNoPriv), false) => 2,
+            (Some(SnmpV3SecurityLevel::NoAuthNoPriv), false) => 4,
+            (Some(SnmpV3SecurityLevel::AuthNoPriv), _) => 3,
+            (Some(SnmpV3SecurityLevel::AuthPriv), _) => 2,
             (Some(SnmpV3SecurityLevel::NoAuthNoPriv), true) => 1,
             (None, _) => 0,
         }
@@ -1541,11 +1605,13 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_ssh_kexinit_resolves_negotiated_and_drops_raw_offers() {
+    fn test_merge_ssh_kexinit_resolves_outbound_inbound_and_rejects_incompatible() {
+        use crate::network::dpi::is_ssh_terrapin_vulnerable;
         use crate::network::types::SshKexInit;
 
+        // 1. Outbound session: outgoing = client, incoming = server.
         let mut ssh = SshInfo {
-            client_kexinit: Some(Box::new(SshKexInit {
+            outgoing_kexinit: Some(Box::new(SshKexInit {
                 kex_algorithms: vec!["mlkem768x25519-sha256".into(), "curve25519-sha256".into()],
                 host_key_algorithms: vec!["ssh-ed25519".into()],
                 cipher_c2s: vec!["chacha20-poly1305@openssh.com".into()],
@@ -1554,12 +1620,13 @@ mod tests {
                 mac_s2c: vec!["hmac-sha2-256".into()],
                 has_strict_kex_c: true,
                 has_strict_kex_s: false,
+                explicit_is_client: Some(true),
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
         };
         let server = SshInfo {
-            server_kexinit: Some(Box::new(SshKexInit {
+            incoming_kexinit: Some(Box::new(SshKexInit {
                 kex_algorithms: vec!["curve25519-sha256".into(), "mlkem768x25519-sha256".into()],
                 host_key_algorithms: vec!["ssh-ed25519".into()],
                 cipher_c2s: vec!["chacha20-poly1305@openssh.com".into()],
@@ -1568,21 +1635,108 @@ mod tests {
                 mac_s2c: vec!["hmac-sha2-256".into()],
                 has_strict_kex_c: false,
                 has_strict_kex_s: true,
+                explicit_is_client: Some(false),
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
         };
 
-        merge_ssh_info(&mut ssh, &server);
+        merge_ssh_info(&mut ssh, &server, Some(true), 50000, 22);
         let neg = ssh.negotiated.as_ref().expect("negotiated should resolve");
         assert_eq!(neg.kex.as_deref(), Some("mlkem768x25519-sha256"));
         assert!(neg.strict_kex);
-        assert!(ssh.client_kexinit.is_none());
-        assert!(ssh.server_kexinit.is_none());
+        assert!(ssh.outgoing_kexinit.is_none());
+        assert!(ssh.incoming_kexinit.is_none());
+
+        // 2. Inbound sshd (local port 2222): legacy client (no ext-info/kex-strict) connects to
+        //    modern local sshd (`kex-strict-s`). Must resolve incoming=client, outgoing=server
+        //    and detect Terrapin exposure.
+        let mut inbound = SshInfo {
+            incoming_kexinit: Some(Box::new(SshKexInit {
+                kex_algorithms: vec!["curve25519-sha256".into()],
+                host_key_algorithms: vec!["ssh-ed25519".into()],
+                cipher_c2s: vec![
+                    "chacha20-poly1305@openssh.com".into(),
+                    "aes256-gcm@openssh.com".into(),
+                ],
+                cipher_s2c: vec![
+                    "chacha20-poly1305@openssh.com".into(),
+                    "aes256-gcm@openssh.com".into(),
+                ],
+                mac_c2s: vec!["hmac-sha2-256".into()],
+                mac_s2c: vec!["hmac-sha2-256".into()],
+                has_strict_kex_c: false,
+                has_strict_kex_s: false,
+                explicit_is_client: None,
+                truncated_fields: 0,
+            })),
+            ..SshInfo::default()
+        };
+        let local_sshd = SshInfo {
+            outgoing_kexinit: Some(Box::new(SshKexInit {
+                kex_algorithms: vec!["curve25519-sha256".into()],
+                host_key_algorithms: vec!["ssh-ed25519".into()],
+                cipher_c2s: vec![
+                    "aes256-gcm@openssh.com".into(),
+                    "chacha20-poly1305@openssh.com".into(),
+                ],
+                cipher_s2c: vec![
+                    "aes256-gcm@openssh.com".into(),
+                    "chacha20-poly1305@openssh.com".into(),
+                ],
+                mac_c2s: vec!["hmac-sha2-256".into()],
+                mac_s2c: vec!["hmac-sha2-256".into()],
+                has_strict_kex_c: false,
+                has_strict_kex_s: true,
+                explicit_is_client: Some(false),
+                truncated_fields: 0,
+            })),
+            ..SshInfo::default()
+        };
+        merge_ssh_info(&mut inbound, &local_sshd, Some(false), 2222, 54321);
+        let neg_in = inbound
+            .negotiated
+            .as_ref()
+            .expect("inbound legacy client + modern sshd should negotiate");
+        // Client preference wins (chacha20-poly1305), not server preference (aes256-gcm).
+        assert_eq!(
+            neg_in.cipher_c2s.as_deref(),
+            Some("chacha20-poly1305@openssh.com")
+        );
+        assert!(!neg_in.strict_kex);
+        assert!(is_ssh_terrapin_vulnerable(neg_in));
+
+        // 3. Incompatible offers (disjoint KEX) must leave `negotiated == None`.
+        let mut failed = SshInfo {
+            outgoing_kexinit: Some(Box::new(SshKexInit {
+                kex_algorithms: vec!["mlkem768x25519-sha256".into()],
+                host_key_algorithms: vec!["ssh-ed25519".into()],
+                cipher_c2s: vec!["chacha20-poly1305@openssh.com".into()],
+                cipher_s2c: vec!["chacha20-poly1305@openssh.com".into()],
+                explicit_is_client: Some(true),
+                ..SshKexInit::default()
+            })),
+            ..SshInfo::default()
+        };
+        let incompat = SshInfo {
+            incoming_kexinit: Some(Box::new(SshKexInit {
+                kex_algorithms: vec!["curve25519-sha256".into()],
+                host_key_algorithms: vec!["ssh-ed25519".into()],
+                cipher_c2s: vec!["chacha20-poly1305@openssh.com".into()],
+                cipher_s2c: vec!["chacha20-poly1305@openssh.com".into()],
+                explicit_is_client: Some(false),
+                ..SshKexInit::default()
+            })),
+            ..SshInfo::default()
+        };
+        merge_ssh_info(&mut failed, &incompat, Some(true), 50000, 22);
+        assert!(failed.negotiated.is_none());
+        assert!(failed.outgoing_kexinit.is_none());
+        assert!(failed.incoming_kexinit.is_none());
     }
 
     #[test]
-    fn test_merge_snmp_promotes_v3_auth_priv_over_discovery_probe() {
+    fn test_merge_snmp_promotes_auth_priv_over_discovery_but_preserves_plaintext() {
         use crate::network::types::{SnmpPduType, SnmpVersion};
 
         let mut flow = SnmpInfo {
@@ -1613,6 +1767,42 @@ mod tests {
         };
         merge_snmp_info(&mut flow, &report);
         assert_eq!(flow.v3_security_level, Some(SnmpV3SecurityLevel::AuthPriv));
+
+        // Non-discovery plaintext (authNoPriv) observed after authPriv must be preserved,
+        // and a subsequent authPriv packet must NOT erase the plaintext observation.
+        let auth_no_priv = SnmpInfo {
+            version: SnmpVersion::V3,
+            community: None,
+            pdu_type: SnmpPduType::GetRequest,
+            v3_security_level: Some(SnmpV3SecurityLevel::AuthNoPriv),
+            v3_discovery: false,
+        };
+        merge_snmp_info(&mut flow, &auth_no_priv);
+        assert_eq!(
+            flow.v3_security_level,
+            Some(SnmpV3SecurityLevel::AuthNoPriv)
+        );
+        merge_snmp_info(&mut flow, &encrypted);
+        assert_eq!(
+            flow.v3_security_level,
+            Some(SnmpV3SecurityLevel::AuthNoPriv)
+        );
+
+        // Non-discovery noAuthNoPriv likewise dominates authPriv.
+        let plain_no_auth = SnmpInfo {
+            version: SnmpVersion::V3,
+            community: None,
+            pdu_type: SnmpPduType::GetRequest,
+            v3_security_level: Some(SnmpV3SecurityLevel::NoAuthNoPriv),
+            v3_discovery: false,
+        };
+        merge_snmp_info(&mut flow, &plain_no_auth);
+        merge_snmp_info(&mut flow, &encrypted);
+        assert_eq!(
+            flow.v3_security_level,
+            Some(SnmpV3SecurityLevel::NoAuthNoPriv)
+        );
+        assert!(!flow.v3_discovery);
     }
 
     /// A follow-up query on the same socket must not erase the last response
