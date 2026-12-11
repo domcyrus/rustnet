@@ -53,6 +53,14 @@ RustNet 已收录于多个官方发行版和包管理器仓库，并提供预编
 
 Windows 还需要安装 [Npcap](https://npcap.com)（自 v1.7.0 起支持默认设置）。Linux 静态 musl 二进制文件、`.deb`/`.rpm`、openSUSE、Pop!_OS、FreeBSD、Docker、Android（Termux）及源码构建说明见[安装指南](INSTALL.zh-CN.md)。
 
+### 代码签名策略（Code signing policy）
+
+[SignPath.io](https://signpath.io/) 提供免费代码签名服务，证书由 [SignPath Foundation](https://signpath.org/) 提供。
+
+本策略适用于从 RustNet 仓库构建的 Windows 可执行文件。代码提交、代码审查和签名审批均由 [Marco Cadetg (@domcyrus)](https://github.com/domcyrus) 一人负责。每个正式发布的签名请求都须由他在 SignPath 中手动批准。
+
+**隐私政策。** RustNet 在本地处理捕获的流量，不收集遥测数据。反向 DNS 查找默认开启，可能会将观测到的 IP 地址发送给系统配置的 DNS 解析器。这些查询适用该解析器的隐私政策。使用 `--no-resolve-dns` 可关闭反向查找。详见[网络通信](SECURITY.zh-CN.md#no-external-communication)。
+
 ## 快速开始
 
 抓包需要按平台配置权限。完成对应平台的权限配置后，启动终端界面：
