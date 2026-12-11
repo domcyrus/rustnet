@@ -27,7 +27,11 @@ mod stun;
 mod tls_common;
 mod wireguard;
 
-pub(crate) use cipher_suites::{format_cipher_suite, is_secure_cipher_suite};
+pub use cipher_suites::{
+    CipherSuiteAssessment, CryptoGrade, NamedGroupInfo, NamedGroupKind, assess_cipher_suite,
+    classify_named_group, format_cipher_suite, format_named_group, is_grease_u16,
+    is_secure_cipher_suite,
+};
 pub(crate) use quic::try_extract_tls_from_reassembler;
 pub(crate) use tls_common::is_partial_sni;
 #[cfg(test)]

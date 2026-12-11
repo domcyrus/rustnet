@@ -5565,6 +5565,7 @@ fn dpi_variants_full() -> Vec<crate::network::types::ApplicationProtocol> {
         alpn: vec!["h2".to_string(), "http/1.1".to_string()],
         cipher_suite: Some(0x1301),
         alert: None,
+        ..TlsInfo::new()
     };
     let mut quic = QuicInfo::new(0x0000_0001);
     quic.packet_type = QuicPacketType::OneRtt;
