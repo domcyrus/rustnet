@@ -11,6 +11,11 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
     }
     let mut command = &[][..];
     let mut argument = &[][..];
+    // HELLO <protover> [AUTH <username> <password>] [SETNAME <clientname>]
+    // Track option-keyword positions strictly so argument values like
+    // `HELLO 3 SETNAME auth` are never mistaken for `AUTH`.
+    let mut hello_opt_index = Some(2usize);
+    let mut hello_has_auth = false;
     for index in 0..count {
         rest = rest.strip_prefix(b"$")?;
         let length = number(&mut rest)?;
@@ -23,6 +28,20 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
         match index {
             0 => command = value,
             1 => argument = value,
+            _ if command.eq_ignore_ascii_case(b"HELLO") && hello_opt_index == Some(index) => {
+                if value.eq_ignore_ascii_case(b"AUTH") {
+                    if index + 2 < count {
+                        hello_has_auth = true;
+                        hello_opt_index = Some(index + 3);
+                    } else {
+                        hello_opt_index = None;
+                    }
+                } else if value.eq_ignore_ascii_case(b"SETNAME") {
+                    hello_opt_index = (index + 1 < count).then_some(index + 2);
+                } else {
+                    hello_opt_index = None;
+                }
+            }
             _ => {}
         }
     }
@@ -106,10 +125,13 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
     } else {
         None
     };
+    let has_cleartext_auth =
+        (command == "AUTH" && count >= 2) || (command == "HELLO" && hello_has_auth);
     Some(RedisInfo {
         command,
         requested_version,
         requested_database,
+        has_cleartext_auth,
     })
 }
 
@@ -122,4 +144,45 @@ fn number(bytes: &mut &[u8]) -> Option<usize> {
     let result = std::str::from_utf8(digits).ok()?.parse().ok()?;
     *bytes = bytes.get(end..)?.strip_prefix(b"\r\n")?;
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_cleartext_auth_and_hello_auth_without_retaining_secrets() {
+        let auth = b"*2\r\n$4\r\nAUTH\r\n$6\r\nsecret\r\n";
+        let info = analyze_redis(auth, true).unwrap();
+        assert_eq!(info.command, "AUTH");
+        assert!(info.has_cleartext_auth);
+
+        let hello_auth =
+            b"*5\r\n$5\r\nHELLO\r\n$1\r\n3\r\n$4\r\nAUTH\r\n$7\r\ndefault\r\n$6\r\nsecret\r\n";
+        let info = analyze_redis(hello_auth, true).unwrap();
+        assert_eq!(info.command, "HELLO");
+        assert_eq!(info.requested_version, Some(3));
+        assert!(info.has_cleartext_auth);
+
+        // `SETNAME auth` passes "auth" as a client name value, not an AUTH option.
+        let hello_setname_auth = b"*4\r\n$5\r\nHELLO\r\n$1\r\n3\r\n$7\r\nSETNAME\r\n$4\r\nauth\r\n";
+        let info = analyze_redis(hello_setname_auth, true).unwrap();
+        assert!(!info.has_cleartext_auth);
+
+        // `SETNAME myapp AUTH default secret` puts AUTH in option position after SETNAME's arg.
+        let hello_setname_then_auth = b"*7\r\n$5\r\nHELLO\r\n$1\r\n3\r\n$7\r\nSETNAME\r\n$5\r\nmyapp\r\n$4\r\nAUTH\r\n$7\r\ndefault\r\n$6\r\nsecret\r\n";
+        let info = analyze_redis(hello_setname_then_auth, true).unwrap();
+        assert!(info.has_cleartext_auth);
+
+        // Incomplete `HELLO 3 AUTH` missing <username> <password> is not flagged.
+        let hello_incomplete_auth = b"*3\r\n$5\r\nHELLO\r\n$1\r\n3\r\n$4\r\nAUTH\r\n";
+        assert!(
+            !analyze_redis(hello_incomplete_auth, true)
+                .unwrap()
+                .has_cleartext_auth
+        );
+
+        let ping = b"*1\r\n$4\r\nPING\r\n";
+        assert!(!analyze_redis(ping, true).unwrap().has_cleartext_auth);
+    }
 }

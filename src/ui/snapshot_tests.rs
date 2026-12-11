@@ -5583,6 +5583,8 @@ fn dpi_variants_full() -> Vec<crate::network::types::ApplicationProtocol> {
             status_token: None,
             user_agent: Some("curl/8.9.0".to_string()),
             has_basic_auth: false,
+            has_bearer_auth: false,
+            has_proxy_auth: false,
         }),
         ApplicationProtocol::Https(HttpsInfo {
             tls_info: Some(tls_info),
@@ -5606,6 +5608,16 @@ fn dpi_variants_full() -> Vec<crate::network::types::ApplicationProtocol> {
             connection_state: SshConnectionState::Established,
             algorithms: vec!["curve25519-sha256".to_string(), "ssh-ed25519".to_string()],
             auth_method: Some("publickey".to_string()),
+            negotiated: Some(Box::new(crate::network::types::SshNegotiated {
+                kex: Some("curve25519-sha256".to_string()),
+                host_key: Some("ssh-ed25519".to_string()),
+                cipher_c2s: Some("chacha20-poly1305@openssh.com".to_string()),
+                cipher_s2c: Some("chacha20-poly1305@openssh.com".to_string()),
+                mac_c2s: None,
+                mac_s2c: None,
+                strict_kex: true,
+            })),
+            ..SshInfo::default()
         }),
         ApplicationProtocol::Quic(Box::new(quic)),
         ApplicationProtocol::Ntp(NtpInfo {
@@ -5637,6 +5649,8 @@ fn dpi_variants_full() -> Vec<crate::network::types::ApplicationProtocol> {
             version: SnmpVersion::V2c,
             community: Some("public".to_string()),
             pdu_type: SnmpPduType::GetRequest,
+            v3_security_level: None,
+            v3_discovery: false,
         }),
         ApplicationProtocol::Ssdp(SsdpInfo {
             method: SsdpMethod::MSearch,
@@ -5671,6 +5685,7 @@ fn dpi_variants_full() -> Vec<crate::network::types::ApplicationProtocol> {
             client_id: Some("sensor-1".to_string()),
             topic: Some("home/temp".to_string()),
             qos: Some(1),
+            has_credentials: false,
         }),
         ApplicationProtocol::MySql(MySqlInfo {
             server_version: Some("8.4.0".to_string()),
@@ -5683,6 +5698,7 @@ fn dpi_variants_full() -> Vec<crate::network::types::ApplicationProtocol> {
             command: "GET".to_string(),
             requested_version: Some(3),
             requested_database: Some(2),
+            has_cleartext_auth: false,
         }),
         ApplicationProtocol::PostgreSql(PostgreSqlInfo {
             protocol_minor: Some(0),
@@ -5957,7 +5973,7 @@ fn application_card_labels(render: &str) -> Vec<String> {
 fn application_card_rows_do_not_depend_on_data() {
     use crate::network::types::{
         ApplicationProtocol, DnsInfo, DnsQueryType, FtpInfo, FtpMessageType, HttpsInfo, QuicInfo,
-        SshConnectionState, SshInfo,
+        SshInfo,
     };
 
     let app = test_app();
@@ -5984,14 +6000,7 @@ fn application_card_rows_do_not_depend_on_data() {
         (
             "SSH",
             dpi_details_connection(full(|v| matches!(v, ApplicationProtocol::Ssh(_)))),
-            dpi_details_connection(ApplicationProtocol::Ssh(SshInfo {
-                version: None,
-                client_software: None,
-                server_software: None,
-                connection_state: SshConnectionState::Banner,
-                algorithms: Vec::new(),
-                auth_method: None,
-            })),
+            dpi_details_connection(ApplicationProtocol::Ssh(SshInfo::default())),
         ),
         (
             "FTP",

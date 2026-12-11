@@ -3,7 +3,7 @@
 //! Parses SNMP packets (v1, v2c, v3) using simplified BER decoding.
 //! SNMP uses UDP ports 161 (agent) and 162 (trap).
 
-use crate::network::types::{SnmpInfo, SnmpPduType, SnmpVersion};
+use crate::network::types::{SnmpInfo, SnmpPduType, SnmpV3SecurityLevel, SnmpVersion};
 
 /// Minimum SNMP packet size
 const MIN_SNMP_SIZE: usize = 10;
@@ -48,7 +48,7 @@ pub(super) fn analyze_snmp(payload: &[u8]) -> Option<SnmpInfo> {
     // Parse community string for v1/v2c (OCTET STRING). It is mandatory in
     // both versions (RFC 1157 §4, RFC 3416), so its absence means the
     // payload is not SNMP.
-    let (community, pdu_type) = match version {
+    let (community, pdu_type, v3_security_level, v3_discovery) = match version {
         SnmpVersion::V1 | SnmpVersion::V2c => {
             let (community_bytes, offset) = read_tlv(payload, offset, BER_OCTET_STRING)?;
             let community = std::str::from_utf8(community_bytes)
@@ -56,15 +56,20 @@ pub(super) fn analyze_snmp(payload: &[u8]) -> Option<SnmpInfo> {
                 .map(|s| s.to_string());
 
             // The PDU tag directly follows the community string.
-            (community, pdu_type_at(payload, offset)?)
+            (community, pdu_type_at(payload, offset)?, None, false)
         }
-        SnmpVersion::V3 => (None, v3_pdu_type(payload, offset)?),
+        SnmpVersion::V3 => {
+            let (pdu, sec_level, discovery) = v3_details(payload, offset)?;
+            (None, pdu, sec_level, discovery)
+        }
     };
 
     Some(SnmpInfo {
         version,
         community,
         pdu_type,
+        v3_security_level,
+        v3_discovery,
     })
 }
 
@@ -133,28 +138,63 @@ fn pdu_type_at(payload: &[u8], offset: usize) -> Option<SnmpPduType> {
     Some(pdu_type)
 }
 
-/// Walk the SNMPv3 message structure (RFC 3412 §6) to the PDU tag:
-/// msgGlobalData (SEQUENCE) and msgSecurityParameters (OCTET STRING) are
-/// skipped whole, then msgData is either a plaintext ScopedPDU (a SEQUENCE
-/// holding contextEngineID, contextName, and the PDU) or an encrypted
-/// OCTET STRING, in which case the PDU type is not visible.
-fn v3_pdu_type(payload: &[u8], offset: usize) -> Option<SnmpPduType> {
-    let offset = skip_tlv(payload, offset, BER_SEQUENCE)?; // msgGlobalData
+/// Walk the SNMPv3 message structure (RFC 3412 §6) to extract the PDU tag,
+/// `msgFlags` security level (`noAuthNoPriv` / `authNoPriv` / `authPriv`), and
+/// whether a `noAuthNoPriv` message looks like an RFC 3414 USM engine-ID
+/// discovery probe/report.
+fn v3_details(
+    payload: &[u8],
+    offset: usize,
+) -> Option<(SnmpPduType, Option<SnmpV3SecurityLevel>, bool)> {
+    let (global_data, offset) = read_tlv(payload, offset, BER_SEQUENCE)?; // msgGlobalData
+    let mut sec_level = parse_v3_security_level(global_data);
     let offset = skip_tlv(payload, offset, BER_OCTET_STRING)?; // msgSecurityParameters
 
     match *payload.get(offset)? {
         BER_SEQUENCE => {
             // Scope nested reads to the declared SEQUENCE, including its length.
             let (scoped, _) = read_tlv(payload, offset, BER_SEQUENCE)?;
-            let offset = skip_tlv(scoped, 0, BER_OCTET_STRING)?; // contextEngineID
+            let (context_engine_id, offset) = read_tlv(scoped, 0, BER_OCTET_STRING)?;
             let offset = skip_tlv(scoped, offset, BER_OCTET_STRING)?; // contextName
-            pdu_type_at(scoped, offset)
+            let pdu = pdu_type_at(scoped, offset)?;
+            // Plaintext ScopedPDU cannot be authPriv; fall back if msgGlobalData was minimal.
+            if sec_level == Some(SnmpV3SecurityLevel::AuthPriv) {
+                sec_level = Some(SnmpV3SecurityLevel::AuthNoPriv);
+            }
+            // RFC 3414 §4 USM engine-ID discovery sends an initial noAuthNoPriv
+            // GetRequest with empty contextEngineID and receives a Report PDU.
+            let is_discovery = sec_level != Some(SnmpV3SecurityLevel::AuthNoPriv)
+                && (pdu == SnmpPduType::Report || context_engine_id.is_empty());
+            Some((pdu, sec_level, is_discovery))
         }
         BER_OCTET_STRING => {
             read_tlv(payload, offset, BER_OCTET_STRING)?;
-            Some(SnmpPduType::Encrypted)
+            // Encrypted ScopedPDU proves privacy even if msgGlobalData omitted flags.
+            Some((
+                SnmpPduType::Encrypted,
+                Some(sec_level.unwrap_or(SnmpV3SecurityLevel::AuthPriv)),
+                false,
+            ))
         }
         _ => None,
+    }
+}
+
+/// Extract SNMPv3 security level from `msgGlobalData` (RFC 3412 §6.3):
+/// `SEQUENCE { msgID INTEGER, msgMaxSize INTEGER, msgFlags OCTET STRING (1), msgSecurityModel INTEGER }`.
+fn parse_v3_security_level(global_data: &[u8]) -> Option<SnmpV3SecurityLevel> {
+    let offset = skip_tlv(global_data, 0, BER_INTEGER)?; // msgID
+    let offset = skip_tlv(global_data, offset, BER_INTEGER)?; // msgMaxSize
+    let (flags_bytes, _) = read_tlv(global_data, offset, BER_OCTET_STRING)?;
+    let flags = *flags_bytes.first()?;
+    let auth = (flags & 0x01) != 0;
+    let priv_flag = (flags & 0x02) != 0;
+    match (auth, priv_flag) {
+        (true, true) => Some(SnmpV3SecurityLevel::AuthPriv),
+        (true, false) => Some(SnmpV3SecurityLevel::AuthNoPriv),
+        (false, false) => Some(SnmpV3SecurityLevel::NoAuthNoPriv),
+        // RFC 3412 §6.3 forbids priv without auth.
+        (false, true) => None,
     }
 }
 
@@ -199,10 +239,13 @@ mod tests {
         // cannot cover the two context fields and the PDU tag after it.
         for length in [0, 1, 4, 6, 0xff] {
             let body = [0x30, 0, 0x04, 0, 0x30, length, 0x04, 0, 0x04, 0, 0xa0];
-            assert!(v3_pdu_type(&body, 0).is_none());
+            assert!(v3_details(&body, 0).is_none());
         }
         let valid = [0x30, 0, 0x04, 0, 0x30, 5, 0x04, 0, 0x04, 0, 0xa0];
-        assert_eq!(v3_pdu_type(&valid, 0), Some(SnmpPduType::GetRequest));
+        assert_eq!(
+            v3_details(&valid, 0).map(|(pdu, _, _)| pdu),
+            Some(SnmpPduType::GetRequest)
+        );
         for suffix in [
             &[0x04][..],
             &[0x04, 1],
@@ -211,8 +254,70 @@ mod tests {
         ] {
             let mut body = vec![0x30, 0, 0x04, 0];
             body.extend_from_slice(suffix);
-            assert!(v3_pdu_type(&body, 0).is_none());
+            assert!(v3_details(&body, 0).is_none());
         }
+    }
+
+    #[test]
+    fn snmpv3_msg_flags_and_discovery_distinction() {
+        fn build_v3(flags: u8, encrypted: bool, engine_id: &[u8], pdu_tag: u8) -> Vec<u8> {
+            // msgGlobalData: msgID=1, msgMaxSize=65507, msgFlags=[flags], msgSecurityModel=3
+            let global = [
+                0x02, 1, 1, // msgID
+                0x02, 2, 0x05, 0xc0, // msgMaxSize
+                0x04, 1, flags, // msgFlags
+                0x02, 1, 3, // msgSecurityModel = USM
+            ];
+            let mut body = vec![0x02, 1, 3]; // version = 3
+            body.push(0x30);
+            body.push(global.len() as u8);
+            body.extend_from_slice(&global);
+            body.extend_from_slice(&[0x04, 0]); // empty msgSecurityParameters
+            if encrypted {
+                body.extend_from_slice(&[0x04, 4, 0xde, 0xad, 0xbe, 0xef]);
+            } else {
+                let mut scoped = vec![0x04, engine_id.len() as u8];
+                scoped.extend_from_slice(engine_id);
+                scoped.extend_from_slice(&[0x04, 0, pdu_tag, 0]);
+                body.push(0x30);
+                body.push(scoped.len() as u8);
+                body.extend_from_slice(&scoped);
+            }
+            let mut pkt = vec![0x30, body.len() as u8];
+            pkt.extend_from_slice(&body);
+            pkt
+        }
+
+        // Discovery probe: noAuthNoPriv + empty contextEngineID
+        let disc = analyze_snmp(&build_v3(0x04, false, b"", PDU_GET_REQUEST)).unwrap();
+        assert_eq!(
+            disc.v3_security_level,
+            Some(SnmpV3SecurityLevel::NoAuthNoPriv)
+        );
+        assert!(disc.v3_discovery);
+
+        // Non-discovery noAuthNoPriv: non-empty contextEngineID
+        let plain = analyze_snmp(&build_v3(0x00, false, b"\x80\x00\x1f", PDU_GET_REQUEST)).unwrap();
+        assert_eq!(
+            plain.v3_security_level,
+            Some(SnmpV3SecurityLevel::NoAuthNoPriv)
+        );
+        assert!(!plain.v3_discovery);
+
+        // authNoPriv: authenticated but unencrypted
+        let auth_only =
+            analyze_snmp(&build_v3(0x01, false, b"\x80\x00\x1f", PDU_GET_REQUEST)).unwrap();
+        assert_eq!(
+            auth_only.v3_security_level,
+            Some(SnmpV3SecurityLevel::AuthNoPriv)
+        );
+        assert!(!auth_only.v3_discovery);
+
+        // authPriv: encrypted ScopedPDU
+        let enc = analyze_snmp(&build_v3(0x03, true, b"", PDU_GET_REQUEST)).unwrap();
+        assert_eq!(enc.pdu_type, SnmpPduType::Encrypted);
+        assert_eq!(enc.v3_security_level, Some(SnmpV3SecurityLevel::AuthPriv));
+        assert!(!enc.v3_discovery);
     }
 
     #[test]

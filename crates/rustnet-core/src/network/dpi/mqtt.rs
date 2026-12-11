@@ -92,6 +92,7 @@ pub(super) fn analyze_mqtt(payload: &[u8]) -> Option<MqttInfo> {
         client_id: None,
         topic: None,
         qos: None,
+        has_credentials: false,
     };
 
     match packet_type {
@@ -191,7 +192,13 @@ fn parse_connect(payload: &[u8], var_start: usize, info: &mut MqttInfo) {
         _ => None,
     };
 
-    // Connect Flags (1 byte) + Keep Alive (2 bytes) = 3 bytes after level
+    // Connect Flags (1 byte: bit 7 = username, bit 6 = password) + Keep Alive (2 bytes).
+    // Record only whether credential flags were set; never read or store credentials.
+    if let Some(&connect_flags) = payload.get(after_name + 1)
+        && (connect_flags & 0xC0) != 0
+    {
+        info.has_credentials = true;
+    }
     let payload_start = after_name + 4; // level(1) + flags(1) + keepalive(2)
 
     // For MQTT v5, skip properties length
@@ -288,6 +295,12 @@ mod tests {
         assert_eq!(info.packet_type, MqttPacketType::Connect);
         assert_eq!(info.version, Some(MqttVersion::V311));
         assert_eq!(info.client_id.as_deref(), Some("my-client"));
+        assert!(!info.has_credentials);
+
+        // Set username + password bits (0xC0) in Connect Flags byte.
+        let mut cred_pkt = pkt;
+        cred_pkt[9] |= 0xC0;
+        assert!(analyze_mqtt(&cred_pkt).unwrap().has_credentials);
     }
 
     #[test]
