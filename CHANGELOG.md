@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expand TLS and QUIC cryptographic inspection (`rustnet-core` DPI, `5 Health & Host > Findings`, Connection `Details`, and `--headless-details full` JSON): grade negotiated TLS cipher suites against RFC 9846 / RFC 10015 / BSI TR-02102-2, detect post-quantum hybrid key exchange (RFC 10024), ECH extension presence (RFC 9849), TLS 1.2 EMS/EtM hardening, downgrade canaries, CRIME compression, obsolete QUIC drafts, and SSH-1 banners, renaming the TLS finding to **TLS security & alerts** (#790)
 - Add `--doctor` (with `--doctor-format text|json`) to perform a read-only check of packet capture privileges, interface selection, process attribution (`eBPF`/`PKTAP`/`ETW`/`sockstat`), platform sandboxing, `config.toml`, and optional GeoIP/Kubernetes setup without opening a live capture
 - Add a `w` shortcut on the Graph and Details tabs to toggle scrolling traffic and lifecycle waves between `60s` (default) and zoomed `30s` windows with independent per-window vertical scaling, plus `[view] graph_window` (`"60s"` or `"30s"`) in `config.toml` (#776)
+- Add `m` in Activity application and PID lists to compare RX and TX rates on mirrored bars with a shared scale. The existing `d` shortcut still sets the direction for sorting and statistics.
 
 ### Fixed
 - Check Linux effective `CAP_NET_RAW` capability during startup privilege preflight even when running as UID 0 (such as restricted containers), unifying the capability check with `--doctor`

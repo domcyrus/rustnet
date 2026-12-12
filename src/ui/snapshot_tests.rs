@@ -4262,6 +4262,66 @@ fn activity_tab_process_ingress() {
 }
 
 #[test]
+fn activity_mirrored_rates() {
+    use crossterm::event::KeyCode;
+    let app = seeded_activity_app();
+    let mut state = UiState {
+        selected_tab: 2,
+        ..Default::default()
+    };
+    activity_key(&app, &mut state, KeyCode::Char('m'));
+    let output = render_app(&app, &mut state, &[], None, 80, 14);
+    insta::assert_snapshot!(output);
+}
+
+#[test]
+fn activity_mirrored_rates_preserve_selection_and_directional_sorting() {
+    use crossterm::event::KeyCode;
+    let app = seeded_activity_app();
+    let mut state = UiState {
+        selected_tab: 2,
+        ..Default::default()
+    };
+    render_app(&app, &mut state, &[], None, 80, 24);
+    let selected = state.activity_table.borrow().selected.clone();
+    activity_key(&app, &mut state, KeyCode::Char('m'));
+    activity_key(&app, &mut state, KeyCode::Char('d'));
+    for width in [32, 50, 67, 80, 110, 120, 150, 200] {
+        let output = render_app(&app, &mut state, &[], None, width, 40);
+        let row = output.lines().find(|row| row.contains("firefox")).unwrap();
+        assert!(row.contains("1.4Mi") && row.contains("2.4Mi"), "{output}");
+        assert_eq!(row.contains('│'), width != 32, "{output}");
+        assert_eq!(state.activity_table.borrow().selected, selected);
+        if width >= 80 {
+            assert!(output.contains("Retained RX ↓"), "{output}");
+        }
+    }
+    activity_key(&app, &mut state, KeyCode::Enter);
+    activity_key(&app, &mut state, KeyCode::Enter);
+    state.rate_unit = RateUnit::Bits;
+    state.activity_sort = ActivitySort::AverageTx;
+    let output = render_app(&app, &mut state, &[], None, 80, 24);
+    assert!(
+        output.contains("firefox (2001)") && output.contains("RX 2s") && output.contains("TX 2s"),
+        "{output}"
+    );
+    assert!(
+        output.contains("12Mb") && output.contains("20Mb"),
+        "{output}"
+    );
+    activity_key(&app, &mut state, KeyCode::Char('m'));
+    let single = render_app(&app, &mut state, &[], None, 80, 24);
+    assert!(
+        single.contains("2s Avg/s") && !single.contains("TX 2s"),
+        "{single}"
+    );
+    assert_eq!(state.activity_direction, ActivityDirection::Ingress);
+    activity_key(&app, &mut state, KeyCode::Char('m'));
+    state.reset_view();
+    assert!(!state.activity_mirrored);
+}
+
+#[test]
 fn activity_tab_compact_terminal() {
     let app = seeded_activity_app();
     let mut ui_state = UiState {

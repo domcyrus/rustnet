@@ -110,6 +110,9 @@ impl Component for ActivityTab {
             (KeyCode::Char('d'), KeyModifiers::NONE) => {
                 state.activity_direction = state.activity_direction.toggle()
             }
+            (KeyCode::Char('m'), KeyModifiers::NONE) => {
+                state.activity_mirrored = !state.activity_mirrored
+            }
             (KeyCode::Char('s'), KeyModifiers::NONE) => {
                 state.activity_sort = state.activity_sort.next();
                 state.activity_sort_ascending = state.activity_sort == ActivitySort::Process;
@@ -873,6 +876,94 @@ fn sort_processes(
     processes
 }
 
+/// Keep the two readouts even when the terminal cannot fit the bars.
+/// The ceiling covers the entire current application or PID list, so
+/// scrolling and sorting never rescale the visible rows.
+struct MirroredRates {
+    half: usize,
+    ceiling: f64,
+    average: bool,
+    unit: RateUnit,
+}
+
+impl MirroredRates {
+    fn new(processes: &[ProcessActivity], room: u16, state: &UiState) -> Self {
+        // Reserve 16 cells for the name, two five-cell rates, two gaps and the axis.
+        let half = usize::from(room.saturating_sub(16 + 13) / 2).min(24);
+        let average = state.activity_sort == ActivitySort::AverageTx;
+        let ceiling = processes
+            .iter()
+            .map(|p| {
+                let (rx, tx) = Self::rates(p, average);
+                rx.max(tx)
+            })
+            .fold(0.0, f64::max);
+        Self {
+            half: if half >= 3 { half } else { 0 },
+            ceiling,
+            average,
+            unit: state.rate_unit,
+        }
+    }
+
+    fn rates(process: &ProcessActivity, average: bool) -> (f64, f64) {
+        if average {
+            (process.average_rx_bps, process.average_tx_bps)
+        } else {
+            (process.current_rx_bps, process.current_tx_bps)
+        }
+    }
+
+    fn header(&self) -> Line<'static> {
+        let (rx, tx) = if self.average {
+            ("RX 2s", "TX 2s")
+        } else {
+            ("RX/s", "TX/s")
+        };
+        let axis = if self.half == 0 {
+            String::new()
+        } else {
+            let max = format_rate_compact(self.ceiling, self.unit.compact_zero(), self.unit);
+            let width = 2 * self.half + 1;
+            let label = if width >= max.len() + 8 && self.ceiling > 0.0 {
+                format!("← max {max} →")
+            } else {
+                "←│→".to_string()
+            };
+            format!("{label:^width$} ")
+        };
+        Line::from(format!("{rx:>5} {axis}{tx:>5}"))
+    }
+
+    fn cell(
+        &self,
+        process: &ProcessActivity,
+        animation: &glow_bar::BarAnimations,
+    ) -> Cell<'static> {
+        let (rx, tx) = Self::rates(process, self.average);
+        let rate = |value| format_rate_compact(value, "-", self.unit);
+        let mut spans = vec![Span::styled(
+            format!("{:>5} ", rate(rx)),
+            theme::fg(theme::rx()),
+        )];
+        if self.half > 0 {
+            let scale = self.ceiling.max(f64::MIN_POSITIVE);
+            spans.extend(animation.mirrored_rates(
+                &format!("activity/both/{}/{:?}", self.average, process.identity),
+                rx / scale,
+                tx / scale,
+                self.half,
+            ));
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            format!("{:>5}", rate(tx)),
+            theme::fg(theme::tx()),
+        ));
+        Cell::from(Line::from(spans))
+    }
+}
+
 fn draw_process_table(
     f: &mut Frame,
     snapshot: &ProcessActivitySnapshot,
@@ -928,7 +1019,11 @@ fn draw_process_table(
     };
     let title = format!(
         " {label} · {} · {} {}",
-        direction.rate_label(),
+        if state.activity_mirrored {
+            "Both"
+        } else {
+            direction.rate_label()
+        },
         state.activity_sort.display_name(direction),
         if state.activity_sort_ascending {
             "↑"
@@ -964,37 +1059,54 @@ fn draw_process_table(
     let width = inner.width.saturating_sub(2);
     let medium = width >= 100;
     let wide = width >= 130;
-    let normal = width >= 65;
-    let mut headers = vec![
-        Cell::from(if members { "Process" } else { "Application" }),
-        right_cell(if state.activity_sort == ActivitySort::AverageTx {
-            "2s Avg/s".to_string()
-        } else {
-            format!("{}/s", direction.rate_label())
-        }),
-    ];
-    let mut widths = vec![Constraint::Min(1), Constraint::Length(10)];
+    let both = state.activity_mirrored;
+    // Leave room for the mirrored tracks before restoring secondary columns.
+    let normal = width >= if both { 76 } else { 65 };
+    let retained = !both || width >= 60;
+    let dir = direction.rate_label();
+    let mut headers = vec![Cell::from(if members { "Process" } else { "Application" })];
+    let mut widths = vec![Constraint::Min(1)];
     if normal {
-        headers.push(right_cell("60s %"));
+        headers.push(right_cell(if both {
+            format!("{dir} 60s%")
+        } else {
+            "60s %".into()
+        }));
         widths.push(Constraint::Length(7));
     }
-    headers.push(right_cell("Retained"));
-    widths.push(Constraint::Length(10));
+    if retained {
+        headers.push(right_cell(if both {
+            format!("Retained {dir}")
+        } else {
+            "Retained".into()
+        }));
+        widths.push(Constraint::Length(if both { 11 } else { 10 }));
+    }
     if normal {
         headers.push(right_cell("Conns"));
         widths.push(Constraint::Length(7));
     }
     if medium {
-        headers.push(Cell::from("Share · 60s"));
-        widths.push(Constraint::Length(12));
-        headers.push(Cell::from("Top remote peer"));
+        if !both {
+            headers.push(Cell::from("Share · 60s"));
+            widths.push(Constraint::Length(12));
+        }
+        headers.push(Cell::from(if both {
+            format!("Top {dir} peer")
+        } else {
+            "Top remote peer".into()
+        }));
         widths.push(Constraint::Length(22));
     }
     if wide {
-        headers.push(right_cell("Peak/s"));
+        headers.push(right_cell(if both {
+            format!("Peak {dir}/s")
+        } else {
+            "Peak/s".into()
+        }));
         widths.push(Constraint::Length(10));
     }
-    // Leave room for every fixed column, inter-column gap, and the selection marker.
+    // Account for the selection marker and all gaps, including the rate column.
     let fixed_width = widths
         .iter()
         .map(|constraint| match constraint {
@@ -1002,9 +1114,25 @@ fn draw_process_table(
             _ => 0,
         })
         .sum::<u16>()
-        + widths.len().saturating_sub(1) as u16
+        + widths.len() as u16
         + 2;
-    let name_width = width.saturating_sub(fixed_width).max(1);
+    let room = width.saturating_sub(fixed_width);
+    let mirrored = both.then(|| MirroredRates::new(&processes, room, state));
+    let (rate_header, rate_width) = if let Some(pair) = &mirrored {
+        let header = pair.header();
+        let len = header.width() as u16;
+        (Cell::from(header), len)
+    } else {
+        let label = if state.activity_sort == ActivitySort::AverageTx {
+            "2s Avg/s".to_string()
+        } else {
+            format!("{dir}/s")
+        };
+        (right_cell(label), 10)
+    };
+    headers.insert(1, rate_header);
+    widths.insert(1, Constraint::Length(rate_width));
+    let name_width = room.saturating_sub(rate_width).max(1);
     let rows: Vec<_> = processes
         .iter()
         .enumerate()
@@ -1021,16 +1149,20 @@ fn draw_process_table(
                 } else {
                     theme::fg(theme::warn())
                 }),
-                right_cell(format_rate_compact(
-                    if state.activity_sort == ActivitySort::AverageTx {
-                        direction.pick(process.average_tx_bps, process.average_rx_bps)
-                    } else {
-                        current_rate(process, direction)
-                    },
-                    "-",
-                    state.rate_unit,
-                ))
-                .style(theme::fg(direction_color(direction))),
+                if let Some(pair) = &mirrored {
+                    pair.cell(process, &state.bar_animations)
+                } else {
+                    right_cell(format_rate_compact(
+                        if state.activity_sort == ActivitySort::AverageTx {
+                            direction.pick(process.average_tx_bps, process.average_rx_bps)
+                        } else {
+                            current_rate(process, direction)
+                        },
+                        "-",
+                        state.rate_unit,
+                    ))
+                    .style(theme::fg(direction_color(direction)))
+                },
             ];
             if normal {
                 cells.push(right_cell(format!(
@@ -1038,20 +1170,24 @@ fn draw_process_table(
                     window_share(process, direction)
                 )));
             }
-            cells.push(right_cell(format_bytes(retained_bytes(process, direction))));
+            if retained {
+                cells.push(right_cell(format_bytes(retained_bytes(process, direction))));
+            }
             if normal {
                 cells.push(right_cell(format!(
                     "{}/{}",
                     process.active_connections, process.total_connections
                 )));
             }
-            if medium {
+            if medium && !both {
                 cells.push(Cell::from(Line::from(state.bar_animations.spans(
                     format!("activity/table/{direction:?}/{:?}", process.identity),
                     window_share(process, direction) / 100.0,
                     12,
                     direction_color(direction),
                 ))));
+            }
+            if medium {
                 cells.push(Cell::from(
                     top_destination(process, direction)
                         .map(|peer| peer.display_name())
@@ -1119,6 +1255,26 @@ mod tests {
             retained_tx_share: 0.0,
             retained_rx_share: 0.0,
         }
+    }
+
+    #[test]
+    fn mirrored_scale_uses_both_directions_across_the_entire_list() {
+        let mut rows = [
+            activity("upload", 900, 20, 1),
+            activity("download", 10, 1200, 2),
+        ];
+        rows[0].average_tx_bps = 800.0;
+        rows[1].average_rx_bps = 300.0;
+        let mut state = UiState::default();
+        let live = MirroredRates::new(&rows, 60, &state);
+        assert_eq!(live.ceiling, 1200.0);
+        rows.reverse();
+        state.activity_direction = ActivityDirection::Ingress;
+        assert_eq!(MirroredRates::new(&rows, 60, &state).ceiling, live.ceiling);
+        state.activity_sort = ActivitySort::AverageTx;
+        let average = MirroredRates::new(&rows, 60, &state);
+        assert_eq!(average.ceiling, 800.0);
+        assert_eq!(average.header().width(), live.header().width());
     }
 
     #[test]

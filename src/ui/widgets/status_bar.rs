@@ -212,6 +212,7 @@ fn view_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
                 }
                 hints.extend([
                     Hint::action("d", "tx/rx"),
+                    Hint::mode("m", "both", ui_state.activity_mirrored),
                     Hint::action("s", "sort"),
                     Hint::action("S", "order"),
                 ]);
