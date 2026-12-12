@@ -661,6 +661,7 @@ are observations for that row, not a VLAN stack or isolation between VLANs.
 
 - `c` - Copy remote address to clipboard
 - `p` - Toggle between service names and port numbers
+- `m` - Toggle mirrored RX and TX rates in Activity lists (unreleased)
 - `d` - Toggle hostnames/IPs on Overview or Egress (TX)/Ingress (RX) on Activity
 - `/` - Enter filter mode (vim-style search with real-time results)
 - `x` - Clear all connections and reset statistics (press twice to confirm)
@@ -1205,6 +1206,15 @@ coverage over the last 60 seconds from process attribution over retained traffic
 including mapped, unknown, and total bytes. Interface inventory and rate tables
 live in Host. Activity only retains the interface basis needed to explain coverage.
 Share bars use the theme's traffic colours and appear inline when space permits.
+
+**Mirrored rates (unreleased).** Press `m` in the application or PID list to show both rates.
+RX grows left from the center line and TX grows right. The longest bar represents
+the highest rate in either direction across the entire list, including rows
+off screen. Narrow tables keep both numbers when the bars cannot fit.
+
+The bars compare current rates. Sorting by `2s Avg` switches both numbers and bars
+to two-second averages. Use `d` to choose the direction for sorting, shares, retained
+bytes, peaks and top peers. Press `m` again to return to the single-direction view.
 
 Press `d` to switch between Egress (TX, blue) and Ingress (RX, green) in the default theme, `s` to cycle the Activity sort metric, and `S` to reverse its order. Other themes keep their own TX/RX colours. The detailed interface table lives under Health & Host (press `5`, then select Interfaces with `v` / Shift+`v`).
 
