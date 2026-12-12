@@ -27,11 +27,7 @@ impl RateUnit {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "bytes" => Some(Self::Bytes),
-            "bits" => Some(Self::Bits),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|unit| unit.as_str() == name)
     }
 
     pub const fn axis_unit_label(self) -> &'static str {

@@ -102,7 +102,7 @@ fn validate_output_paths_with_stdout(
 /// A failed open or overlapping descriptor leaves existing contents intact.
 /// JSON logging appends; capture files and their sidecar start empty.
 pub fn prepare_output_handles(config: &Config) -> io::Result<(AppOutputHandles, Option<fs::File>)> {
-    prepare_output_handles_with_owner(config, None, false, stdout_file_identity)
+    prepare_output_handles_for_invoking_uid(config, None, false)
 }
 
 /// Accept existing files owned by the confirmed invoking user for explicit
@@ -320,13 +320,7 @@ fn output_identity(path: &Path) -> io::Result<PathBuf> {
 /// Create or truncate a private regular output file without following the
 /// final path component when the platform exposes that control.
 pub fn precreate_private_file(path: impl AsRef<Path>) -> io::Result<fs::File> {
-    open_private(path, false, true)
-}
-
-/// Open a private regular output file for append without following the final
-/// path component when the platform exposes that control.
-pub fn open_private_append_file(path: impl AsRef<Path>) -> io::Result<fs::File> {
-    open_private(path, true, false)
+    open_private_with_owner(path.as_ref(), false, true, None, false)
 }
 
 /// Create a new diagnostic file in a validated logs directory.
@@ -340,11 +334,6 @@ pub fn create_private_diagnostic_file(
 }
 
 #[cfg(target_os = "windows")]
-fn open_private(path: impl AsRef<Path>, append: bool, truncate: bool) -> io::Result<fs::File> {
-    windows::open_private(path, append, truncate)
-}
-
-#[cfg(target_os = "windows")]
 fn open_private_with_owner(
     path: &Path,
     append: bool,
@@ -352,12 +341,7 @@ fn open_private_with_owner(
     _invoking_uid: Option<u32>,
     _trust_any_output_dir: bool,
 ) -> io::Result<fs::File> {
-    open_private(path, append, truncate)
-}
-
-#[cfg(not(target_os = "windows"))]
-fn open_private(path: impl AsRef<Path>, append: bool, truncate: bool) -> io::Result<fs::File> {
-    open_private_with_owner(path.as_ref(), append, truncate, None, false)
+    windows::open_private(path, append, truncate)
 }
 
 #[cfg(unix)]
@@ -616,11 +600,15 @@ mod staged_tests {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{open_private_append_file, validate_output_paths};
+    use super::validate_output_paths;
     use crate::app::Config;
     use crate::test_support::scratch_dir::ScratchDir;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+
+    fn open_private_append_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        super::open_private_with_owner(path, true, false, None, false)
+    }
 
     fn scratch(tag: &str) -> ScratchDir {
         ScratchDir::new("output", tag)
