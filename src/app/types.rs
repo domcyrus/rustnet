@@ -449,43 +449,18 @@ impl ConnRateHistory {
         self.last_sampled_at == Some(now)
     }
 
-    /// Push one sample for the connection generation stamped `created_at`.
-    /// Live connection keys are tuple-only, so a replacement generation reuses
-    /// its predecessor's map entry; a new generation resets the rings (and
-    /// the sticky graph scales) instead of inheriting the old connection's
-    /// graph and ceiling.
     #[cfg(test)]
-    pub(super) fn push_for_generation(
-        &mut self,
-        created_at: SystemTime,
-        rx: u64,
-        tx: u64,
-        cap: usize,
-    ) {
-        self.push_for_generation_at(created_at, Instant::now(), rx, tx, cap);
-    }
-
-    #[cfg(test)]
-    pub(super) fn push_for_generation_at(
-        &mut self,
-        created_at: SystemTime,
-        now: Instant,
-        rx: u64,
-        tx: u64,
-        cap: usize,
-    ) {
-        if self.generation != Some(created_at) {
-            *self = Self {
-                generation: Some(created_at),
-                ..Self::default()
-            };
+    pub(super) fn from_rates_for_test(created_at: SystemTime, rates: &[(u64, u64)]) -> Self {
+        let mut history = Self {
+            generation: Some(created_at),
+            ..Self::default()
+        };
+        let now = Instant::now();
+        for (index, &(rx, tx)) in rates.iter().enumerate() {
+            let age = super::LIVE_RATE_INTERVAL * (rates.len() - 1 - index) as u32;
+            history.push_at(now - age, rx, tx, super::TRAFFIC_HISTORY_CAPACITY);
         }
-        self.push_at(now, rx, tx, cap);
-    }
-
-    #[cfg(test)]
-    pub(super) fn push(&mut self, rx: u64, tx: u64, cap: usize) {
-        self.push_at(Instant::now(), rx, tx, cap);
+        history
     }
 
     fn push_at(&mut self, now: Instant, rx: u64, tx: u64, cap: usize) {
@@ -550,11 +525,11 @@ mod conn_rate_history_tests {
     fn display_history_preserves_a_burst_without_rewriting_previous_samples() {
         let mut history = ConnRateHistory::default();
         for rx in [0, 0, 9000, 0, 0, 0] {
-            history.push(rx, 0, 6);
+            history.push_at(Instant::now(), rx, 0, 6);
         }
         assert_eq!(history.rx, [0, 0, 9000, 0, 0, 0]);
         let before = history.rx.clone();
-        history.push(0, 0, 6);
+        history.push_at(Instant::now(), 0, 0, 6);
         assert_eq!(
             history.rx.iter().take(5).copied().collect::<Vec<_>>(),
             before.iter().skip(1).copied().collect::<Vec<_>>()
@@ -568,13 +543,28 @@ mod conn_rate_history_tests {
     #[test]
     fn replacement_generation_starts_with_fresh_rate_history() {
         let mut history = ConnRateHistory::default();
-        let first_generation = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-        history.push_for_generation(first_generation, 1_000_000, 2_000_000, 10);
-        history.push_for_generation(first_generation, 1_000_000, 2_000_000, 10);
-        assert_eq!(history.rx.len(), 2);
+        let mut conn = crate::test_support::local_tcp(43000, "client");
+        let start = Instant::now();
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let tick = Duration::from_secs(1);
+        conn.created_at = wall;
+        history.observe_counters(&conn, start, None, 10);
+        conn.bytes_received += 1_000_000;
+        conn.bytes_sent += 2_000_000;
+        history.observe_counters(&conn, start + tick, Some((start, wall)), 10);
+        assert_eq!(history.rx, [0, 1_000_000]);
+        assert_eq!(history.tx, [0, 2_000_000]);
 
-        let second_generation = first_generation + Duration::from_secs(5);
-        history.push_for_generation(second_generation, 10, 20, 10);
+        conn.created_at = wall + tick + Duration::from_millis(500);
+        conn.bytes_received = 10;
+        conn.bytes_sent = 20;
+        history.observe_counters(
+            &conn,
+            start + 2 * tick,
+            Some((start + tick, wall + tick)),
+            10,
+        );
+        assert_eq!(history.sample_count, 1);
         assert_eq!(history.rx, [10]);
         assert_eq!(history.tx, [20]);
     }

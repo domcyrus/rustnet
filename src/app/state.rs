@@ -1040,12 +1040,7 @@ impl App {
     /// Supply a connection history with deterministic 500 ms timestamps.
     #[cfg(test)]
     pub(crate) fn set_connection_rates_for_test(&self, conn: &Connection, rates: &[(u64, u64)]) {
-        let mut history = super::types::ConnRateHistory::default();
-        let now = std::time::Instant::now();
-        for (index, &(rx, tx)) in rates.iter().enumerate() {
-            let time = now - Duration::from_millis((rates.len() - 1 - index) as u64 * 500);
-            history.push_for_generation_at(conn.created_at, time, rx, tx, 120);
-        }
+        let history = ConnRateHistory::from_rates_for_test(conn.created_at, rates);
         self.conn_rate_history
             .write()
             .unwrap()
