@@ -71,8 +71,8 @@ impl TlsParseOptions {
         }
     }
 
-    /// TCP parses whatever prefix of a truncated extension it has (more data
-    /// will never arrive); QUIC stops and waits for the reassembler.
+    /// TCP exposes the captured prefix while waiting for a possible continuation.
+    /// QUIC stops and waits for its CRYPTO reassembler.
     fn clamp_truncated_extensions(&self) -> bool {
         self.transport == TlsTransport::Tcp
     }
@@ -602,6 +602,7 @@ fn parse_extensions(
         // Move to next extension (use declared length, not actual)
         offset += 4 + ext_len;
     }
+    server_flags.complete &= offset == data.len();
 }
 
 /// Extract the first non-GREASE named group from a ClientHello `supported_groups`
@@ -669,6 +670,8 @@ fn parse_server_key_share(data: &[u8], is_hrr: bool) -> Option<u16> {
         0x0200 => 768,
         0x0201 => 1088,
         0x0202 => 1568,
+        0x0013 => 49,
+        0x0015 => 57,
         0x001d => 32,
         0x001e => 56,
         0x0017 | 0x001a | 0x001f => 65,
@@ -1136,6 +1139,19 @@ mod tests {
         assert!(info.ech_present);
         assert_eq!(info.key_exchange_group, Some(0x11ec));
         assert!(!info.key_exchange_from_server);
+    }
+
+    #[test]
+    fn server_share_needs_the_complete_expected_vector() {
+        for invalid in [
+            &[0x11, 0xec][..],
+            &[0x11, 0xec, 0, 0],
+            &[0x11, 0xec, 0, 2, 0xde, 0xad],
+            &[0x00, 0x1d, 0, 32, 1],
+        ] {
+            assert_eq!(parse_server_key_share(invalid, false), None);
+        }
+        assert_eq!(parse_server_key_share(&[0x11, 0xec, 0, 1, 1], true), None);
     }
 
     #[test]

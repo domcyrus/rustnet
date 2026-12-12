@@ -1615,6 +1615,14 @@ impl CryptoFrameReassembler {
         Ok(())
     }
 
+    /// Borrow the contiguous TCP prefix without copying it on every segment.
+    pub(crate) fn contiguous_prefix(&mut self) -> &[u8] {
+        match self.fragments.get_mut(&0) {
+            Some(bytes) => bytes.make_contiguous(),
+            None => &[],
+        }
+    }
+
     /// Get all contiguous data from offset zero. Copy once when inspecting,
     /// rather than shifting buffered bytes on every reverse-order fragment.
     pub fn get_contiguous_data(&self) -> Option<Vec<u8>> {
