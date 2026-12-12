@@ -699,12 +699,6 @@ impl TlsInfo {
             .map(crate::network::dpi::assess_cipher_suite)
     }
 
-    /// Check if the cipher suite is considered secure
-    pub fn is_cipher_suite_secure(&self) -> Option<bool> {
-        self.cipher_suite
-            .map(crate::network::dpi::is_secure_cipher_suite)
-    }
-
     /// Metadata for the observed key-exchange named group, if any.
     pub fn key_exchange_info(&self) -> Option<crate::network::dpi::NamedGroupInfo> {
         self.key_exchange_group
@@ -1607,11 +1601,6 @@ impl CryptoFrameReassembler {
         self.fragments.clear();
     }
 
-    /// Cache metadata only after the complete ClientHello has been inspected.
-    pub fn set_complete_tls_info(&mut self, tls_info: TlsInfo) {
-        self.finish_extraction(Some(tls_info));
-    }
-
     pub fn extraction_finished(&self) -> bool {
         self.extraction_finished
     }
@@ -1789,7 +1778,7 @@ mod tests {
     fn crypto_reassembly_releases_bytes_and_ignores_later_retransmissions() {
         let mut reassembler = CryptoFrameReassembler::new();
         reassembler.add_fragment(0, vec![1; 4096]).unwrap();
-        reassembler.set_complete_tls_info(TlsInfo::with_sni("example.com".into()));
+        reassembler.finish_extraction(Some(TlsInfo::with_sni("example.com".into())));
         reassembler.add_fragment(0, vec![1; 4096]).unwrap();
         assert!(reassembler.fragments.is_empty());
         assert!(reassembler.get_contiguous_data().is_none());
