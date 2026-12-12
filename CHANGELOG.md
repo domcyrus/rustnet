@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Discard SNMP v1/v2c community strings during inspection and keep them out of protocol labels, filters, Details and headless snapshots.
+- Flag TLS integrity-only suites that provide no confidentiality and grade 49 additional legacy suites. Require a valid server key share before reporting post-quantum key exchange or TLS 1.3 forward secrecy.
 - Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650
 
 ### Added
@@ -17,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add a `w` shortcut on the Graph and Details tabs to toggle scrolling traffic and lifecycle waves between `60s` (default) and zoomed `30s` windows with independent per-window vertical scaling, plus `[view] graph_window` (`"60s"` or `"30s"`) in `config.toml` (#776)
 
 ### Fixed
+- Recover split TLS hellos using bounded TCP reassembly and distinguish provisional TLS versions from negotiated versions in Health and Details.
+- Correct inbound SSH banner roles, check SSH compression compatibility and avoid weak MAC warnings when the cipher could use AEAD.
+- Detect Redis authentication in pipelined RESP commands without storing credentials.
 - Check Linux effective `CAP_NET_RAW` capability during startup privilege preflight even when running as UID 0 (such as restricted containers), unifying the capability check with `--doctor`
 - Eliminate braille graph shimmering by quantizing scrolling lookups to whole horizontal dot steps in absolute sample space across Graph, Details, and Overview mini-waves, and avoid flat-segment `.ceil()` height blips (#776)
 - Buffer TUI frame writes and bracket non-empty updates with DEC Mode 2026 synchronized updates when the terminal supports ANSI escape sequences, skipping writes on unchanged frames (#776)

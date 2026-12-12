@@ -760,11 +760,13 @@ pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -
         updated = true;
     }
 
-    // Negotiated ServerHello version overrides an offered ClientHello or
-    // record-layer version; otherwise first-wins.
+    // A complete TLS 1.3 offer may follow a partial record-layer hint.
+    // Neither may replace the actual server selection.
     if let Some(src_version) = src_tls.version {
         let promote_version = dst_tls.version.is_none()
-            || (src_tls.version_from_server && !dst_tls.version_from_server);
+            || (!dst_tls.version_from_server
+                && (src_tls.version_from_server
+                    || (src_tls.client_offered_tls13 && !dst_tls.client_offered_tls13)));
         if promote_version
             && (dst_tls.version != Some(src_version)
                 || dst_tls.version_from_server != src_tls.version_from_server)
@@ -774,7 +776,12 @@ pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -
             updated = true;
         }
     }
-    if dst_tls.alpn.is_empty() && !src_tls.alpn.is_empty() {
+    if !src_tls.alpn.is_empty()
+        && (dst_tls.alpn.is_empty()
+            || (dst_tls.alpn.iter().any(|v| is_partial_sni(v))
+                && !src_tls.alpn.iter().any(|v| is_partial_sni(v)))
+            || (src_tls.alpn.len() > dst_tls.alpn.len() && src_tls.alpn.starts_with(&dst_tls.alpn)))
+    {
         dst_tls.alpn.clone_from(&src_tls.alpn);
         updated = true;
     }

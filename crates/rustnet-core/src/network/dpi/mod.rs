@@ -25,6 +25,8 @@ mod ssdp;
 mod ssh;
 mod stun;
 mod tls_common;
+mod tls_stream;
+pub use tls_stream::TlsHelloReassembler;
 mod wireguard;
 
 pub use cipher_suites::{

@@ -1,4 +1,4 @@
-use crate::network::dpi::DpiResult;
+use crate::network::dpi::{DpiResult, TlsHelloReassembler};
 use crate::network::link_layer;
 #[cfg(target_os = "macos")]
 use crate::network::link_layer::ethernet;
@@ -43,6 +43,9 @@ pub struct ParsedPacket {
     pub vlan_id: Option<u16>,
     /// IPv4 TTL or IPv6 hop limit of a captured TCP segment (zero if unknown).
     pub tcp_hop_limit: u8,
+    /// Bytes following the IP datagram, for ordered DPI using the original
+    /// frame. Measuring from the end also works for nested PKTAP headers.
+    pub tcp_trailer_len: Option<usize>,
     pub tcp_header: Option<TcpHeaderInfo>, // TCP header info (seq, ack, window, flags)
     pub icmp_error: Option<Box<ParsedIcmpError>>,
     pub protocol_state: ProtocolState,
@@ -80,6 +83,7 @@ impl ParsedPacket {
             vlan_id: None,
             tcp_hop_limit: 0,
             tcp_header: None,
+            tcp_trailer_len: None,
             icmp_error: None,
             protocol_state,
             is_outgoing,
@@ -189,6 +193,7 @@ pub struct PacketParser {
     last_ambiguous_endpoint_refresh: Option<Instant>,
     unchanged_ambiguous_refreshes: u32,
     config: ParserConfig,
+    tls_hellos: Option<TlsHelloReassembler>,
     linktype: Option<i32>, // DLT linktype - 149 means PKTAP on macOS
     oui_lookup: Option<std::sync::Arc<OuiLookup>>,
 }
@@ -215,6 +220,7 @@ impl PacketParser {
             last_local_ip_refresh: Instant::now(),
             last_ambiguous_endpoint_refresh: None,
             unchanged_ambiguous_refreshes: 0,
+            tls_hellos: config.enable_dpi.then(TlsHelloReassembler::default),
             config,
             linktype: None,
             oui_lookup: None,
@@ -226,6 +232,13 @@ impl PacketParser {
     /// shared between processor threads instead of cloned.
     pub fn with_oui_lookup(mut self, oui_lookup: impl Into<std::sync::Arc<OuiLookup>>) -> Self {
         self.oui_lookup = Some(oui_lookup.into());
+        self
+    }
+
+    /// Parallel consumers must feed a shared [TlsHelloReassembler] after
+    /// restoring capture order, instead of assembling per worker.
+    pub fn defer_tls_reassembly(mut self) -> Self {
+        self.tls_hellos = None;
         self
     }
 
@@ -314,6 +327,9 @@ impl PacketParser {
         parsed.remote_addr_kind = self.classify_addr(parsed.remote_addr.ip());
         parsed.remote_is_gateway = parsed.remote_addr_kind == AddrKind::Unicast
             && self.gateways.contains(&parsed.remote_addr.ip());
+        if let Some(hellos) = &self.tls_hellos {
+            hellos.observe(data, &mut parsed);
+        }
         Some(parsed)
     }
 
@@ -559,7 +575,14 @@ impl PacketParser {
                 &self.config,
                 &self.local_ips,
                 ip_data[8],
-            ),
+            )
+            .map(|mut packet| {
+                packet.tcp_trailer_len = self
+                    .config
+                    .enable_dpi
+                    .then_some(ip_data.len() - ip_header_len - transport_data.len());
+                packet
+            }),
             17 => protocol::udp::parse(transport_data, params, &self.config, &self.local_ips),
             _ => None,
         }
@@ -646,7 +669,14 @@ impl PacketParser {
                 &self.config,
                 &self.local_ips,
                 ip_data[7],
-            ),
+            )
+            .map(|mut packet| {
+                packet.tcp_trailer_len = self
+                    .config
+                    .enable_dpi
+                    .then_some(ip_data.len() - 40 - transport_data.len());
+                packet
+            }),
             17 => protocol::udp::parse(final_transport_data, params, &self.config, &self.local_ips),
             _ => None,
         }
