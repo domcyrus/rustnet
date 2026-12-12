@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use log::{error, info};
 
 use crate::{app, network, ui};
@@ -33,8 +34,8 @@ where
     <B as ratatui::prelude::Backend>::Error: Send + Sync + 'static,
 {
     let tick_rate = Duration::from_millis(200);
-    let mut last_tick = std::time::Instant::now();
-    let mut last_draw = std::time::Instant::now();
+    let mut last_tick = Instant::now();
+    let mut last_draw = Instant::now();
     let mut needs_redraw = true; // first frame
     let mut ui_state = ui::UiState::from_config(user_config);
     let (has_country_db, _, _) = app.get_geoip_status();
@@ -68,31 +69,26 @@ where
             // Keep counters (packets processed/dropped, etc.) live on every
             // tick even when the connection list is unchanged.
             stats = app.get_stats();
-            last_tick = std::time::Instant::now();
+            last_tick = Instant::now();
         }
-        if needs_data_refresh || (tick_elapsed && snapshot_generation != last_seen_generation) {
-            connections = if !ui_state.has_active_filter() && !ui_state.filter_mode {
-                app.get_connections()
-            } else {
-                app.get_filtered_connections(&ui_state.filter_query)
-            };
-            sort_connections(
-                &mut connections,
-                ui_state.sort_column,
-                ui_state.sort_ascending,
-            );
-            grouped_rows = if ui_state.grouping_enabled {
-                ui::compute_grouped_rows(&connections, &ui_state.expanded_groups)
-            } else {
-                Vec::new()
-            };
-            last_seen_generation = snapshot_generation;
-            needs_data_refresh = false;
-            needs_regroup = false;
-            needs_redraw = true;
-        } else if needs_regroup {
-            // Only rebuild grouped rows from existing connections
-            // (e.g., after expand/collapse or grouping toggle)
+        let refresh =
+            needs_data_refresh || (tick_elapsed && snapshot_generation != last_seen_generation);
+        if refresh || needs_regroup {
+            if refresh {
+                connections = if !ui_state.has_active_filter() && !ui_state.filter_mode {
+                    app.get_connections()
+                } else {
+                    app.get_filtered_connections(&ui_state.filter_query)
+                };
+                sort_connections(
+                    &mut connections,
+                    ui_state.sort_column,
+                    ui_state.sort_ascending,
+                );
+                last_seen_generation = snapshot_generation;
+                needs_data_refresh = false;
+            }
+            // Expand/collapse and grouping toggles reuse the sorted connections.
             grouped_rows = if ui_state.grouping_enabled {
                 ui::compute_grouped_rows(&connections, &ui_state.expanded_groups)
             } else {
@@ -122,11 +118,7 @@ where
         let idle_redraw = redraw_interval(app.is_loading(), &ui_state);
         if needs_redraw || last_draw.elapsed() >= idle_redraw {
             terminal.draw(|f| {
-                let grouped = if ui_state.grouping_enabled {
-                    Some(grouped_rows.as_slice())
-                } else {
-                    None
-                };
+                let grouped = ui_state.grouping_enabled.then_some(grouped_rows.as_slice());
                 if let Err(err) = ui::draw(
                     f,
                     app,
@@ -139,7 +131,7 @@ where
                     error!("UI draw error: {}", err);
                 }
             })?;
-            last_draw = std::time::Instant::now();
+            last_draw = Instant::now();
             needs_redraw = false;
         }
 
@@ -173,198 +165,140 @@ where
             }
             poll_timeout = Duration::ZERO;
             let event = crossterm::event::read()?;
-            match event {
-                crossterm::event::Event::Mouse(mouse) => {
-                    use crossterm::event::{MouseButton, MouseEventKind};
-
-                    // The active component handles wheel events.
-                    // Unclaimed click events fall through to the
-                    // global ClickableRegions dispatch below.
-                    let grouped_opt = if ui_state.grouping_enabled {
-                        Some(grouped_rows.as_slice())
-                    } else {
-                        None
-                    };
-                    let mut hctx = ui::HandlerContext {
-                        app,
-                        ui_state: &mut ui_state,
-                        connections: &connections,
-                        grouped_rows: grouped_opt,
-                        click_regions: &click_regions,
-                    };
-                    if let Some(effects) =
-                        ui::dispatch_mouse(hctx.ui_state.selected_tab, mouse, &mut hctx)
-                    {
-                        let outcome = ui::apply_effects(effects, &mut ui_state, app);
-                        if outcome.needs_data_refresh {
-                            needs_data_refresh = true;
-                        }
-                        if outcome.needs_regroup {
-                            needs_regroup = true;
-                        }
-                        needs_redraw = true;
-                        continue 'events;
-                    }
-
-                    if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
-                        {
-                            needs_redraw = true;
-                            ui_state.quit_confirmation = false;
-                            ui_state.clear_confirmation = false;
-
-                            // Detect double-click (two clicks within 400ms at the same row)
-                            let is_double_click =
-                                if let Some((_, prev_row, prev_time)) = ui_state.last_click {
-                                    prev_row == mouse.row && prev_time.elapsed().as_millis() < 400
-                                } else {
-                                    false
-                                };
-                            ui_state.last_click =
-                                Some((mouse.column, mouse.row, std::time::Instant::now()));
-
-                            if let Some(action) = click_regions.hit_test(mouse.column, mouse.row) {
-                                match action.clone() {
-                                    ui::ClickAction::SelectSection(index) => {
-                                        ui_state.select_section(index);
-                                    }
-                                    ui::ClickAction::OpenFinding(finding) => {
-                                        ui_state.open_finding(finding);
-                                    }
-                                    ui::ClickAction::SelectActivityProcess(identity) => {
-                                        ui_state.activity_list().borrow_mut().selected =
-                                            Some(identity);
-                                        if is_double_click {
-                                            ui_state.open_activity_details();
-                                        }
-                                    }
-                                    ui::ClickAction::SwitchTab(tab_idx) => {
-                                        ui_state.jump_to_tab(tab_idx);
-                                    }
-                                    ui::ClickAction::SelectConnection(conn_idx) => {
-                                        if ui_state.grouping_enabled {
-                                            ui_state.set_selected_grouped_by_index(
-                                                &grouped_rows,
-                                                conn_idx,
-                                            );
-                                            if is_double_click
-                                                && let Some(row) = grouped_rows.get(conn_idx)
-                                            {
-                                                match row {
-                                                    ui::GroupedRow::Group { .. } => {
-                                                        // Double-click group header: toggle expand/collapse
-                                                        ui_state.toggle_group_expansion();
-                                                        needs_regroup = true;
-                                                    }
-                                                    ui::GroupedRow::Connection { .. } => {
-                                                        // Double-click connection: open Details tab
-                                                        ui_state.jump_to_tab(1);
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            ui_state.set_selected_by_index(&connections, conn_idx);
-                                            if is_double_click {
-                                                // Double-click connection in flat view: open Details tab
-                                                ui_state.jump_to_tab(1);
-                                            }
-                                        }
-                                    }
-                                    ui::ClickAction::SelectConnectionKey(key) => {
-                                        // Keep the grouped selection coherent: adopt the
-                                        // clicked connection's group when grouping is on.
-                                        if ui_state.grouping_enabled {
-                                            for row in &grouped_rows {
-                                                if let ui::GroupedRow::Connection {
-                                                    process_name,
-                                                    connection,
-                                                    ..
-                                                } = row
-                                                    && connection.key() == key
-                                                {
-                                                    ui_state.selected_group =
-                                                        Some(process_name.clone());
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        ui_state.set_connection_key(Some(key));
-                                    }
-                                    ui::ClickAction::CopyField { label, value } => {
-                                        copy_to_clipboard(
-                                            &value,
-                                            &format!("{}: {}", label, value),
-                                            &mut ui_state,
-                                            app,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Scroll events are handled by the active component above.
-                }
-                crossterm::event::Event::Key(key) => {
-                    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-
-                    // Windows crossterm reports Release events too; only
-                    // Press is handled so all platforms behave the same.
+            // Give the active component first chance at both mouse and key input.
+            let tab = ui_state.selected_tab;
+            let mut ctx = ui::HandlerContext {
+                app,
+                grouped_rows: ui_state.grouping_enabled.then_some(grouped_rows.as_slice()),
+                ui_state: &mut ui_state,
+                connections: &connections,
+                click_regions: &click_regions,
+            };
+            let effects = match event {
+                Event::Mouse(mouse) => ui::dispatch_mouse(tab, mouse, &mut ctx),
+                Event::Key(key) => {
+                    // Windows reports Release events too. Only handle presses.
                     if key.kind != KeyEventKind::Press {
                         continue 'events;
                     }
                     needs_redraw = true;
+                    // A second q or x confirms the pending action. Any other
+                    // key cancels it, even if the component claims the key.
+                    if key.code != KeyCode::Char('q') {
+                        ctx.ui_state.quit_confirmation = false;
+                    }
+                    if key.code != KeyCode::Char('x') {
+                        ctx.ui_state.clear_confirmation = false;
+                    }
+                    ui::dispatch_key(tab, key, &mut ctx)
+                }
+                Event::Resize(..) => {
+                    needs_redraw = true;
+                    // Rebuild the viewport and hit regions before consuming more input.
+                    break 'events;
+                }
+                _ => continue 'events,
+            };
+            if let Some(effects) = effects {
+                let outcome = ui::apply_effects(effects, &mut ui_state, app);
+                needs_data_refresh |= outcome.needs_data_refresh;
+                needs_regroup |= outcome.needs_regroup;
+                needs_redraw = true;
+            } else {
+                // Only unclaimed events reach global click targets and shortcuts.
+                match event {
+                    Event::Mouse(mouse)
+                        if mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
+                    {
+                        needs_redraw = true;
+                        ui_state.quit_confirmation = false;
+                        ui_state.clear_confirmation = false;
 
-                    // Give the active tab's Component first crack
-                    // at the key (including filter-mode input; OverviewTab
-                    // owns that). If it claims (returns Some), the loop
-                    // skips its fallback match. The per-key confirmation
-                    // reset happens here for both branches so q / x can
-                    // still set their own confirmations without the
-                    // catch-all clobbering them.
-                    match key.code {
-                        KeyCode::Char('q') => ui_state.clear_confirmation = false,
-                        KeyCode::Char('x') => ui_state.quit_confirmation = false,
-                        _ => {
-                            ui_state.quit_confirmation = false;
-                            ui_state.clear_confirmation = false;
+                        // Detect double-click (two clicks within 400ms at the same row)
+                        let is_double_click =
+                            if let Some((_, prev_row, prev_time)) = ui_state.last_click {
+                                prev_row == mouse.row && prev_time.elapsed().as_millis() < 400
+                            } else {
+                                false
+                            };
+                        ui_state.last_click = Some((mouse.column, mouse.row, Instant::now()));
+
+                        if let Some(action) = click_regions.hit_test(mouse.column, mouse.row) {
+                            match action.clone() {
+                                ui::ClickAction::SelectSection(index) => {
+                                    ui_state.select_section(index);
+                                }
+                                ui::ClickAction::OpenFinding(finding) => {
+                                    ui_state.open_finding(finding);
+                                }
+                                ui::ClickAction::SelectActivityProcess(identity) => {
+                                    ui_state.activity_list().borrow_mut().selected = Some(identity);
+                                    if is_double_click {
+                                        ui_state.open_activity_details();
+                                    }
+                                }
+                                ui::ClickAction::SwitchTab(tab_idx) => {
+                                    ui_state.jump_to_tab(tab_idx);
+                                }
+                                ui::ClickAction::SelectConnection(conn_idx) => {
+                                    if ui_state.grouping_enabled {
+                                        ui_state
+                                            .set_selected_grouped_by_index(&grouped_rows, conn_idx);
+                                        if is_double_click
+                                            && let Some(row) = grouped_rows.get(conn_idx)
+                                        {
+                                            match row {
+                                                ui::GroupedRow::Group { .. } => {
+                                                    // Double-click group header: toggle expand/collapse
+                                                    ui_state.toggle_group_expansion();
+                                                    needs_regroup = true;
+                                                }
+                                                ui::GroupedRow::Connection { .. } => {
+                                                    // Double-click connection: open Details tab
+                                                    ui_state.jump_to_tab(1);
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        ui_state.set_selected_by_index(&connections, conn_idx);
+                                        if is_double_click {
+                                            // Double-click connection in flat view: open Details tab
+                                            ui_state.jump_to_tab(1);
+                                        }
+                                    }
+                                }
+                                ui::ClickAction::SelectConnectionKey(key) => {
+                                    // Keep the grouped selection coherent: adopt the
+                                    // clicked connection's group when grouping is on.
+                                    if ui_state.grouping_enabled {
+                                        for row in &grouped_rows {
+                                            if let ui::GroupedRow::Connection {
+                                                process_name,
+                                                connection,
+                                                ..
+                                            } = row
+                                                && connection.key() == key
+                                            {
+                                                ui_state.selected_group =
+                                                    Some(process_name.clone());
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    ui_state.set_connection_key(Some(key));
+                                }
+                                ui::ClickAction::CopyField { label, value } => {
+                                    copy_to_clipboard(
+                                        &value,
+                                        &format!("{}: {}", label, value),
+                                        &mut ui_state,
+                                        app,
+                                    );
+                                }
+                            }
                         }
                     }
-
-                    let grouped_opt = if ui_state.grouping_enabled {
-                        Some(grouped_rows.as_slice())
-                    } else {
-                        None
-                    };
-                    let mut hctx = ui::HandlerContext {
-                        app,
-                        ui_state: &mut ui_state,
-                        connections: &connections,
-                        grouped_rows: grouped_opt,
-                        click_regions: &click_regions,
-                    };
-                    let claimed = if let Some(effects) =
-                        ui::dispatch_key(hctx.ui_state.selected_tab, key, &mut hctx)
-                    {
-                        let outcome = ui::apply_effects(effects, &mut ui_state, app);
-                        if outcome.needs_data_refresh {
-                            needs_data_refresh = true;
-                        }
-                        if outcome.needs_regroup {
-                            needs_regroup = true;
-                        }
-                        true
-                    } else {
-                        false
-                    };
-
-                    if claimed {
-                        // Component handled the key end-to-end.
-                    } else {
-                        // Normal-mode fallback: keys that weren't claimed
-                        // by the active tab's Component. Global navigation
-                        // and quit/help/interface-toggle live here, plus
-                        // cross-tab fallbacks for x (clear) and Esc which
-                        // would otherwise stop working on non-Overview
-                        // tabs.
+                    Event::Key(key) => {
                         match (key.code, key.modifiers) {
                             (KeyCode::Char('q'), _) => {
                                 if ui_state.quit_confirmation {
@@ -421,14 +355,9 @@ where
                             _ => {}
                         }
                     }
-                } // end Event::Key
-                crossterm::event::Event::Resize(..) => {
-                    needs_redraw = true;
-                    // Rebuild the viewport and hit regions before consuming more input.
-                    break 'events;
+                    _ => {}
                 }
-                _ => {} // ignore focus, paste, etc.
-            } // end match event
+            }
         } // end event drain
     } // end loop
 
@@ -442,7 +371,7 @@ mod tests {
     #[test]
     fn changing_bars_use_fast_redraws_only_until_they_settle() {
         let state = ui::UiState::default();
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         state.bar_animations.begin_frame(start);
         state
             .bar_animations
