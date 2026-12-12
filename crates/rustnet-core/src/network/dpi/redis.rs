@@ -4,6 +4,25 @@
 use crate::network::types::RedisInfo;
 
 pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<RedisInfo> {
+    // Preserve the first command's display metadata. Inspect only complete, framed
+    // commands after it for evidence of AUTH, never scan inside argument values.
+    let mut rest = &payload[..payload.len().min(64 * 1024)];
+    let (mut first, tail) = parse_command(rest, to_redis_port)?;
+    rest = tail;
+    for _ in 1..32 {
+        if first.has_cleartext_auth || rest.is_empty() {
+            break;
+        }
+        let Some((next, tail)) = parse_command(rest, to_redis_port) else {
+            break;
+        };
+        first.has_cleartext_auth |= next.has_cleartext_auth;
+        rest = tail;
+    }
+    Some(first)
+}
+
+fn parse_command(payload: &[u8], to_redis_port: bool) -> Option<(RedisInfo, &[u8])> {
     let mut rest = payload.strip_prefix(b"*")?;
     let count = number(&mut rest)?;
     if !(1..=128).contains(&count) {
@@ -127,12 +146,15 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
     };
     let has_cleartext_auth =
         (command == "AUTH" && count >= 2) || (command == "HELLO" && hello_has_auth);
-    Some(RedisInfo {
-        command,
-        requested_version,
-        requested_database,
-        has_cleartext_auth,
-    })
+    Some((
+        RedisInfo {
+            command,
+            requested_version,
+            requested_database,
+            has_cleartext_auth,
+        },
+        rest,
+    ))
 }
 
 fn number(bytes: &mut &[u8]) -> Option<usize> {
@@ -149,6 +171,23 @@ fn number(bytes: &mut &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipeline_stops_at_bad_frames_and_obeys_command_budget() {
+        let ping = b"*1\r\n$4\r\nPING\r\n";
+        let auth = b"*2\r\n$4\r\nAUTH\r\n$6\r\nsecret\r\n";
+        for (prefix, expected) in [
+            (ping.repeat(31), true),
+            (ping.repeat(32), false),
+            ([ping.as_slice(), b"broken"].concat(), false),
+        ] {
+            let payload = [prefix.as_slice(), auth].concat();
+            let info = analyze_redis(&payload, true).unwrap();
+            assert_eq!(info.command, "PING");
+            assert_eq!(info.has_cleartext_auth, expected);
+            assert!(!format!("{info:?}").contains("secret"));
+        }
+    }
 
     #[test]
     fn detects_cleartext_auth_and_hello_auth_without_retaining_secrets() {

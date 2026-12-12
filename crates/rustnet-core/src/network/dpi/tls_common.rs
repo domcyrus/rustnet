@@ -398,7 +398,6 @@ fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: 
         }
         legacy_version = version_from_bytes(data[0], data[1]);
         info.version = legacy_version;
-        info.version_from_server = legacy_version.is_some_and(|v| v != TlsVersion::Tls12);
     }
 
     // Inspect ServerHello.random (bytes 2..34) for HelloRetryRequest and
@@ -433,6 +432,7 @@ fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: 
         return;
     }
     if !is_hrr {
+        info.version_from_server = legacy_version.is_some_and(|v| v != TlsVersion::Tls12);
         info.compression_method = Some(data[offset]);
     }
     offset += 1;
@@ -453,6 +453,17 @@ fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: 
         }
     }
 
+    // Extension order is arbitrary. Require the complete server selection before
+    // promoting a share, including when supported_versions follows key_share.
+    if !is_hrr
+        && (!is_complete
+            || !ext_flags.as_ref().is_some_and(|f| f.complete)
+            || info.negotiated_version() != Some(TlsVersion::Tls13))
+    {
+        info.key_exchange_group = None;
+        info.key_exchange_from_server = false;
+        info.key_exchange_from_key_share = false;
+    }
     if !is_hrr {
         match ext_flags {
             Some(flags) if flags.complete => {
@@ -578,7 +589,7 @@ fn parse_extensions(
                             info.key_exchange_from_server = false;
                             client_key_share_seen = true;
                         }
-                    } else if let Some(group) = parse_server_key_share(ext_data) {
+                    } else if let Some(group) = parse_server_key_share(ext_data, is_hrr) {
                         info.key_exchange_group = Some(group);
                         info.key_exchange_from_key_share = true;
                         info.key_exchange_from_server = !is_hrr;
@@ -636,14 +647,38 @@ fn parse_client_key_share(data: &[u8]) -> Option<u16> {
     None
 }
 
-/// Extract the selected named group from a ServerHello or HelloRetryRequest
-/// `key_share` extension (`0x0033`). Both layouts begin with the 2-byte group ID.
-fn parse_server_key_share(data: &[u8]) -> Option<u16> {
-    if data.len() < 2 {
+/// Only HelloRetryRequest carries a bare group ID. A final share must
+/// contain an entire nonempty vector, with the right size for known groups.
+fn parse_server_key_share(data: &[u8], is_hrr: bool) -> Option<u16> {
+    let group = u16::from_be_bytes(data.get(..2)?.try_into().ok()?);
+    if is_grease_u16(group) {
         return None;
     }
-    let group = u16::from_be_bytes([data[0], data[1]]);
-    (!is_grease_u16(group)).then_some(group)
+    if is_hrr {
+        return (data.len() == 2).then_some(group);
+    }
+    let len = usize::from(u16::from_be_bytes(data.get(2..4)?.try_into().ok()?));
+    if len == 0 || len != data.len() - 4 {
+        return None;
+    }
+    // Hybrid server shares contain a public point and a KEM ciphertext.
+    let expected = match group {
+        0x11ec | 0x6399 => 32 + 1088,
+        0x11eb | 0x639a => 65 + 1088,
+        0x11ed => 97 + 1568,
+        0x0200 => 768,
+        0x0201 => 1088,
+        0x0202 => 1568,
+        0x001d => 32,
+        0x001e => 56,
+        0x0017 | 0x001a | 0x001f => 65,
+        0x0018 | 0x001b | 0x0020 => 97,
+        0x0019 => 133,
+        0x001c | 0x0021 => 129,
+        0x0100..=0x0104 => [256, 384, 512, 768, 1024][usize::from(group - 0x0100)],
+        _ => len,
+    };
+    (len == expected).then_some(group)
 }
 
 /// Parse SNI extension content (after the extension type/length header)
@@ -1108,7 +1143,8 @@ mod tests {
         // 1. TLS 1.3 ServerHello with X25519MLKEM768 key_share
         let mut sh_ext = Vec::new();
         sh_ext.extend_from_slice(&[0x00, 0x2b, 0x00, 0x02, 0x03, 0x04]); // TLS 1.3
-        sh_ext.extend_from_slice(&[0x00, 0x33, 0x00, 0x06, 0x11, 0xec, 0x00, 0x02, 0xde, 0xad]);
+        sh_ext.extend_from_slice(&[0x00, 0x33, 0x04, 0x64, 0x11, 0xec, 0x04, 0x60]);
+        sh_ext.extend_from_slice(&[1; 1120]);
         let mut info = TlsInfo::new();
         assert!(parse_handshake(
             &build_server_hello(&sh_ext),

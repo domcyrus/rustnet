@@ -59,7 +59,7 @@ impl<F: FnMut(DetailField)> Fields<F> {
 }
 
 fn tls_legacy_version_warning(tls: Option<&TlsInfo>) -> bool {
-    tls.is_some_and(|t| t.version_from_server && t.version.is_some_and(TlsVersion::is_legacy))
+    tls.is_some_and(|t| t.negotiated_version().is_some_and(TlsVersion::is_legacy))
 }
 
 fn tls_cipher_warning(tls: Option<&TlsInfo>) -> bool {
@@ -97,7 +97,7 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool, bool) {
     let mut positives: Vec<&'static str> = Vec::new();
     let mut has_verified_positive = false;
 
-    if tls.version_from_server && tls.version.is_some_and(TlsVersion::is_legacy) {
+    if tls.negotiated_version().is_some_and(TlsVersion::is_legacy) {
         issues.push("Legacy TLS/SSL");
     }
     if tls.is_downgrade_detected() {
@@ -108,6 +108,9 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool, bool) {
     }
     if let Some(c) = tls.assess_cipher_suite() {
         match c.grade {
+            CryptoGrade::Broken if c.is_integrity_only() => {
+                issues.push("Integrity only (no encryption)")
+            }
             CryptoGrade::Broken => issues.push("Broken cipher"),
             CryptoGrade::Weak => {
                 if c.forward_secrecy == Some(false) {
@@ -134,7 +137,7 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool, bool) {
             CryptoGrade::Unknown => {}
         }
     }
-    if tls.version == Some(TlsVersion::Tls12) {
+    if tls.negotiated_version() == Some(TlsVersion::Tls12) {
         match tls.extended_master_secret {
             Some(true) => {
                 positives.push("EMS");
@@ -372,7 +375,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 ]);
                 details.row(
                     "TLS Version",
-                    tls.and_then(|t| t.version.map(|v| v.to_string())),
+                    tls.and_then(TlsInfo::format_version),
                     tls_legacy_version_warning(tls),
                 );
                 details.styled_row(
@@ -515,7 +518,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 );
                 details.app_rows([
                     ("PDU Type", Some(info.pdu_type.to_string())),
-                    ("Community", info.community.clone()),
+                    ("Community", None),
                 ]);
             }
             crate::network::types::ApplicationProtocol::Ssdp(info) => {
@@ -584,7 +587,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 ]);
                 details.row(
                     "TLS Version",
-                    tls.and_then(|t| t.version.map(|v| v.to_string())),
+                    tls.and_then(TlsInfo::format_version),
                     tls_legacy_version_warning(tls),
                 );
                 details.styled_row(
@@ -629,7 +632,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 ]);
                 details.row(
                     "TLS Version",
-                    tls.and_then(|t| t.version.map(|v| v.to_string())),
+                    tls.and_then(TlsInfo::format_version),
                     tls_legacy_version_warning(tls),
                 );
                 details.styled_row(
@@ -1102,6 +1105,10 @@ mod http_status_tests {
         });
         let fields = application_fields(&conn);
         let field = |label| fields.iter().find(|f| f.label == label).unwrap();
+        assert_eq!(
+            field("TLS Version").value.as_deref(),
+            Some("TLS 1.0 [unconfirmed]")
+        );
         assert!(!field("TLS Version").warning);
         assert_eq!(field("TLS Security").value, None);
         assert!(!field("TLS Security").warning);

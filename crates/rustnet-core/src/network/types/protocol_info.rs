@@ -379,11 +379,7 @@ impl std::fmt::Display for ApplicationProtocol {
                 format_args!("DHCP {}", info.message_type),
                 info.hostname.as_deref(),
             ),
-            ApplicationProtocol::Snmp(info) => labeled(
-                f,
-                format_args!("SNMP {} {}", info.version, info.pdu_type),
-                info.community.as_deref(),
-            ),
+            ApplicationProtocol::Snmp(info) => write!(f, "SNMP {} {}", info.version, info.pdu_type),
             ApplicationProtocol::Ssdp(info) => labeled(
                 f,
                 format_args!("SSDP {}", info.method),
@@ -687,6 +683,23 @@ impl TlsInfo {
         Self::default()
     }
 
+    /// Record compatibility versions and client offers are not server selections.
+    pub fn negotiated_version(&self) -> Option<TlsVersion> {
+        self.version.filter(|_| self.version_from_server)
+    }
+
+    /// Label provisional version evidence in both terminal and exported details.
+    pub fn format_version(&self) -> Option<String> {
+        let version = self.version?;
+        Some(if self.negotiated_version().is_some() {
+            version.to_string()
+        } else if self.client_offered_tls13 && version == TlsVersion::Tls13 {
+            format!("{version} [offered]")
+        } else {
+            format!("{version} [unconfirmed]")
+        })
+    }
+
     /// Format the cipher suite with name and hex code
     pub fn format_cipher_suite(&self) -> Option<String> {
         self.cipher_suite
@@ -725,6 +738,9 @@ impl TlsInfo {
     ///   per RFC 9846 §4.1.1).
     pub fn observed_forward_secrecy(&self) -> Option<bool> {
         let assessment = self.assess_cipher_suite()?;
+        if assessment.is_integrity_only() {
+            return None;
+        }
         match assessment.forward_secrecy {
             Some(pfs) => Some(pfs),
             None if assessment.grade != crate::network::dpi::CryptoGrade::Unknown => {
@@ -1102,6 +1118,7 @@ static_names! {
 #[derive(Debug, Clone)]
 pub struct SnmpInfo {
     pub version: SnmpVersion,
+    /// Retained for API compatibility. The decoder always discards community strings.
     pub community: Option<String>,
     pub pdu_type: SnmpPduType,
     /// Security level decoded from SNMPv3 `msgFlags` (`None` for v1/v2c).
