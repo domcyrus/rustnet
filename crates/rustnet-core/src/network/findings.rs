@@ -199,7 +199,7 @@ impl FindingId {
                 id: "ssh_security",
                 title: "SSH crypto & security",
                 category: Cat::Security,
-                hint: "Broken or weak SSH algorithms, SSH-1, or Terrapin (CVE-2023-48795, missing kex-strict) were negotiated; upgrade endpoints and disable SHA-1, CBC, RC4, 3DES, and DSA.",
+                hint: "SSH-1, weak algorithms or possible Terrapin exposure inferred from SSH banners and KEXINIT offers. Upgrade endpoints and disable SHA-1, CBC, RC4, 3DES, and DSA.",
             },
             Self::CleartextProtocols => FindingSpec {
                 id: "cleartext_protocols",
@@ -821,7 +821,7 @@ fn inspect_ssh(
         if is_ssh_terrapin_vulnerable(neg) {
             counts.terrapin += 1;
             sev.escalate(FindingSeverity::Warning);
-            reasons.push("Terrapin-vulnerable (CVE-2023-48795: missing kex-strict)".to_string());
+            reasons.push("Potential Terrapin exposure inferred from KEXINIT (CVE-2023-48795: missing kex-strict)".to_string());
         }
     }
 

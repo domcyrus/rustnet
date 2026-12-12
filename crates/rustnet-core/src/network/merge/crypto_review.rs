@@ -123,3 +123,106 @@ fn snmp_community_stays_out_of_display() {
     assert!(matches!(parsed.application, ApplicationProtocol::Snmp(_)));
     assert!(!parsed.application.to_string().contains("sample"));
 }
+fn kexinit(ciphers: &str, compression: &str) -> Vec<u8> {
+    let mut bytes = vec![0; 22];
+    bytes[5] = 20;
+    for list in [
+        "curve25519-sha256",
+        "ssh-ed25519",
+        ciphers,
+        "aes128-gcm@openssh.com",
+        "hmac-sha1",
+        "hmac-sha2-256",
+        compression,
+        compression,
+        "",
+        "",
+    ] {
+        bytes.extend_from_slice(&(list.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(list.as_bytes());
+    }
+    bytes.extend_from_slice(&[0; 5]);
+    let padding = 4 + (8 - (bytes.len() + 4) % 8) % 8;
+    bytes.resize(bytes.len() + padding, 0);
+    bytes[4] = padding as u8;
+    let size = (bytes.len() - 4) as u32;
+    bytes[..4].copy_from_slice(&size.to_be_bytes());
+    bytes
+}
+
+fn ssh(conn: &Connection) -> &SshInfo {
+    let ApplicationProtocol::Ssh(s) = &conn.dpi_info.as_ref().unwrap().application else {
+        panic!("expected SSH");
+    };
+    s
+}
+
+#[test]
+fn disjoint_compression_cannot_negotiate() {
+    let c = kexinit("chacha20-poly1305@openssh.com", "none");
+    let s = kexinit("chacha20-poly1305@openssh.com", "zlib");
+    let conn = tcp(50000, 22, &[(true, &c), (false, &s)]);
+    assert!(findings(conn).is_empty());
+}
+
+#[test]
+fn control_aead_ignores_weak_mac() {
+    let pkt = kexinit("aes128-gcm@openssh.com", "none");
+    let conn = tcp(50000, 22, &[(true, &pkt), (false, &pkt)]);
+    assert!(ssh(&conn).negotiated.is_some());
+    assert!(findings(conn).is_empty());
+}
+
+#[test]
+fn capped_server_cipher_list_does_not_prove_a_mac() {
+    let c = kexinit("aes128-gcm@openssh.com", "none");
+    let mut server = (0..64)
+        .map(|i| format!("algo{i}@example.org"))
+        .collect::<Vec<_>>();
+    server.push("aes128-gcm@openssh.com".into());
+    let s = kexinit(&server.join(","), "none");
+    let conn = tcp(50000, 22, &[(true, &c), (false, &s)]);
+    assert!(findings(conn).is_empty());
+}
+
+#[test]
+fn inbound_banner_roles_match_the_tcp_initiator() {
+    let conn = tcp(
+        22,
+        50100,
+        &[
+            (false, b"SSH-2.0-RemoteClient\r\n"),
+            (true, b"SSH-2.0-LocalServer\r\n"),
+        ],
+    );
+    assert_eq!(ssh(&conn).server_software.as_deref(), Some("LocalServer"));
+    assert_eq!(ssh(&conn).client_software.as_deref(), Some("RemoteClient"));
+}
+
+#[test]
+fn kex_role_corrects_a_provisional_banner_without_a_syn() {
+    let mut conn = tcp(2222, 50100, &[]);
+    conn.connection_direction = None;
+    for (outgoing, payload) in [
+        (true, b"SSH-2.0-LocalServer\r\n".as_slice()),
+        (false, b"SSH-2.0-RemoteClient\r\n"),
+    ] {
+        let packet = dpi::analyze_tcp_packet(payload, 2222, 50100, outgoing).unwrap();
+        merge_dpi_info(&mut conn, &packet);
+    }
+    let marker = SshInfo {
+        outgoing_kexinit: Some(Box::new(crate::network::types::SshKexInit {
+            explicit_is_client: Some(false),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    merge_dpi_info(
+        &mut conn,
+        &DpiResult {
+            application: ApplicationProtocol::Ssh(marker),
+        },
+    );
+    assert_eq!(ssh(&conn).server_software.as_deref(), Some("LocalServer"));
+    assert_eq!(ssh(&conn).client_software.as_deref(), Some("RemoteClient"));
+}

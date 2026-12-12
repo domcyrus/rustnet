@@ -30,6 +30,8 @@ pub struct SshKexInit {
     pub cipher_s2c: Vec<String>,
     pub mac_c2s: Vec<String>,
     pub mac_s2c: Vec<String>,
+    pub compression_c2s: Vec<String>,
+    pub compression_s2c: Vec<String>,
     /// Client offered `kex-strict-c-v00@openssh.com` (Terrapin mitigation).
     pub has_strict_kex_c: bool,
     /// Server offered `kex-strict-s-v00@openssh.com` (Terrapin mitigation).
@@ -39,7 +41,7 @@ pub struct SshKexInit {
     /// client, `Some(false)` for server, `None` when neither appeared.
     pub explicit_is_client: Option<bool>,
     /// Bitmask of name-lists that were truncated or capped (exceeded either a
-    /// TCP MSS boundary or the per-list entry cap). `0` means all six algorithm
+    /// TCP MSS boundary or the per-list entry cap). `0` means all eight algorithm
     /// lists were complete.
     pub truncated_fields: u8,
 }
@@ -50,6 +52,8 @@ impl SshKexInit {
     pub const TRUNC_CIPHER_S2C: u8 = 1 << 2;
     pub const TRUNC_MAC_C2S: u8 = 1 << 3;
     pub const TRUNC_MAC_S2C: u8 = 1 << 4;
+    pub const TRUNC_COMPRESSION_C2S: u8 = 1 << 5;
+    pub const TRUNC_COMPRESSION_S2C: u8 = 1 << 6;
 
     pub const fn is_truncated(&self, flag: u8) -> bool {
         (self.truncated_fields & flag) != 0
@@ -76,6 +80,8 @@ pub struct SshNegotiated {
 #[derive(Debug, Clone)]
 pub struct SshInfo {
     pub version: Option<SshVersion>,
+    /// Banner orientation after resolving the TCP initiator or KEXINIT roles.
+    pub local_is_client: Option<bool>,
     pub client_software: Option<String>,
     pub server_software: Option<String>,
     pub connection_state: SshConnectionState,
@@ -94,6 +100,7 @@ impl Default for SshInfo {
     fn default() -> Self {
         Self {
             version: None,
+            local_is_client: None,
             client_software: None,
             server_software: None,
             connection_state: SshConnectionState::Banner,
