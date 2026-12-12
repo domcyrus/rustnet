@@ -252,7 +252,7 @@ pub(super) struct MapReader;
 
 impl MapReader {
     pub(super) fn lookup_connection(
-        map: &libbpf_rs::Map,
+        map: &libbpf_rs::MapHandle,
         key: ConnKey,
     ) -> Result<Option<ProcessInfo>> {
         let key_bytes = key.as_bytes();
@@ -271,7 +271,7 @@ impl MapReader {
     }
 
     pub(super) fn cleanup_stale_entries(
-        map: &libbpf_rs::Map,
+        map: &libbpf_rs::MapHandle,
         stale_threshold_ns: u64,
     ) -> Result<u32> {
         let current_time_ns = monotonic_time_ns()?;
@@ -308,7 +308,10 @@ impl MapReader {
         Ok(cleanup_count)
     }
 
-    pub(super) fn debug_lookup_miss(map: &libbpf_rs::Map, lookup_key: &ConnKey) -> Result<()> {
+    pub(super) fn debug_lookup_miss(
+        map: &libbpf_rs::MapHandle,
+        lookup_key: &ConnKey,
+    ) -> Result<()> {
         log::debug!(
             "eBPF map miss: key={:02x?}, source={:08x}, destination={:08x}, sport={}, dport={}, proto={}, family={}",
             lookup_key.as_bytes(),

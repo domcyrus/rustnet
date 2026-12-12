@@ -49,10 +49,12 @@ use crate::network::merge::{
 use crate::network::neighbors::{NeighborCache, NeighborChange, NeighborEntry};
 use crate::network::parser::ParsedPacket;
 use crate::network::time_window::TimeWindow;
+#[cfg(test)]
+use crate::network::types::NetworkEventCounts;
 use crate::network::types::{
     ApplicationProtocol, AttributionSource, Connection, ConnectionKey, ConnectionObservation,
-    NetworkEventCounts, NetworkEventHistory, NetworkEventKind, NetworkEventSnapshot, Protocol,
-    ProtocolState, QuicPacketType, RequestHealthEvents, RttTracker,
+    NetworkEventHistory, NetworkEventKind, NetworkEventSnapshot, Protocol, ProtocolState,
+    QuicPacketType, RequestHealthEvents, RttTracker,
 };
 use dashmap::DashMap;
 use rustc_hash::FxBuildHasher;
@@ -1268,7 +1270,8 @@ impl ConnectionTracker {
 
     /// Packet observations since startup or the last clear, independent of
     /// active/historic connection retention and frontend display filters.
-    pub fn network_event_counts(&self) -> NetworkEventCounts {
+    #[cfg(test)]
+    pub(crate) fn network_event_counts(&self) -> NetworkEventCounts {
         self.network_event_snapshot(SystemTime::now(), TimeWindow::SinceStartup)
             .total
     }

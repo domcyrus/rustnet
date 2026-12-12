@@ -95,7 +95,7 @@ toml = "1.1"
 # which is the only place they are used. They are re-exported transitively
 # through the `crate::network` facade in src/network/mod.rs.
 
-# procfs + libbpf-rs moved to the rustnet-host crate (process attribution);
+# libbpf-rs moved to the rustnet-host crate (process attribution);
 # landlock + caps moved to the rustnet-sandbox crate (sandboxing).
 
 [target.'cfg(windows)'.dependencies]
