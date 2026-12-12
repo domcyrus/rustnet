@@ -308,7 +308,7 @@ fn endpoint_display(
 /// ("host…:443"); raw addresses only ellipsize as a last resort at
 /// very narrow widths. Broadcast/multicast endpoints render as labels
 /// and skip hostname resolution.
-fn remote_display(
+pub(in crate::ui) fn remote_display(
     conn: &Connection,
     ui_state: &UiState,
     dns_resolver: Option<&DnsResolver>,

@@ -17,7 +17,7 @@ expression: output
     │   Ctrl+B/F      Move by one page                                                       ▐ │    
     │                                                                                        ▐ │    
     │ ▎ Overview Actions                                                                     ▐ │    
-    │   i               Show or hide System sidebar on wide terminals                        ▐ │    
+    │   i               Show or hide System sidebar on wide terminals                          │    
     │   Enter           Open the selected connection in Details                                │    
     │   /               Enter filter mode                                                      │    
     │   Esc             Clear the active filter                                                │    
