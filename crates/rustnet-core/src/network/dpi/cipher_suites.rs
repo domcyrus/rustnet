@@ -46,6 +46,13 @@ pub struct CipherSuiteAssessment {
     pub reason: Option<&'static str>,
 }
 
+impl CipherSuiteAssessment {
+    /// RFC 9150 TLS 1.3 suites authenticate records without encrypting them.
+    pub const fn is_integrity_only(self) -> bool {
+        matches!(self.code, 0xc0b4 | 0xc0b5)
+    }
+}
+
 const F_NONE: u8 = 0;
 const F_PFS: u8 = 1 << 0;
 const F_AEAD: u8 = 1 << 1;
@@ -108,6 +115,20 @@ pub const fn assess_cipher_suite(code: u16) -> CipherSuiteAssessment {
             G::Weak,
             Some("truncated 64-bit AEAD tag (CCM_8)"),
         ),
+
+        0xc0b4 | 0xc0b5 => CipherSuiteAssessment {
+            is_aead: false,
+            ..tls13_entry(
+                code,
+                if code == 0xc0b4 {
+                    "TLS_SHA256_SHA256"
+                } else {
+                    "TLS_SHA384_SHA384"
+                },
+                G::Broken,
+                Some("integrity only, no confidentiality (RFC 9150)"),
+            )
+        },
 
         // --- TLS 1.2 ECDHE + AEAD (Recommended) ---
         0xc02b => entry(
@@ -947,6 +968,351 @@ pub const fn assess_cipher_suite(code: u16) -> CipherSuiteAssessment {
             Some("NULL encryption (unencrypted)"),
         ),
 
+        // Additional legacy IANA suites, including PSK, Kerberos, SRP and anonymous DH.
+        0x000b => entry(
+            code,
+            "TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x000c => entry(
+            code,
+            "TLS_DH_DSS_WITH_DES_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("single DES"),
+        ),
+        0x000e => entry(
+            code,
+            "TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x000f => entry(
+            code,
+            "TLS_DH_RSA_WITH_DES_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("single DES"),
+        ),
+        0x0011 => entry(
+            code,
+            "TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA",
+            G::Broken,
+            F_PFS | F_CBC | F_SHA1,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x0012 => entry(
+            code,
+            "TLS_DHE_DSS_WITH_DES_CBC_SHA",
+            G::Broken,
+            F_PFS | F_CBC | F_SHA1,
+            Some("single DES"),
+        ),
+        0x0017 => entry(
+            code,
+            "TLS_DH_anon_EXPORT_WITH_RC4_40_MD5",
+            G::Broken,
+            F_NONE,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0x0019 => entry(
+            code,
+            "TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0x001a => entry(
+            code,
+            "TLS_DH_anon_WITH_DES_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0x001e => entry(
+            code,
+            "TLS_KRB5_WITH_DES_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("single DES"),
+        ),
+        0x001f => entry(
+            code,
+            "TLS_KRB5_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0x0020 => entry(
+            code,
+            "TLS_KRB5_WITH_RC4_128_SHA",
+            G::Broken,
+            F_SHA1,
+            Some("RC4 stream cipher"),
+        ),
+        0x0021 => entry(
+            code,
+            "TLS_KRB5_WITH_IDEA_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("IDEA 64-bit block cipher"),
+        ),
+        0x0022 => entry(
+            code,
+            "TLS_KRB5_WITH_DES_CBC_MD5",
+            G::Broken,
+            F_CBC,
+            Some("single DES"),
+        ),
+        0x0023 => entry(
+            code,
+            "TLS_KRB5_WITH_3DES_EDE_CBC_MD5",
+            G::Broken,
+            F_CBC,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0x0024 => entry(
+            code,
+            "TLS_KRB5_WITH_RC4_128_MD5",
+            G::Broken,
+            F_NONE,
+            Some("RC4 stream cipher"),
+        ),
+        0x0025 => entry(
+            code,
+            "TLS_KRB5_WITH_IDEA_CBC_MD5",
+            G::Broken,
+            F_CBC,
+            Some("IDEA 64-bit block cipher"),
+        ),
+        0x0026 => entry(
+            code,
+            "TLS_KRB5_EXPORT_WITH_DES_CBC_40_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x0027 => entry(
+            code,
+            "TLS_KRB5_EXPORT_WITH_RC2_CBC_40_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x0028 => entry(
+            code,
+            "TLS_KRB5_EXPORT_WITH_RC4_40_SHA",
+            G::Broken,
+            F_SHA1,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x0029 => entry(
+            code,
+            "TLS_KRB5_EXPORT_WITH_DES_CBC_40_MD5",
+            G::Broken,
+            F_CBC,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x002a => entry(
+            code,
+            "TLS_KRB5_EXPORT_WITH_RC2_CBC_40_MD5",
+            G::Broken,
+            F_CBC,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x002b => entry(
+            code,
+            "TLS_KRB5_EXPORT_WITH_RC4_40_MD5",
+            G::Broken,
+            F_NONE,
+            Some("EXPORT-grade cipher"),
+        ),
+        0x0046 => entry(
+            code,
+            "TLS_DH_anon_WITH_CAMELLIA_128_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0x0089 => entry(
+            code,
+            "TLS_DH_anon_WITH_CAMELLIA_256_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0x008a => entry(
+            code,
+            "TLS_PSK_WITH_RC4_128_SHA",
+            G::Broken,
+            F_SHA1,
+            Some("RC4 stream cipher"),
+        ),
+        0x008b => entry(
+            code,
+            "TLS_PSK_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0x008e => entry(
+            code,
+            "TLS_DHE_PSK_WITH_RC4_128_SHA",
+            G::Broken,
+            F_PFS | F_SHA1,
+            Some("RC4 stream cipher"),
+        ),
+        0x008f => entry(
+            code,
+            "TLS_DHE_PSK_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_PFS | F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0x0092 => entry(
+            code,
+            "TLS_RSA_PSK_WITH_RC4_128_SHA",
+            G::Broken,
+            F_SHA1,
+            Some("RC4 stream cipher"),
+        ),
+        0x0093 => entry(
+            code,
+            "TLS_RSA_PSK_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0x009b => entry(
+            code,
+            "TLS_DH_anon_WITH_SEED_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0x00bf => entry(
+            code,
+            "TLS_DH_anon_WITH_CAMELLIA_128_CBC_SHA256",
+            G::Broken,
+            F_CBC,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0x00c5 => entry(
+            code,
+            "TLS_DH_anon_WITH_CAMELLIA_256_CBC_SHA256",
+            G::Broken,
+            F_CBC,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0xc002 => entry(
+            code,
+            "TLS_ECDH_ECDSA_WITH_RC4_128_SHA",
+            G::Broken,
+            F_SHA1,
+            Some("RC4 stream cipher"),
+        ),
+        0xc003 => entry(
+            code,
+            "TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0xc00c => entry(
+            code,
+            "TLS_ECDH_RSA_WITH_RC4_128_SHA",
+            G::Broken,
+            F_SHA1,
+            Some("RC4 stream cipher"),
+        ),
+        0xc00d => entry(
+            code,
+            "TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0xc01a => entry(
+            code,
+            "TLS_SRP_SHA_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_PFS | F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0xc01b => entry(
+            code,
+            "TLS_SRP_SHA_RSA_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_PFS | F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0xc01c => entry(
+            code,
+            "TLS_SRP_SHA_DSS_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_PFS | F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0xc033 => entry(
+            code,
+            "TLS_ECDHE_PSK_WITH_RC4_128_SHA",
+            G::Broken,
+            F_PFS | F_SHA1,
+            Some("RC4 stream cipher"),
+        ),
+        0xc034 => entry(
+            code,
+            "TLS_ECDHE_PSK_WITH_3DES_EDE_CBC_SHA",
+            G::Broken,
+            F_PFS | F_CBC | F_SHA1,
+            Some("3DES 64-bit block cipher"),
+        ),
+        0xc046 => entry(
+            code,
+            "TLS_DH_anon_WITH_ARIA_128_CBC_SHA256",
+            G::Broken,
+            F_CBC,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0xc047 => entry(
+            code,
+            "TLS_DH_anon_WITH_ARIA_256_CBC_SHA384",
+            G::Broken,
+            F_CBC,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0xc05a => entry(
+            code,
+            "TLS_DH_anon_WITH_ARIA_128_GCM_SHA256",
+            G::Broken,
+            F_AEAD,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0xc05b => entry(
+            code,
+            "TLS_DH_anon_WITH_ARIA_256_GCM_SHA384",
+            G::Broken,
+            F_AEAD,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0xc084 => entry(
+            code,
+            "TLS_DH_anon_WITH_CAMELLIA_128_GCM_SHA256",
+            G::Broken,
+            F_AEAD,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+        0xc085 => entry(
+            code,
+            "TLS_DH_anon_WITH_CAMELLIA_256_GCM_SHA384",
+            G::Broken,
+            F_AEAD,
+            Some("anonymous key exchange (no authentication)"),
+        ),
+
         _ => CipherSuiteAssessment {
             code,
             name: None,
@@ -1088,6 +1454,21 @@ pub fn format_named_group(code: u16, negotiated: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_registry_entries_are_never_silently_unknown() {
+        // Pinned subset of the IANA TLS Cipher Suites registry, 2026-12-12.
+        for line in include_str!("testdata/legacy_suites.csv").lines() {
+            let (code, name) = line.split_once(',').unwrap();
+            let entry = assess_cipher_suite(u16::from_str_radix(code, 16).unwrap());
+            assert_eq!(entry.name, Some(name));
+            assert_eq!(entry.grade, CryptoGrade::Broken, "{name}");
+            assert!(entry.reason.is_some());
+            assert_eq!(entry.is_cbc, name.contains("_CBC_"));
+            assert_eq!(entry.is_aead, name.contains("_GCM_"));
+            assert_eq!(entry.uses_sha1, name.ends_with("_SHA"));
+        }
+    }
 
     #[test]
     fn test_tls13_cipher_suites() {

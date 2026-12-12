@@ -10,8 +10,8 @@ use crate::network::dpi::{
 use crate::network::parser::{ParsedPacket, SynWindowScale, TcpFlags, TcpHeaderInfo};
 use crate::network::types::{
     ApplicationProtocol, Connection, DnsInfo, DpiInfo, FtpInfo, HttpInfo, MqttInfo, NetBiosInfo,
-    ProtocolState, QuicConnectionState, QuicInfo, SnmpInfo, SnmpV3SecurityLevel, SshInfo,
-    SshKexInit, TcpState, TlsInfo,
+    ProtocolState, QuicConnectionState, QuicInfo, SnmpInfo, SnmpV3SecurityLevel, SshInfo, TcpState,
+    TlsInfo,
 };
 
 /// Upper bound on DNS response IPs accumulated per connection across packets.
@@ -605,9 +605,11 @@ fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult) {
     match &mut conn.dpi_info {
         None => {
             // No existing DPI info, use the new one
-            conn.dpi_info = Some(DpiInfo {
-                application: dpi_result.application.clone(),
-            });
+            let mut application = dpi_result.application.clone();
+            if let ApplicationProtocol::Ssh(info) = &mut application {
+                orient_ssh_banners(info, connection_direction, local_port, remote_port);
+            }
+            conn.dpi_info = Some(DpiInfo { application });
 
             debug!(
                 "Added DPI info to connection: {} - {}",
@@ -758,11 +760,13 @@ pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -
         updated = true;
     }
 
-    // Negotiated ServerHello version overrides an offered ClientHello or
-    // record-layer version; otherwise first-wins.
+    // A complete TLS 1.3 offer may follow a partial record-layer hint.
+    // Neither may replace the actual server selection.
     if let Some(src_version) = src_tls.version {
         let promote_version = dst_tls.version.is_none()
-            || (src_tls.version_from_server && !dst_tls.version_from_server);
+            || (!dst_tls.version_from_server
+                && (src_tls.version_from_server
+                    || (src_tls.client_offered_tls13 && !dst_tls.client_offered_tls13)));
         if promote_version
             && (dst_tls.version != Some(src_version)
                 || dst_tls.version_from_server != src_tls.version_from_server)
@@ -772,7 +776,12 @@ pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -
             updated = true;
         }
     }
-    if dst_tls.alpn.is_empty() && !src_tls.alpn.is_empty() {
+    if !src_tls.alpn.is_empty()
+        && (dst_tls.alpn.is_empty()
+            || (dst_tls.alpn.iter().any(|v| is_partial_sni(v))
+                && !src_tls.alpn.iter().any(|v| is_partial_sni(v)))
+            || (src_tls.alpn.len() > dst_tls.alpn.len() && src_tls.alpn.starts_with(&dst_tls.alpn)))
+    {
         dst_tls.alpn.clone_from(&src_tls.alpn);
         updated = true;
     }
@@ -1037,38 +1046,42 @@ fn merge_netbios_info(old_info: &mut NetBiosInfo, new_info: &NetBiosInfo) {
     overwrite_if_present(&mut old_info.response_status, &new_info.response_status);
 }
 
-/// Resolve `(client, server)` SSH KEXINIT roles independently of local packet
-/// direction: prefer explicit RFC 8308 / OpenSSH pseudo-algorithms on either
-/// side, fall back to TCP handshake direction (`connection_direction`), then
-/// well-known port 22. Returns `None` if roles contradict or cannot be proved.
-fn resolve_ssh_kexinit_roles<'a>(
-    outgoing: &'a SshKexInit,
-    incoming: &'a SshKexInit,
+/// Apply the same role evidence to both banners and algorithm preferences.
+/// Packet decoders initially put the local banner in the client slot. A
+/// KEXINIT marker may later correct a port-based guess, even without a SYN.
+fn orient_ssh_banners(
+    info: &mut SshInfo,
     connection_direction: Option<bool>,
     local_port: u16,
     remote_port: u16,
-) -> Option<(&'a SshKexInit, &'a SshKexInit)> {
-    let outgoing_is_client = match (outgoing.explicit_is_client, incoming.explicit_is_client) {
-        (Some(true), Some(true)) | (Some(false), Some(false)) => return None,
+) -> Option<bool> {
+    let outgoing = info
+        .outgoing_kexinit
+        .as_ref()
+        .and_then(|k| k.explicit_is_client);
+    let incoming = info
+        .incoming_kexinit
+        .as_ref()
+        .and_then(|k| k.explicit_is_client);
+    let local_is_client = match (outgoing, incoming) {
+        (Some(o), Some(i)) if o == i => return None,
         (Some(o), _) => o,
-        (None, Some(i)) => !i,
-        (None, None) => {
-            if let Some(local_initiated) = connection_direction {
-                local_initiated
-            } else if remote_port == 22 && local_port != 22 {
-                true
-            } else if local_port == 22 && remote_port != 22 {
-                false
-            } else {
-                return None;
-            }
-        }
+        (_, Some(i)) => !i,
+        _ => info
+            .local_is_client
+            .or(connection_direction)
+            .or(match (local_port, remote_port) {
+                (22, 22) => None,
+                (_, 22) => Some(true),
+                (22, _) => Some(false),
+                _ => None,
+            })?,
     };
-    Some(if outgoing_is_client {
-        (outgoing, incoming)
-    } else {
-        (incoming, outgoing)
-    })
+    if info.local_is_client.unwrap_or(true) != local_is_client {
+        std::mem::swap(&mut info.client_software, &mut info.server_software);
+    }
+    info.local_is_client = Some(local_is_client);
+    Some(local_is_client)
 }
 
 /// Merge SSH information
@@ -1080,8 +1093,14 @@ fn merge_ssh_info(
     remote_port: u16,
 ) {
     set_if_absent(&mut old_info.version, &new_info.version);
-    set_if_absent(&mut old_info.client_software, &new_info.client_software);
-    set_if_absent(&mut old_info.server_software, &new_info.server_software);
+    let (client, server) =
+        if old_info.local_is_client.unwrap_or(true) == new_info.local_is_client.unwrap_or(true) {
+            (&new_info.client_software, &new_info.server_software)
+        } else {
+            (&new_info.server_software, &new_info.client_software)
+        };
+    set_if_absent(&mut old_info.client_software, client);
+    set_if_absent(&mut old_info.server_software, server);
 
     // Update connection state to the more advanced state
     use crate::network::types::SshConnectionState;
@@ -1134,19 +1153,20 @@ fn merge_ssh_info(
                     .incoming_kexinit
                     .clone_from(&new_info.incoming_kexinit);
             }
+            let local_is_client =
+                orient_ssh_banners(old_info, connection_direction, local_port, remote_port);
             if let (Some(outgoing), Some(incoming)) =
                 (&old_info.outgoing_kexinit, &old_info.incoming_kexinit)
             {
-                if let Some((client, server)) = resolve_ssh_kexinit_roles(
-                    outgoing,
-                    incoming,
-                    connection_direction,
-                    local_port,
-                    remote_port,
-                ) && let Some(negotiated) = negotiate_ssh_kexinit(client, server)
-                {
-                    old_info.negotiated = Some(Box::new(negotiated));
-                }
+                old_info.negotiated = local_is_client
+                    .and_then(|local| {
+                        if local {
+                            negotiate_ssh_kexinit(outgoing, incoming)
+                        } else {
+                            negotiate_ssh_kexinit(incoming, outgoing)
+                        }
+                    })
+                    .map(Box::new);
                 old_info.outgoing_kexinit = None;
                 old_info.incoming_kexinit = None;
             }
@@ -1161,7 +1181,6 @@ fn merge_ssh_info(
 /// while preserving any observed non-discovery plaintext exchange so a later
 /// `authPriv` packet on the same flow never suppresses observed plaintext.
 fn merge_snmp_info(old_info: &mut SnmpInfo, new_info: &SnmpInfo) {
-    set_if_absent(&mut old_info.community, &new_info.community);
     old_info.pdu_type = new_info.pdu_type;
 
     let rank = |level: Option<SnmpV3SecurityLevel>, discovery: bool| -> u8 {
@@ -1215,6 +1234,9 @@ fn merge_mqtt_info(old_info: &mut MqttInfo, new_info: &MqttInfo) {
 fn update_connection_rates(conn: &mut Connection) {
     conn.update_rates();
 }
+
+#[cfg(test)]
+mod crypto_review;
 
 #[cfg(test)]
 mod tests {
@@ -1621,6 +1643,8 @@ mod tests {
                 has_strict_kex_c: true,
                 has_strict_kex_s: false,
                 explicit_is_client: Some(true),
+                compression_c2s: vec!["none".into()],
+                compression_s2c: vec!["none".into()],
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
@@ -1636,6 +1660,8 @@ mod tests {
                 has_strict_kex_c: false,
                 has_strict_kex_s: true,
                 explicit_is_client: Some(false),
+                compression_c2s: vec!["none".into()],
+                compression_s2c: vec!["none".into()],
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
@@ -1668,6 +1694,8 @@ mod tests {
                 has_strict_kex_c: false,
                 has_strict_kex_s: false,
                 explicit_is_client: None,
+                compression_c2s: vec!["none".into()],
+                compression_s2c: vec!["none".into()],
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
@@ -1689,6 +1717,8 @@ mod tests {
                 has_strict_kex_c: false,
                 has_strict_kex_s: true,
                 explicit_is_client: Some(false),
+                compression_c2s: vec!["none".into()],
+                compression_s2c: vec!["none".into()],
                 truncated_fields: 0,
             })),
             ..SshInfo::default()

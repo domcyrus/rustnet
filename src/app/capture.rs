@@ -192,6 +192,7 @@ impl<T> OrderedBatchReceiver<T> {
 /// unwinds, preventing one failed commit from permanently blocking shutdown.
 #[derive(Default)]
 struct OrderedBatchCommitter {
+    tls_hellos: crate::network::dpi::TlsHelloReassembler,
     state: Mutex<OrderedCommitState>,
     turn_changed: Condvar,
 }
@@ -902,6 +903,7 @@ impl App {
                     match wait_for_linktype(&linktype_storage, &capture_status, &should_stop) {
                         LinktypeWait::Ready(linktype) => {
                             let mut parser = PacketParser::with_config(parser_config.clone())
+                                .defer_tls_reassembly()
                                 .with_linktype(linktype);
                             if let Some(ref oui) = oui_lookup {
                                 parser = parser.with_oui_lookup(Arc::clone(oui));
@@ -979,7 +981,18 @@ impl App {
                     // Both worker modes share the exact tracker/export path.
                     let mut accounting = capture_accounting.then(CaptureAccounting::default);
                     let mut commit_packet =
-                        |packet: &mut CapturedPacket, parsed: Option<&ParsedPacket>| {
+                        |packet: &mut CapturedPacket, parsed: Option<&mut ParsedPacket>| {
+                            // Keep reassembled DPI under the same panic isolation as
+                            // per-packet parsing, even when a different worker saw the prefix.
+                            let parsed = parsed.map(|parsed| {
+                                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    batch_committer.tls_hellos.observe(&packet.data, parsed);
+                                })).is_err() {
+                                    warn!("pcap_rx_{id}: TLS reassembly panicked, dropping DPI metadata");
+                                    parsed.dpi_result = None;
+                                }
+                                &*parsed
+                            });
                             let packet_timestamp = packet.timestamp;
                             let key = parsed.and_then(|parsed| {
                                 let (outcome, attributed) = update_connection(
@@ -1038,8 +1051,8 @@ impl App {
                         commit_ticket.commit(|| {
                             let mut parsed_count = 0;
                             for mut packet in batches.into_iter().flatten().flatten() {
-                                let parsed = parse_packet(&packet);
-                                parsed_count += commit_packet(&mut packet, parsed.as_ref());
+                                let mut parsed = parse_packet(&packet);
+                                parsed_count += commit_packet(&mut packet, parsed.as_mut());
                             }
                             parsed_count
                         })
@@ -1053,7 +1066,7 @@ impl App {
                         commit_ticket.commit(|| {
                             let mut parsed_count = 0;
                             for (packet, parsed) in &mut parsed_batch {
-                                parsed_count += commit_packet(packet, parsed.as_ref());
+                                parsed_count += commit_packet(packet, parsed.as_mut());
                             }
                             parsed_count
                         })

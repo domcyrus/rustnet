@@ -5561,6 +5561,7 @@ fn dpi_variants_full() -> Vec<crate::network::types::ApplicationProtocol> {
 
     let tls_info = TlsInfo {
         version: Some(TlsVersion::Tls13),
+        version_from_server: true,
         sni: Some("github.com".to_string()),
         alpn: vec!["h2".to_string(), "http/1.1".to_string()],
         cipher_suite: Some(0x1301),
