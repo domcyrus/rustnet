@@ -1,0 +1,18 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: output
+---
+ rustnet  1 Overview 2 Details 3 Activity 4 Graph 5 Health & Host         ● eth0
+───────────────────────────────━━━━━━━━━━───────────────────────────────────────
+Applications   Capture                                                          
+━━━━━━━━━━━━────────────────────────────────────────────────────────────────────
+TX    2.88 MiB/s   RX    1.70 MiB/s                                             
+Coverage 60s: TX 73.1%  RX 91.8%                                                
+▎ Applications · Both · Retained TX ↓ ─────────────────────────────────── 1-4/4 
+  Application       RX/s    ← max 2.4Mi →     TX/s TX 60s% Retained TX   Conns  
+▌ firefox          1.4Mi ···▐▓▓▒░░│░░░▒▒▓▓██ 2.4Mi   81.7%    4.78 MiB     1/1  
+  sshd             244Ki ········█│██······· 488Ki   17.7%    1.04 MiB     1/1  
+  systemd-resolved  31Ki ········▕│▏········  16Ki    0.5%   32.42 KiB     1/1  
+  curl                 - ·········│·········     -    0.0%         0 B     1/1  
+                                                                                
+ v/V section  j/k select  enter details  d tx/rx   m both        h help  q quit

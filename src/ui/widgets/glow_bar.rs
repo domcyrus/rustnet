@@ -124,6 +124,44 @@ impl BarAnimations {
     ) -> Vec<Span<'static>> {
         themed_spans(self.fraction(key.into(), fraction, width), width, color)
     }
+
+    /// Two equal tracks sharing a zero line. Unicode has right-aligned
+    /// eighth and half blocks, so use the same precision on both sides.
+    pub(crate) fn mirrored_rates(
+        &self,
+        key: &str,
+        rx: f64,
+        tx: f64,
+        half: usize,
+    ) -> Vec<Span<'static>> {
+        let side = |name: &str, target: f64, color: Color, tips: [&'static str; 2]| {
+            let cells = self.fraction(format!("{key}/{name}"), target, half) * half as f64;
+            let mut whole = cells.floor() as usize;
+            let tip = match (cells.fract() * 8.0).round() as usize {
+                // Distinguish a trickle from zero even next to a large transfer.
+                0 if whole == 0 && cells > 0.0 => Some(tips[0]),
+                0 => None,
+                1..=2 => Some(tips[0]),
+                3..=5 => Some(tips[1]),
+                _ => {
+                    whole += 1;
+                    None
+                }
+            };
+            render(
+                whole,
+                tip,
+                half,
+                |t| theme::bar_tint(color, t),
+                !matches!(color, Color::Rgb(..)),
+            )
+        };
+        let mut spans = side("rx", rx, theme::rx(), ["▕", "▐"]);
+        spans.reverse();
+        spans.push(Span::styled("│", theme::fg(theme::muted())));
+        spans.extend(side("tx", tx, theme::tx(), ["▏", "▌"]));
+        spans
+    }
 }
 
 /// Partial-cell tip glyphs; index i renders (i + 1)/8 of a cell.
@@ -162,20 +200,20 @@ fn fractional_spans(
         whole = width;
         tip_eighths = 0;
     }
-    render(whole, tip_eighths, width, ramp, textured)
+    let tip = (tip_eighths > 0).then(|| EIGHTHS[tip_eighths - 1]);
+    render(whole, tip, width, ramp, textured)
 }
 
-/// `whole` full cells, then an optional eighth-block tip (`tip_eighths` in
-/// 1..=7), then the track. The gradient walks every lit cell including the
-/// tip, where it reaches the semantic colour token.
+/// `whole` full cells, then an optional partial block, then the track.
+/// The gradient reaches the semantic colour token at the last lit cell.
 fn render(
     whole: usize,
-    tip_eighths: usize,
+    tip: Option<&'static str>,
     width: usize,
     ramp: impl Fn(f64) -> Color,
     textured: bool,
 ) -> Vec<Span<'static>> {
-    let lit = whole + usize::from(tip_eighths > 0);
+    let lit = whole + usize::from(tip.is_some());
     let color_at = |i: usize| {
         let t = if lit > 1 {
             i as f64 / (lit - 1) as f64
@@ -198,11 +236,8 @@ fn render(
         };
         spans.push(Span::styled(glyph, theme::fg(color_at(i))));
     }
-    if tip_eighths > 0 {
-        spans.push(Span::styled(
-            EIGHTHS[tip_eighths - 1],
-            theme::fg(color_at(whole)),
-        ));
+    if let Some(tip) = tip {
+        spans.push(Span::styled(tip, theme::fg(color_at(whole))));
     }
     if width > lit {
         // faint(): a neutral dim tier on every preset. border() would leak
@@ -220,6 +255,28 @@ mod tests {
     use super::*;
     use crate::ui::test_support::spans_text;
     use ratatui::style::Color;
+
+    #[test]
+    fn mirrored_bars_grow_outward_from_a_fixed_axis() {
+        let animation = BarAnimations::default();
+        for (i, (rx, tx, expected)) in [
+            (0.0, 0.0, "···│···"),
+            (1.0, 0.0, "███│···"),
+            (0.0, 1.0, "···│███"),
+            (0.5, 0.5, "·▐█│█▌·"),
+            (0.05, 0.05, "··▕│▏··"),
+            (0.001, 0.001, "··▕│▏··"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let spans = animation.mirrored_rates(&i.to_string(), rx, tx, 3);
+            assert_eq!(spans_text(&spans), expected);
+        }
+        let full = animation.mirrored_rates("full", 1.0, 1.0, 8);
+        assert_eq!(full.first().unwrap().style, theme::fg(theme::rx()));
+        assert_eq!(full.last().unwrap().style, theme::fg(theme::tx()));
+    }
 
     #[test]
     fn transitions_retarget_from_the_displayed_value_and_settle() {
