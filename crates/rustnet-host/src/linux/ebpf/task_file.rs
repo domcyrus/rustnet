@@ -4,34 +4,30 @@ use super::{TASK_COMM_LEN, decode_comm};
 use crate::SocketOwner;
 use crate::linux::process::StartupSocketOwners;
 use anyhow::{Context, Result, ensure};
-use libbpf_rs::skel::{OpenSkel, SkelBuilder};
-use libbpf_rs::{Iter, IterOpts};
+use libbpf_rs::{Iter, IterOpts, ObjectBuilder, OpenObject};
 use std::io::Read;
-
-mod socket_tracker_task_file {
-    include!(concat!(
-        env!("OUT_DIR"),
-        "/socket_tracker_task_file.skel.rs"
-    ));
-}
-
-use socket_tracker_task_file::*;
 
 const OWNER_RECORD_SIZE: usize = 32;
 const READ_BUFFER_SIZE: usize = 64 * 1024;
 
+fn open_task_file() -> Result<OpenObject> {
+    ObjectBuilder::default()
+        .name("socket_tracker_task_file_bpf")?
+        .open_memory(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/socket_tracker_task_file.bpf.o"
+        )))
+        .context("open task-file iterator BPF object")
+}
+
 pub(in crate::linux) fn snapshot_task_file_owners() -> Result<StartupSocketOwners> {
-    let skel_builder = SocketTrackerTaskFileSkelBuilder::default();
-    let mut open_object = Box::new(std::mem::MaybeUninit::uninit());
-    let open_skel = skel_builder
-        .open(&mut open_object)
-        .context("open task-file iterator skeleton")?;
-    let skel = open_skel
+    let object = open_task_file()?
         .load()
         .context("load task-file iterator BPF object")?;
-    let link = skel
-        .progs
-        .snapshot_task_file_owners
+    let link = object
+        .progs_mut()
+        .find(|program| program.name() == "snapshot_task_file_owners")
+        .context("missing task-file iterator program")?
         .attach_iter_with_opts(IterOpts::None)
         .context("attach task-file iterator")?;
     let mut iter = Iter::new(&link).context("create task-file iterator reader")?;
@@ -97,6 +93,17 @@ mod tests {
     use std::io::Cursor;
     use std::net::TcpListener;
     use std::os::fd::AsRawFd;
+
+    #[test]
+    fn embedded_task_file_object_has_the_expected_iterator() {
+        let object = open_task_file().unwrap();
+        let mut programs = object.progs();
+        let program = programs.next().unwrap();
+        assert_eq!(program.name(), "snapshot_task_file_owners");
+        assert_eq!(program.section(), "iter/task_file");
+        assert!(program.autoload());
+        assert!(programs.next().is_none());
+    }
 
     fn record(inode: u64, tgid: u32, uid: u32, comm: &str) -> [u8; OWNER_RECORD_SIZE] {
         let mut bytes = [0_u8; OWNER_RECORD_SIZE];

@@ -5,22 +5,11 @@ use libbpf_rs::btf::{
     Btf, BtfKind, BtfType, HasSize, ReferencesType,
     types::{Func, FuncProto, Int, IntEncoding},
 };
-use libbpf_rs::skel::{OpenSkel, SkelBuilder};
+use libbpf_rs::{MapCore, MapHandle, ObjectBuilder, OpenObject};
 use log::{debug, info, warn};
 
 use super::maps_libbpf::{CONN_INFO_SIZE, CONN_KEY_SIZE};
 use crate::{AttributionBackend, AttributionCapabilities, DegradationReason};
-
-mod socket_tracker_fentry {
-    include!(concat!(env!("OUT_DIR"), "/socket_tracker_fentry.skel.rs"));
-}
-
-mod socket_tracker_kprobe {
-    include!(concat!(env!("OUT_DIR"), "/socket_tracker_kprobe.skel.rs"));
-}
-
-use socket_tracker_fentry::*;
-use socket_tracker_kprobe::*;
 
 pub(crate) const CORE_CAPABILITIES: AttributionCapabilities =
     AttributionCapabilities::from_bits_retain(
@@ -39,9 +28,17 @@ enum BackendSelection<T, E> {
 }
 
 /// Loaded eBPF backend. Each object owns a private socket map.
-pub(super) enum EbpfLoader {
-    Fentry(FentryLoader),
-    Kprobe(KprobeLoader),
+pub(super) struct EbpfLoader {
+    _links: Vec<libbpf_rs::Link>,
+    socket_map: MapHandle,
+    backend: AttributionBackend,
+    capabilities: AttributionCapabilities,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcceptSignature {
+    LegacyFourArguments,
+    ProtoAcceptArgument,
 }
 
 impl EbpfLoader {
@@ -78,8 +75,8 @@ impl EbpfLoader {
             Btf::from_vmlinux()
                 .map_err(anyhow::Error::from)
                 .context("load running kernel BTF"),
-            |kernel_btf| FentryLoader::load_program(kernel_btf).map(Self::Fentry),
-            |_| KprobeLoader::load_program().map(Self::Kprobe),
+            Self::load_fentry,
+            |_| Self::load_kprobe(),
         ) {
             BackendSelection::Selected {
                 loader,
@@ -133,25 +130,16 @@ impl EbpfLoader {
         }
     }
 
-    pub(super) fn socket_map(&self) -> &libbpf_rs::Map<'_> {
-        match self {
-            Self::Fentry(loader) => loader.socket_map(),
-            Self::Kprobe(loader) => loader.socket_map(),
-        }
+    pub(super) fn socket_map(&self) -> &MapHandle {
+        &self.socket_map
     }
 
     pub(super) fn backend(&self) -> AttributionBackend {
-        match self {
-            Self::Fentry(_) => AttributionBackend::EbpfFentry,
-            Self::Kprobe(_) => AttributionBackend::EbpfKprobe,
-        }
+        self.backend
     }
 
     pub(super) fn capabilities(&self) -> AttributionCapabilities {
-        match self {
-            Self::Fentry(loader) => loader.capabilities,
-            Self::Kprobe(loader) => loader.capabilities,
-        }
+        self.capabilities
     }
 
     #[cfg(test)]
@@ -160,28 +148,13 @@ impl EbpfLoader {
             AttributionBackend::EbpfFentry => {
                 let kernel_btf =
                     Btf::from_vmlinux().context("load running kernel BTF for fentry test")?;
-                FentryLoader::load_program(&kernel_btf).map(Self::Fentry)
+                Self::load_fentry(&kernel_btf)
             }
-            AttributionBackend::EbpfKprobe => KprobeLoader::load_program().map(Self::Kprobe),
+            AttributionBackend::EbpfKprobe => Self::load_kprobe(),
         }
     }
-}
 
-pub(super) struct FentryLoader {
-    skel: Box<SocketTrackerFentrySkel<'static>>,
-    _open_object: Box<std::mem::MaybeUninit<libbpf_rs::OpenObject>>,
-    _links: Vec<libbpf_rs::Link>,
-    capabilities: AttributionCapabilities,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AcceptSignature {
-    LegacyFourArguments,
-    ProtoAcceptArgument,
-}
-
-impl FentryLoader {
-    fn load_program(kernel_btf: &Btf<'_>) -> Result<Self> {
+    fn load_fentry(kernel_btf: &Btf<'_>) -> Result<Self> {
         let accept_signature = detect_accept_signature(kernel_btf)?;
         let ping_v4 = optional_sendmsg_compatibility(kernel_btf, "ping_v4_sendmsg");
         let ping_v6 = optional_sendmsg_compatibility(kernel_btf, "ping_v6_sendmsg");
@@ -193,205 +166,120 @@ impl FentryLoader {
         warn_if_optional_incompatible("ping_v4_sendmsg", ping_v4);
         warn_if_optional_incompatible("ping_v6_sendmsg", ping_v6);
 
-        let skel_builder = SocketTrackerFentrySkelBuilder::default();
-        let mut open_object = Box::new(std::mem::MaybeUninit::uninit());
-        let mut open_skel = skel_builder
-            .open(&mut open_object)
-            .context("open fentry skeleton")?;
-        validate_socket_map(&open_skel.maps.socket_map)?;
+        let object = open_fentry(
+            accept_signature,
+            ping_v4 == OptionalProgramCompatibility::Compatible,
+            ping_v6 == OptionalProgramCompatibility::Compatible,
+        )?;
+        Self::attach(object, AttributionBackend::EbpfFentry)
+    }
 
-        match accept_signature {
-            AcceptSignature::LegacyFourArguments => open_skel
-                .progs
-                .trace_tcp_accept_proto_arg
-                .set_autoload(false),
-            AcceptSignature::ProtoAcceptArgument => open_skel
-                .progs
-                .trace_tcp_accept_legacy_signature
-                .set_autoload(false),
-        }
-        if ping_v4 != OptionalProgramCompatibility::Compatible {
-            open_skel.progs.trace_ping_v4_sendmsg.set_autoload(false);
-        }
-        if ping_v6 != OptionalProgramCompatibility::Compatible {
-            open_skel.progs.trace_ping_v6_sendmsg.set_autoload(false);
-        }
+    fn load_kprobe() -> Result<Self> {
+        Self::attach(open_kprobe()?, AttributionBackend::EbpfKprobe)
+    }
 
-        let skel = open_skel.load().context("load fentry BPF object")?;
+    fn attach(object: OpenObject, backend: AttributionBackend) -> Result<Self> {
+        let map = object
+            .maps()
+            .find(|map| map.name() == "socket_map")
+            .context("BPF object missing socket_map")?;
+        validate_socket_map_layout(map.key_size(), map.value_size())?;
+
+        let object = object
+            .load()
+            .with_context(|| format!("load {backend} BPF object"))?;
+        // Links keep the attached programs alive. Own the map descriptor so
+        // lookups need neither the object nor a borrow into its map table.
+        let map = object
+            .maps()
+            .find(|map| map.name() == "socket_map")
+            .context("loaded BPF object missing socket_map")?;
+        let socket_map = MapHandle::try_from(&map)?;
         let mut links = Vec::with_capacity(7);
         let mut capabilities = AttributionCapabilities::empty();
-
-        macro_rules! attach_required {
-            ($program:expr, $name:literal, $capability:expr) => {{
-                let link = $program
-                    .attach()
-                    .with_context(|| format!("attach fentry/fexit {}", $name))?;
-                links.push(link);
-                capabilities.insert($capability);
-            }};
+        for program in object.progs_mut().filter(|program| program.autoload()) {
+            let section = program.section().to_string_lossy();
+            let capability = probe_capability(backend, program.name())?;
+            match program.attach() {
+                Ok(link) => {
+                    links.push(link);
+                    capabilities.insert(capability);
+                }
+                Err(error) if !capability.intersects(CORE_CAPABILITIES) => {
+                    warn!(
+                        "eBPF: optional probe {section} unavailable: {error}; continuing with partial coverage"
+                    );
+                }
+                Err(error) => return Err(error).with_context(|| format!("attach {section}")),
+            }
         }
-
-        attach_required!(
-            skel.progs.trace_tcp_connect,
-            "tcp_connect",
-            AttributionCapabilities::TCP_V4_CONNECT
+        ensure!(
+            capabilities.contains(CORE_CAPABILITIES),
+            "{backend} missing required socket probes"
         );
-        attach_required!(
-            skel.progs.trace_tcp_v6_connect,
-            "tcp_v6_connect",
-            AttributionCapabilities::TCP_V6_CONNECT
-        );
-        attach_required!(
-            skel.progs.trace_udp_sendmsg,
-            "udp_sendmsg",
-            AttributionCapabilities::UDP_V4_SEND
-        );
-        attach_required!(
-            skel.progs.trace_udp_v6_sendmsg,
-            "udpv6_sendmsg",
-            AttributionCapabilities::UDP_V6_SEND
-        );
-        match accept_signature {
-            AcceptSignature::LegacyFourArguments => attach_required!(
-                skel.progs.trace_tcp_accept_legacy_signature,
-                "inet_csk_accept (legacy signature)",
-                AttributionCapabilities::TCP_ACCEPT
-            ),
-            AcceptSignature::ProtoAcceptArgument => attach_required!(
-                skel.progs.trace_tcp_accept_proto_arg,
-                "inet_csk_accept (proto_accept_arg signature)",
-                AttributionCapabilities::TCP_ACCEPT
-            ),
-        }
-
-        if ping_v4 == OptionalProgramCompatibility::Compatible {
-            attach_optional(
-                skel.progs.trace_ping_v4_sendmsg.attach(),
-                "fentry/ping_v4_sendmsg",
-                AttributionCapabilities::ICMP_V4_SEND,
-                &mut links,
-                &mut capabilities,
-            );
-        }
-        if ping_v6 == OptionalProgramCompatibility::Compatible {
-            attach_optional(
-                skel.progs.trace_ping_v6_sendmsg.attach(),
-                "fentry/ping_v6_sendmsg",
-                AttributionCapabilities::ICMP_V6_SEND,
-                &mut links,
-                &mut capabilities,
-            );
-        }
-
-        debug_assert!(capabilities.contains(CORE_CAPABILITIES));
-
-        // SAFETY: The skeleton borrows from open_object. Both are stored in
-        // this loader, open_object has a stable Box address, and skel is
-        // declared first so it is dropped before open_object.
-        let skel_static: SocketTrackerFentrySkel<'static> = unsafe { std::mem::transmute(skel) };
-
         Ok(Self {
-            skel: Box::new(skel_static),
-            _open_object: open_object,
             _links: links,
+            socket_map,
+            backend,
             capabilities,
         })
     }
+}
 
-    fn socket_map(&self) -> &libbpf_rs::Map<'_> {
-        &self.skel.maps.socket_map
+fn open_fentry(accept: AcceptSignature, ping_v4: bool, ping_v6: bool) -> Result<OpenObject> {
+    let mut object = ObjectBuilder::default()
+        .name("socket_tracker_fentry_bpf")?
+        .open_memory(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/socket_tracker_fentry.bpf.o"
+        )))
+        .context("open fentry BPF object")?;
+    for mut program in object.progs_mut() {
+        let enabled = match program.name().to_str() {
+            Some("trace_tcp_accept_legacy_signature") => {
+                accept == AcceptSignature::LegacyFourArguments
+            }
+            Some("trace_tcp_accept_proto_arg") => accept == AcceptSignature::ProtoAcceptArgument,
+            Some("trace_ping_v4_sendmsg") => ping_v4,
+            Some("trace_ping_v6_sendmsg") => ping_v6,
+            _ => continue,
+        };
+        program.set_autoload(enabled);
     }
+    Ok(object)
 }
 
-pub(super) struct KprobeLoader {
-    skel: Box<SocketTrackerKprobeSkel<'static>>,
-    _open_object: Box<std::mem::MaybeUninit<libbpf_rs::OpenObject>>,
-    _links: Vec<libbpf_rs::Link>,
-    capabilities: AttributionCapabilities,
+fn open_kprobe() -> Result<OpenObject> {
+    ObjectBuilder::default()
+        .name("socket_tracker_kprobe_bpf")?
+        .open_memory(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/socket_tracker_kprobe.bpf.o"
+        )))
+        .context("open kprobe BPF object")
 }
 
-impl KprobeLoader {
-    fn load_program() -> Result<Self> {
-        debug!("eBPF kprobe: opening legacy skeleton");
-        let skel_builder = SocketTrackerKprobeSkelBuilder::default();
-        let mut open_object = Box::new(std::mem::MaybeUninit::uninit());
-        let open_skel = skel_builder
-            .open(&mut open_object)
-            .context("open kprobe skeleton")?;
-        validate_socket_map(&open_skel.maps.socket_map)?;
-        let skel = open_skel.load().context("load kprobe BPF object")?;
-
-        let mut links = Vec::with_capacity(6);
-        let mut capabilities = AttributionCapabilities::empty();
-
-        macro_rules! attach_required {
-            ($program:expr, $name:literal, $capability:expr) => {{
-                let link = $program
-                    .attach()
-                    .with_context(|| format!("attach legacy probe {}", $name))?;
-                links.push(link);
-                capabilities.insert($capability);
-            }};
+fn probe_capability(
+    backend: AttributionBackend,
+    name: &std::ffi::OsStr,
+) -> Result<AttributionCapabilities> {
+    use AttributionCapabilities as Caps;
+    Ok(match name.to_str() {
+        // tcp_connect is the common tail of both address families on the legacy backend.
+        Some("trace_tcp_connect") if backend == AttributionBackend::EbpfKprobe => {
+            Caps::TCP_V4_CONNECT | Caps::TCP_V6_CONNECT
         }
-
-        // tcp_connect is the common tail of both address families, so one
-        // probe covers IPv4, IPv6, and dual-stack connects.
-        attach_required!(
-            skel.progs.trace_tcp_connect,
-            "kprobe/tcp_connect",
-            AttributionCapabilities::TCP_V4_CONNECT | AttributionCapabilities::TCP_V6_CONNECT
-        );
-        attach_required!(
-            skel.progs.trace_udp_sendmsg,
-            "kprobe/udp_sendmsg",
-            AttributionCapabilities::UDP_V4_SEND
-        );
-        attach_required!(
-            skel.progs.trace_udp_v6_sendmsg,
-            "kprobe/udpv6_sendmsg",
-            AttributionCapabilities::UDP_V6_SEND
-        );
-        attach_required!(
-            skel.progs.trace_tcp_accept,
-            "kretprobe/inet_csk_accept",
-            AttributionCapabilities::TCP_ACCEPT
-        );
-
-        attach_optional(
-            skel.progs.trace_ping_v4_sendmsg.attach(),
-            "kprobe/ping_v4_sendmsg",
-            AttributionCapabilities::ICMP_V4_SEND,
-            &mut links,
-            &mut capabilities,
-        );
-        attach_optional(
-            skel.progs.trace_ping_v6_sendmsg.attach(),
-            "kprobe/ping_v6_sendmsg",
-            AttributionCapabilities::ICMP_V6_SEND,
-            &mut links,
-            &mut capabilities,
-        );
-
-        debug_assert!(capabilities.contains(CORE_CAPABILITIES));
-
-        // SAFETY: See the corresponding FentryLoader safety comment.
-        let skel_static: SocketTrackerKprobeSkel<'static> = unsafe { std::mem::transmute(skel) };
-
-        Ok(Self {
-            skel: Box::new(skel_static),
-            _open_object: open_object,
-            _links: links,
-            capabilities,
-        })
-    }
-
-    fn socket_map(&self) -> &libbpf_rs::Map<'_> {
-        &self.skel.maps.socket_map
-    }
-}
-
-fn validate_socket_map(map: &libbpf_rs::OpenMap<'_>) -> Result<()> {
-    validate_socket_map_layout(map.key_size(), map.value_size())
+        Some("trace_tcp_connect") => Caps::TCP_V4_CONNECT,
+        Some("trace_tcp_v6_connect") => Caps::TCP_V6_CONNECT,
+        Some("trace_udp_sendmsg") => Caps::UDP_V4_SEND,
+        Some("trace_udp_v6_sendmsg") => Caps::UDP_V6_SEND,
+        Some(
+            "trace_tcp_accept" | "trace_tcp_accept_legacy_signature" | "trace_tcp_accept_proto_arg",
+        ) => Caps::TCP_ACCEPT,
+        Some("trace_ping_v4_sendmsg") => Caps::ICMP_V4_SEND,
+        Some("trace_ping_v6_sendmsg") => Caps::ICMP_V6_SEND,
+        _ => anyhow::bail!("unexpected {backend} program {name:?}"),
+    })
 }
 
 fn validate_socket_map_layout(key_size: u32, value_size: u32) -> Result<()> {
@@ -404,27 +292,6 @@ fn validate_socket_map_layout(key_size: u32, value_size: u32) -> Result<()> {
         "socket_map value size mismatch: BPF object uses {value_size} bytes, Rust expects {CONN_INFO_SIZE}"
     );
     Ok(())
-}
-
-fn attach_optional(
-    result: libbpf_rs::Result<libbpf_rs::Link>,
-    name: &str,
-    capability: AttributionCapabilities,
-    links: &mut Vec<libbpf_rs::Link>,
-    capabilities: &mut AttributionCapabilities,
-) {
-    match result {
-        Ok(link) => {
-            debug!("eBPF: attached optional probe {name}");
-            links.push(link);
-            capabilities.insert(capability);
-        }
-        Err(error) => {
-            warn!(
-                "eBPF: optional probe {name} unavailable: {error}; continuing with partial coverage"
-            );
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -739,9 +606,65 @@ mod tests {
     use anyhow::anyhow;
     use std::cell::Cell;
 
+    // Opening the embedded ELF only parses it. No kernel privileges or
+    // running-kernel BTF are needed to verify names, map layout and selection.
+    fn enabled_probes(object: &OpenObject, backend: AttributionBackend) -> AttributionCapabilities {
+        let map = object
+            .maps()
+            .find(|map| map.name() == "socket_map")
+            .unwrap();
+        validate_socket_map_layout(map.key_size(), map.value_size()).unwrap();
+        let mut enabled = AttributionCapabilities::empty();
+        for program in object.progs().filter(|program| program.autoload()) {
+            let capability = probe_capability(backend, program.name()).unwrap();
+            assert!(
+                !enabled.intersects(capability),
+                "duplicate probe for {capability:?}"
+            );
+            enabled.insert(capability);
+        }
+        enabled
+    }
+
     #[test]
-    fn socket_map_layout_matches_rust_types() {
-        assert!(validate_socket_map_layout(CONN_KEY_SIZE as u32, CONN_INFO_SIZE as u32).is_ok());
+    fn embedded_fentry_selects_one_accept_signature_and_compatible_ping_probes() {
+        for (signature, name, v4, v6, expected_ping) in [
+            (
+                AcceptSignature::LegacyFourArguments,
+                "trace_tcp_accept_legacy_signature",
+                true,
+                false,
+                AttributionCapabilities::ICMP_V4_SEND,
+            ),
+            (
+                AcceptSignature::ProtoAcceptArgument,
+                "trace_tcp_accept_proto_arg",
+                false,
+                true,
+                AttributionCapabilities::ICMP_V6_SEND,
+            ),
+        ] {
+            let object = open_fentry(signature, v4, v6).unwrap();
+            assert!(
+                object
+                    .progs()
+                    .any(|program| program.name() == name && program.autoload())
+            );
+            assert_eq!(
+                enabled_probes(&object, AttributionBackend::EbpfFentry),
+                CORE_CAPABILITIES | expected_ping
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_kprobe_covers_both_tcp_families_and_ping_probes() {
+        assert_eq!(
+            enabled_probes(&open_kprobe().unwrap(), AttributionBackend::EbpfKprobe),
+            CORE_CAPABILITIES
+                | AttributionCapabilities::ICMP_V4_SEND
+                | AttributionCapabilities::ICMP_V6_SEND
+        );
     }
 
     #[test]

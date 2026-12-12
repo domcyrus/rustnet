@@ -18,7 +18,7 @@ path = "src/lib.rs"
 
 [features]
 # eBPF-based process attribution on Linux (libbpf). No effect on other platforms.
-ebpf = ["dep:bitflags", "dep:libbpf-rs", "dep:libbpf-cargo"]
+ebpf = ["dep:bitflags", "dep:libbpf-rs"]
 
 [dependencies]
 rustnet-core.workspace = true
@@ -45,4 +45,4 @@ windows = { workspace = true, features = [
 anyhow.workspace = true
 
 [target.'cfg(target_os = "linux")'.build-dependencies]
-libbpf-cargo = { version = "0.27", optional = true }
+libbpf-rs = { version = "0.27", optional = true }

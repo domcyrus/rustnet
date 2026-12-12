@@ -1,12 +1,13 @@
 use anyhow::Result;
+#[cfg(all(target_os = "linux", feature = "ebpf"))]
 use std::env;
 
 fn main() -> Result<()> {
-    // Compile eBPF programs on Linux when the feature is enabled.
-    // Check the TARGET/feature env vars (not cfg!) to handle cross-compilation.
-    let target = env::var("TARGET").unwrap_or_default();
-    if target.contains("linux") && env::var("CARGO_FEATURE_EBPF").is_ok() {
-        compile_ebpf_programs();
+    // The build dependency must be available on the host and the target
+    // must be Linux (including cross builds for other Linux architectures).
+    #[cfg(all(target_os = "linux", feature = "ebpf"))]
+    if env::var("CARGO_CFG_TARGET_OS")? == "linux" {
+        compile_ebpf_programs()?;
     }
 
     println!("cargo:rerun-if-changed=src/linux/ebpf/programs/");
@@ -35,10 +36,10 @@ fn get_vmlinux_header(arch: &str) -> Result<std::path::PathBuf> {
 }
 
 #[cfg(all(target_os = "linux", feature = "ebpf"))]
-fn compile_ebpf_programs() {
-    use libbpf_cargo::SkeletonBuilder;
-    use std::ffi::OsStr;
-    use std::path::PathBuf;
+fn compile_ebpf_programs() -> Result<()> {
+    use anyhow::{Context, ensure};
+    use libbpf_rs::{Linker, libbpf_sys};
+    use std::{fs, path::PathBuf, process::Command};
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
@@ -53,30 +54,38 @@ fn compile_ebpf_programs() {
         _ => ("-D__TARGET_ARCH_x86", "x86"), // fallback
     };
 
-    let vmlinux_include_path =
-        get_vmlinux_header(vmlinux_arch).expect("Failed to locate bundled vmlinux.h");
+    let vmlinux_include_path = get_vmlinux_header(vmlinux_arch)?;
+
+    // Use the same libbpf headers as the loader, including in cross builds.
+    let include = out_dir.join("include");
+    let bpf = include.join("bpf");
+    fs::create_dir_all(&bpf)?;
+    for (name, contents) in libbpf_sys::API_HEADERS {
+        fs::write(bpf.join(name), contents)?;
+    }
 
     for program in ["fentry", "kprobe", "task_file"] {
         let src = format!("src/linux/ebpf/programs/socket_tracker_{program}.bpf.c");
-        let out = out_dir.join(format!("socket_tracker_{program}.skel.rs"));
+        let raw = out_dir.join(format!("{program}.o"));
+        let object = out_dir.join(format!("socket_tracker_{program}.bpf.o"));
+        let status = Command::new("clang")
+            .arg("-I")
+            .arg(&vmlinux_include_path)
+            .arg(target_arch_define)
+            .arg("-I")
+            .arg(&include)
+            .args(["-fno-stack-protector", "-g", "-O2", "-target", "bpf", "-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&raw)
+            .status()
+            .context("run clang to compile eBPF programs")?;
+        ensure!(status.success(), "clang failed compiling {src}: {status}");
 
-        println!("cargo:warning=Building eBPF {program} program using libbpf-cargo");
-
-        SkeletonBuilder::new()
-            .source(&src)
-            .clang_args([
-                OsStr::new("-I"),
-                vmlinux_include_path.as_os_str(),
-                OsStr::new(target_arch_define),
-            ])
-            .build_and_generate(&out)
-            .unwrap();
-
-        println!("cargo:rerun-if-changed={src}");
+        // Keep CO-RE metadata but strip build-specific DWARF paths before embedding.
+        let mut linker = Linker::new(&object)?;
+        linker.add_file(&raw)?;
+        linker.link().with_context(|| format!("link {src}"))?;
     }
-}
-
-#[cfg(not(all(target_os = "linux", feature = "ebpf")))]
-fn compile_ebpf_programs() {
-    // No-op when not on Linux or the eBPF feature is not enabled.
+    Ok(())
 }
