@@ -7,10 +7,10 @@ expression: render_overview(true)
 ▎ Process Aggregate ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Process               Remote                  Local              App                      State           RTT Hlth  Trend        Rx↓/Tx↑  
                                                                                                                                             
-▌▸ curl (1)                                                                                 TCP:1 UDP:0               ········         -/-  
- ▸ firefox (1)                                                                              TCP:1 UDP:0               ········ 3.1Mi/928Ki  
- ▸ sshd (1)                                                                                 TCP:1 UDP:0               ········ 410Ki/1.7Mi  
- ▸ systemd-resolved (1)                                                                     TCP:0 UDP:1               ········   47Ki/82Ki  
+▌▸ curl (1)                                                                                 TCP:1 UDP:0         ok    ········         -/-  
+ ▸ firefox (1)          * 140.82.121.4:443                                                  TCP:1 UDP:0         !1    ········ 3.1Mi/928Ki  
+ ▸ sshd (1)             * 10.0.0.5:51022                                                    TCP:1 UDP:0         ok    ········ 410Ki/1.7Mi  
+ ▸ systemd-resolved (1) * 1.1.1.1:53                               DNS×1                    TCP:0 UDP:1         !1    ········   47Ki/82Ki  
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             

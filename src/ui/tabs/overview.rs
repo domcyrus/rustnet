@@ -27,9 +27,9 @@ use crate::ui::{
     clear_all_with_confirmation,
     connection_table::{
         CellPaint, Column, ColumnId, RowWindow, bandwidth_cell, build_header, connection_row,
-        render_row_table, select_columns, visible_window,
+        remote_display, render_row_table, select_columns, visible_window,
     },
-    format::{format_rate, format_rtt_compact, truncate_with_ellipsis},
+    format::{cell_width, format_rate, format_rtt_compact, truncate_with_ellipsis},
     section_header, section_title,
     state::ProcessGroupStats,
     theme,
@@ -697,11 +697,13 @@ fn draw_grouped_connections_list(
                 stats,
                 *expanded,
                 ui_state,
+                dns_resolver,
                 is_selected,
             ),
             GroupedRow::Connection {
                 connection,
                 is_last_in_group,
+                is_busiest,
                 ..
             } => {
                 // The group header above carries the process name, so the
@@ -716,10 +718,13 @@ fn draw_grouped_connections_list(
                     .pid
                     .map(|p| p.to_string())
                     .unwrap_or_else(|| NONE_PLACEHOLDER.to_string());
-                let process_cell = Line::from(vec![
+                let mut process_cell = Line::from(vec![
                     Span::styled(connector, theme::fg(theme::muted())),
                     Span::raw(pid),
                 ]);
+                if *is_busiest {
+                    process_cell.push_span(Span::styled(" *", theme::bold_fg(theme::accent())));
+                }
                 connection_row(
                     connection,
                     columns,
@@ -733,19 +738,43 @@ fn draw_grouped_connections_list(
     );
 }
 
-/// A process-group header row rendered on the shared grid: name and count in
-/// Process, protocol totals in State, and aggregate rates in Bandwidth.
+/// Show whole application counts, reserving an ellipsis for omitted protocols.
+fn group_applications(apps: &[(&str, usize)], width: usize) -> String {
+    use std::fmt::Write;
+
+    let mut text = String::new();
+    let mut remaining = width;
+    for (index, (name, count)) in apps.iter().enumerate() {
+        let start = text.len();
+        if start > 0 {
+            text.push(' ');
+        }
+        write!(text, "{name}×{count}").unwrap();
+        let used = cell_width(&text[start..]);
+        if used > remaining || (used == remaining && index + 1 < apps.len()) {
+            text.truncate(start);
+            if remaining > 0 {
+                text.push('…');
+            }
+            break;
+        }
+        remaining -= used;
+    }
+    text
+}
+
+/// Live summaries share the same columns and widths as the expanded connections.
 fn group_header_row<'a>(
     columns: &[Column],
     process_name: &str,
-    stats: &ProcessGroupStats,
+    stats: &ProcessGroupStats<'_>,
     expanded: bool,
     ui_state: &UiState,
+    dns_resolver: Option<&DnsResolver>,
     selected: bool,
 ) -> Row<'a> {
     let indicator = if expanded { "▾" } else { "▸" };
-    // Plain BOLD (no accent): group headers are structural anchors, and
-    // the accent color stays reserved for the active tab / sort indicator.
+    // Keep group names neutral so the busiest connection marker stands out.
     let group_style = Style::default().add_modifier(Modifier::BOLD);
 
     let cells: Vec<Cell<'a>> = columns
@@ -771,6 +800,39 @@ fn group_header_row<'a>(
                     ))
                 };
                 Cell::from(line)
+            }
+            ColumnId::Remote => match stats.busiest {
+                Some(conn) => Cell::from(Line::from(vec![
+                    Span::styled("* ", theme::bold_fg(theme::accent())),
+                    Span::styled(
+                        remote_display(
+                            conn,
+                            ui_state,
+                            dns_resolver,
+                            usize::from(col.width).saturating_sub(2),
+                        ),
+                        theme::fg(theme::field_remote_addr()),
+                    ),
+                ])),
+                None => Cell::from(""),
+            },
+            ColumnId::Application => Cell::from(group_applications(
+                &stats.applications,
+                usize::from(col.width),
+            )),
+            ColumnId::Health if stats.connection_count > 0 => {
+                if stats.affected > 0 {
+                    let count = if stats.affected > 9999 {
+                        "!10k+".to_string()
+                    } else {
+                        format!("!{}", stats.affected)
+                    };
+                    Cell::from(count).style(theme::bold_fg(theme::warn()))
+                } else if stats.graded == stats.connection_count {
+                    Cell::from("ok").style(theme::fg(theme::ok()))
+                } else {
+                    Cell::from(NONE_PLACEHOLDER).style(theme::fg(theme::muted()))
+                }
             }
             ColumnId::State => Cell::from(Line::from(vec![
                 Span::styled("TCP:", theme::fg(theme::muted())),
@@ -1749,6 +1811,17 @@ mod tests {
         theme,
     };
     use std::time::Duration;
+
+    #[test]
+    fn compact_group_applications_never_show_partial_counts() {
+        let apps = [("HTTPS", 12), ("QUIC", 10), ("DNS", 2)];
+        assert_eq!(super::group_applications(&apps, 14), "HTTPS×12…");
+        assert_eq!(super::group_applications(&apps, 17), "HTTPS×12 QUIC×10…");
+        assert_eq!(
+            super::group_applications(&apps, 24),
+            "HTTPS×12 QUIC×10 DNS×2"
+        );
+    }
 
     #[test]
     fn windows_detection_methods_use_human_facing_labels() {
