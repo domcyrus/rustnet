@@ -1161,7 +1161,6 @@ fn merge_ssh_info(
 /// while preserving any observed non-discovery plaintext exchange so a later
 /// `authPriv` packet on the same flow never suppresses observed plaintext.
 fn merge_snmp_info(old_info: &mut SnmpInfo, new_info: &SnmpInfo) {
-    set_if_absent(&mut old_info.community, &new_info.community);
     old_info.pdu_type = new_info.pdu_type;
 
     let rank = |level: Option<SnmpV3SecurityLevel>, discovery: bool| -> u8 {
@@ -1215,6 +1214,9 @@ fn merge_mqtt_info(old_info: &mut MqttInfo, new_info: &MqttInfo) {
 fn update_connection_rates(conn: &mut Connection) {
     conn.update_rates();
 }
+
+#[cfg(test)]
+mod crypto_review;
 
 #[cfg(test)]
 mod tests {

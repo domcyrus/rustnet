@@ -394,7 +394,7 @@ impl ConnectionFilter {
             ApplicationProtocol::Mdns(info) => any_text_matches(fv, [info.query_name.as_deref()]),
             ApplicationProtocol::Llmnr(info) => any_text_matches(fv, [info.query_name.as_deref()]),
             ApplicationProtocol::Dhcp(info) => any_text_matches(fv, [info.hostname.as_deref()]),
-            ApplicationProtocol::Snmp(info) => any_text_matches(fv, [info.community.as_deref()]),
+            ApplicationProtocol::Snmp(_) => match_text("snmp", fv),
             ApplicationProtocol::Ssdp(info) => any_text_matches(fv, [info.service_type.as_deref()]),
             ApplicationProtocol::NetBios(info) => any_text_matches(fv, [info.name.as_deref()]),
             ApplicationProtocol::BitTorrent(info) => {

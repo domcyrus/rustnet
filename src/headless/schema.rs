@@ -986,6 +986,26 @@ mod tests {
     use crate::network::types::{Protocol, ProtocolState, TcpState};
 
     #[test]
+    fn full_details_never_emit_snmp_community() {
+        use crate::network::types::{
+            ApplicationProtocol, DpiInfo, SnmpInfo, SnmpPduType, SnmpVersion,
+        };
+        let mut conn = app_with_connections().get_connections().pop().unwrap();
+        // Even manually populated or legacy metadata must stay out of output.
+        conn.dpi_info = Some(DpiInfo {
+            application: ApplicationProtocol::Snmp(SnmpInfo {
+                version: SnmpVersion::V2c,
+                community: Some("sentinel-community".into()),
+                pdu_type: SnmpPduType::GetRequest,
+                v3_security_level: None,
+                v3_discovery: false,
+            }),
+        });
+        let json = serde_json::to_string(&FullConnectionSnapshot::from_connection(&conn)).unwrap();
+        assert!(!json.contains("sentinel-community"));
+    }
+
+    #[test]
     fn rich_connection_details_keep_observations_and_missing_measurements_distinct() {
         use crate::network::types::{
             ApplicationProtocol, DpiInfo, HttpsInfo, TlsInfo, TlsVersion, WindowSample,
@@ -1000,6 +1020,7 @@ mod tests {
             application: ApplicationProtocol::Https(HttpsInfo {
                 tls_info: Some(TlsInfo {
                     version: Some(TlsVersion::Tls13),
+                    version_from_server: true,
                     sni: Some("example.org".into()),
                     alpn: vec!["h2".into()],
                     cipher_suite: Some(0x1301),
