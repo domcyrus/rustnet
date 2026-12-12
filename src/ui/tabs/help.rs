@@ -641,6 +641,24 @@ fn help_lines(context: HelpContext, ui_state: &UiState) -> Vec<Line<'static>> {
             push_section(&mut lines, "Connection Navigation", CONNECTION_NAV_KEYS);
             push_section(&mut lines, "Overview Actions", OVERVIEW_KEYS);
             push_section(&mut lines, "TCP Handshake Health", TCP_HEALTH_CONCEPTS);
+            push_section(
+                &mut lines,
+                "Process Groups",
+                &[
+                    (
+                        "*",
+                        "Busiest live connection by RX + TX, marked beside its remote and PID",
+                    ),
+                    (
+                        "App",
+                        "Detected application protocols and their live connection counts",
+                    ),
+                    (
+                        "!N",
+                        "Live connections with health signals, counted once per connection",
+                    ),
+                ],
+            );
             push_section(&mut lines, "Connection Display", CONNECTION_DISPLAY);
             push_section(&mut lines, "Filter Examples", FILTER_EXAMPLES);
             push_section(&mut lines, "Mouse", OVERVIEW_MOUSE);

@@ -963,13 +963,12 @@ is selected.
 When grouping is enabled, the connection list shows process groups:
 
 ```
-▸ firefox (12)                                       TCP:10 UDP:2  12.5K/1.2K
-▾ chrome (8)                                         TCP:8 UDP:0   45.2K/5.1K
-  ├─ 4101   142.250.80.78:443  192.168.1.10:54321   ESTABLISHED   1.2K/0.3K
-  ├─ 4101   142.250.80.78:443  192.168.1.10:54322   ESTABLISHED   0.8K/0.1K
-  └─ 4102   8.8.8.8:53         192.168.1.10:54323   UDP_ACTIVE    0.2K/0.1K
-▸ systemd-resolved (3)                               TCP:0 UDP:3   0.2K/0.1K
-▸ <unknown> (5)                                      TCP:2 UDP:3   0.5K/0.2K
+  Process          Remote                App             State         Hlth  Rx↓/Tx↑
+▸ firefox (12)   * 192.0.2.8:443         HTTPS×10 QUIC×2 TCP:10 UDP:2  !2    12Mi/1Mi
+▾ worker (3)     * 192.0.2.9:443         HTTPS×2 DNS×1   TCP:2 UDP:1   !1    45Ki/5Ki
+  ├─ 4101 *        192.0.2.9:443         TCP·HTTPS       ESTABLISHED   R3/O1 40Ki/3Ki
+  ├─ 4101          192.0.2.10:443        TCP·HTTPS       ESTABLISHED   ok     4Ki/1Ki
+  └─ 4102          192.0.2.53:53         UDP·DNS         UDP_ACTIVE    ok     1Ki/1Ki
 ```
 
 **Group header format:**
@@ -977,6 +976,12 @@ When grouping is enabled, the connection list shows process groups:
 - Process name and connection count
 - Protocol breakdown (TCP/UDP counts)
 - Total bandwidth (rx/tx, in the Bandwidth column)
+
+**Group summaries (unreleased).** Only live connections matching the current filter contribute.
+
+- **Remote** shows the connection with the highest combined RX and TX rate. A `*` marks its endpoint and, when expanded, its PID. Idle groups have no marker.
+- **App** lists detected protocols by connection count, such as `HTTPS×12 QUIC×4`. An ellipsis means more protocols were detected.
+- **Hlth** shows how many connections have a nonzero health counter. For example, `!2` means two affected connections, even if each has several events. With no events, `ok` means every live connection was graded and `-` means coverage was incomplete.
 
 **Expanded connections:**
 - Tree-style prefixes (`├─` / `└─`) with the PID (the group header carries the process name)
