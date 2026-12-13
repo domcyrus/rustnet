@@ -740,6 +740,7 @@ pub struct UiState {
     pub host_view: HostView,
     /// Sort mode for the Host DNS question table.
     pub dns_sort: DnsSort,
+    pub dns_minute: Option<usize>,
     /// Selected evidence window, independent of Overview live health.
     pub host_window: TimeWindow,
     /// Process traffic direction emphasized by Activity.
@@ -819,6 +820,7 @@ impl Default for UiState {
             dns_questions_scroll: PaneScroll::default(),
             host_view: HostView::default(),
             dns_sort: DnsSort::default(),
+            dns_minute: None,
             host_window: TimeWindow::default(),
             activity_direction: ActivityDirection::default(),
             activity_section: ActivitySection::default(),
@@ -1217,6 +1219,7 @@ impl UiState {
         self.activity_sort_ascending = false;
         self.activity_direction = ActivityDirection::default();
         self.dns_sort = DnsSort::default();
+        self.dns_minute = None;
         self.host_window = TimeWindow::default();
         self.reset_findings();
         self.dns_questions_scroll.reset();

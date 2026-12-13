@@ -27,6 +27,8 @@ use crate::ui::{
 
 use super::interfaces::draw_interface_stats;
 
+mod incidents;
+
 pub(in crate::ui) struct HostTab;
 
 impl Component for HostTab {
@@ -47,6 +49,13 @@ impl Component for HostTab {
     }
 
     fn handle_key(&mut self, key: KeyEvent, ctx: &mut HandlerContext<'_>) -> Option<Vec<Effect>> {
+        if ctx.ui_state.host_view == HostView::Dns
+            && key.modifiers == KeyModifiers::NONE
+            && incidents::navigate(&mut ctx.ui_state.dns_minute, key.code)
+        {
+            ctx.ui_state.dns_questions_scroll.reset();
+            return Some(Vec::new());
+        }
         if ctx.ui_state.host_view != HostView::Sockets
             && key.code == KeyCode::Char('w')
             && key.modifiers == KeyModifiers::NONE
@@ -89,6 +98,16 @@ fn draw_dns_analytics(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) -> 
     let snapshot = ctx
         .app
         .get_dns_analytics_for_window(ctx.ui_state.host_window);
+    if let Some(minute) = ctx.ui_state.dns_minute {
+        incidents::draw(
+            f,
+            area,
+            &snapshot,
+            minute,
+            &ctx.ui_state.dns_questions_scroll,
+        );
+        return Ok(());
+    }
     let summary_height = area.height.saturating_sub(4).min(6);
     let groups = dns_issue_groups(&snapshot.recent_issues);
     let evidence_rows = 3

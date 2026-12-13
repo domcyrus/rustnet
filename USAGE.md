@@ -1294,6 +1294,8 @@ This is passive evidence, not an active DNS probe. DNS over HTTPS, DNS over TLS,
 
 ### Resolver evidence (available since v1.8.0)
 
+**Unreleased** — Press `i` to switch between the summary and a rolling 15-minute issue heatmap. Each row shows one resolver with retained evidence. Read from oldest to newest. Use ← / → to inspect a relative minute across all resolvers and scroll for question names and outcomes. The newest column covers the last 60 seconds. This view always uses the latest 64 retained issues, independent of the `w` summary window. Empty cells can reflect missing or expired evidence.
+
 Health & Host > DNS resolvers shows observed resolver addresses with separate health, failures/finalized lookups, pending queries (`wait`), repeated queries (`retry`), and oldest pending age or p95 latency. Problematic resolvers appear first. Depending on terminal height, two or three resolver rows are shown; an additional count indicates omitted rows.
 
 The three rolling windows share a bounded buffer of up to 8,192 completed transactions and 4,096 pending queries. A `sampled` indicator means capacity pressure omitted evidence from the selected window; at high query rates, the selected duration of complete detail may not fit. Switching windows does not clear data, and data is collected only while RustNet is capturing.

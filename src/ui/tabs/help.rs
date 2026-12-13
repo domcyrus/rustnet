@@ -492,6 +492,8 @@ const DNS_KEYS: &[HelpRow] = &[
         "w",
         "Cycle observation window: 60s / 5m / 1h / since startup",
     ),
+    ("i", "Toggle recent issue heatmap / resolver summary"),
+    ("← / →", "Select an older / newer minute in the heatmap"),
     ("o", "Cycle question sort metric"),
     ("Esc", "Return to the source finding or Overview"),
 ];
@@ -718,7 +720,11 @@ fn help_lines(context: HelpContext, ui_state: &UiState) -> Vec<Line<'static>> {
             let rows = host_pane_rows(
                 DNS_KEYS,
                 ui_state.dns_questions_scroll.can_scroll(),
-                "Scroll question names",
+                if ui_state.dns_minute.is_some() {
+                    "Scroll issues"
+                } else {
+                    "Scroll question names"
+                },
             );
             push_section(&mut lines, "DNS Actions", &rows);
             push_section(&mut lines, "DNS Concepts", DNS_CONCEPTS);

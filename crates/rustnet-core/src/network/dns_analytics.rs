@@ -12,8 +12,8 @@ use aggregate::DnsAggregate;
 
 const DNS_RETENTION_WINDOW: Duration = Duration::from_secs(60 * 60);
 const DNS_TRANSACTION_TIMEOUT: Duration = Duration::from_secs(10);
-const DNS_ISSUE_WINDOW: Duration = Duration::from_secs(15 * 60);
-const MAX_DNS_ISSUES: usize = 64;
+pub const DNS_ISSUE_WINDOW: Duration = Duration::from_secs(15 * 60);
+pub const MAX_DNS_ISSUES: usize = 64;
 const MAX_PENDING_DNS_TRANSACTIONS: usize = 4096;
 const MAX_RETAINED_DNS_TRANSACTIONS: usize = 8192;
 /// Operational-failure share of finalized lookups that degrades DNS health.
