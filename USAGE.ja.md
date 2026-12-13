@@ -199,6 +199,8 @@ Unix ではアカウント名をバックグラウンドで解決します。処
 
 開発版では両スキーマの完全な詳細に接続別の `security` が加わります。`findings` は要約のサンプル件数に制限されない検出 ID の一覧です。任意の `tls` は `version_from_server` と `group_from_server` で提案とサーバーの選択を区別します。任意の `ssh` は `negotiated` と `kex_kind` を含みます。空の一覧でも安全とは限りません。DNS クエリと復号済み QUIC クライアント Initial（分割された ClientHello を含む）から UDP の方向を判定できます。
 
+任意の [OpenSnitch 補助ツール](docs/OPENSNITCH.ja.md) で記録をオフライン確認し、Linux 上で無効なルールを一時出力できます。
+
 ## 無画面モードの自動化（v1.8.0 以降で利用可能）
 
 `--list-interfaces` はキャプチャを開かず、`name`、null 許容の `description`、

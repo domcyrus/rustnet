@@ -1,0 +1,53 @@
+[English](OPENSNITCH.md) | [日本語](OPENSNITCH.ja.md)
+
+# 用 OpenSnitch 审核 RustNet 观测结果
+
+仅适用于开发版。RustNet 被动观测，独立的 Apache-2.0 辅助程序离线分析本地记录。用户审核、导入并启用规则后，由 OpenSnitch 执行。辅助程序无需 root 或 Linux 权能，不抓包、不连接守护进程、不联网、不收集遥测，也不改变 RustNet 的沙箱或权限降级。常规安装不包含它。接口稳定后可考虑独立的 Cargo 包或发布附件，目前禁止发布。
+
+## 采集与审核
+
+在源码目录构建。仅 RustNet 需要[正常的抓包权限](../INSTALL.zh-CN.md)。以普通用户运行辅助程序。
+
+```sh
+cargo build --locked --release -p rustnet-monitor -p rustnet-opensnitch
+umask 077
+target/release/rustnet --headless --headless-details full --no-resolve-dns \
+  --duration 60 --output jsonl-delta > capture.jsonl
+target/release/rustnet-opensnitch --input capture.jsonl --dry-run
+target/release/rustnet-opensnitch --input capture.jsonl --security-findings --json
+```
+
+默认只生成报告，省略 `--dry-run` 效果相同。报告涵盖出站 TCP 和 UDP。DNS 查询或解密的 QUIC 客户端 Initial 可以确定 UDP 方向。发起方未知的检测结果仅供查看。每个 ID 对应可执行路径、IP、端口和协议。过滤前会合并相同条件的所有检测结果和限制。只要有一项限制，整个条目就仅供查看。观测到流量并不表示可信。
+
+- 支持版本 1 的单行 JSON 和 JSONL 快照。版本 2 的增量记录需要完整基线和连续的序列。更新时保留之前的检测 ID，移除的连接按条件汇总，完整快照重置活动集合。丢包、采集失败和跳过的快照会触发警告。增量链断裂、计数不符、未知版本、单条超过 16 MiB 或同时活动的连接或不同的条件组合超过 10,000 个时停止处理。请从完整快照处分割文件。
+- 完整模式新增每条连接的 `security.findings` 检测代码和可选的 `security.tls`、`security.ssh`。旧版和基本记录缺少此证据。程序不按 PID 关联数量有限的摘要样本，也不解析界面文本。未发现问题不代表安全。
+- 区分服务器选择的 TLS 版本和组、客户端提议与不完整握手。根据双方的 KEXINIT 推断 SSH 协商结果。现代经典算法与后量子算法都可能安全。排查双方的弱算法、旧 QUIC 草案、降级信号和 TLS 防护缺失。可能受 Terrapin（CVE-2023-48795）影响时更新 SSH 双方。对明文登录和数据库强制加密，轮换已暴露的凭据。
+
+## 在 Linux 上暂存所选规则
+
+使用审核过的同一份记录，并独立核实来源。替换示例 ID，多选时重复 `--select`。仅在需要阻断全部匹配连接时选择 `deny`，明确核实需求后才选择 `allow`。
+
+```sh
+target/release/rustnet-opensnitch --input capture.jsonl \
+  --security-findings --select REVIEWED_ID --action deny --output ./review
+```
+
+导出要求记录中有精确归属（`exact-tuple`、`procfs-exact` 或 `startup-snapshot`）、可执行文件绝对路径和单播目标。`--include-historic` 或 `--output json` 中的历史连接同样适用。进程可以已退出。辅助程序不在审核主机查询 PID 或文件。归属不明、路径可疑或已删除、检测到容器或 Kubernetes 的连接仅供查看。
+
+**记录未经身份认证。** `kubernetes` 或 `container` 为 null 不能证明程序直接运行在主机上。默认构建不包含 Kubernetes 检测功能。管理员手动导入前应独立核实来源主机、命名空间、可执行文件和当前目标，无法确认时请勿导入。
+
+在可信父目录下选择新目录或空目录，避开所有生效规则目录。程序解析父路径中的符号链接，拒绝路径穿越、目标本身为符号链接、默认 `/etc/opensnitchd/rules` 目录树及可识别的 inode 别名。父目录须由当前用户或 root 所有，允许组写入，所有人可写时须设置粘滞位。自定义路径或访问限制可能影响别名检测。通过重命名整体发布，目录权限 0700，文件权限 0600。检查 `manifest.json` 中的动作、条件、归属、时间、证据、修复建议和文件名。只有 `rules/*.json` 是规则。名称包含动作、安全处理后的程序文件名、端口和条件哈希。妥善保管或清理记录、输出和导出文件。原始记录可能含敏感数据，导出不复制应用载荷、凭据、SNI 或界面详情。
+
+## 决策、导入与回滚
+
+**规则影响全部匹配连接，包括今后的安全会话。** OpenSnitch 无法限制 TLS 密码套件、SSH 密钥交换或 PQC。共享解释器可能服务多个脚本和用户，同一 CDN 地址可能承载无关网站，IP 也会变化。SNI 可能加密或与缓存 DNS 不同，程序不转换为主机名或通配符。
+
+每条规则默认禁用且无优先权，按 AND 组合区分大小写的精确条件 `process.path`、`dest.ip`、`dest.port` 和 `protocol`（tcp/udp 或 tcp6/udp6）。[OpenSnitch 1.8.0](https://github.com/evilsocket/opensnitch/blob/v1.8.0/daemon/rule/loader.go) 按名称字母顺序检查启用的规则。普通 allow 暂时生效，首个匹配的优先规则、deny 或 reject 终止搜索。未匹配流量取决于界面和默认动作。添加允许规则不会开启默认拒绝，默认拒绝时单条拒绝规则也不会放行其他目标。
+
+先备份规则并检查名称冲突。按 [OpenSnitch 规则指南](https://github.com/evilsocket/opensnitch/wiki/Rules) 仅将逐一审核过的禁用规则手动放入配置的规则目录。在 OpenSnitch 核对后明确启用，并测试匹配与无关流量。回滚时仅禁用或删除已导入的名称，按需恢复备份。清除暂存目录不会撤销导入。
+
+## 验证
+
+在 Debian 13 arm64 上测试了 [v1.8.0](https://github.com/evilsocket/opensnitch/tree/v1.8.0)。运行 `cargo test --locked -p rustnet-opensnitch`。运行 `cargo test --locked -p rustnet-monitor opensnitch_reviews` 验证两种编码器的实际输出。准备好上游构建环境和 Go 绑定后，将 `RUSTNET_OPENSNITCH` 设为辅助程序绝对路径，从上游 `daemon` 目录运行 `go test -count=1 /absolute/path/to/scripts/opensnitch/upstream_test.go`，在内存中验证禁用状态、IPv4 TCP、IPv6 UDP、反例和优先级。
+
+在隔离虚拟链路上，RustNet 检测到明文 HTTP 认证。客户端退出后，普通用户从记录中导出了禁用规则。真实守护进程放行了禁用规则对应的连接。启用拒绝副本后，指定程序的 TCP 8080 被阻断，其他程序及 8081 仍可连接。尚未实测 IPv6、UDP、图形界面导入及其他版本。

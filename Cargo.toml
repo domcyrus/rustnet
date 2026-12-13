@@ -5,6 +5,7 @@ members = [
     "crates/rustnet-capture",
     "crates/rustnet-host",
     "crates/rustnet-sandbox",
+    "crates/rustnet-opensnitch",
 ]
 resolver = "3"
 
@@ -37,6 +38,10 @@ pcap = "2.4.0"
 rustc-hash = "2"
 clap = { version = "4.6", features = ["derive"] }
 windows = "0.101"
+serde = "1.0"
+serde_json = "1.0"
+sha2 = "0.11"
+time = "0.3.55"
 
 [package]
 name = "rustnet-monitor"
@@ -86,10 +91,10 @@ log.workspace = true
 pcap.workspace = true
 clap.workspace = true
 simplelog = "0.12"
-time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing"] }
+time = { workspace = true, features = ["formatting", "local-offset", "macros", "parsing"] }
 ratatui = { version = "0.30", features = ["all-widgets", "unstable-rendered-line-info"] }
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = { version = "1.0", features = ["raw_value"] }
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 toml = "1.1"
 # Note: dns-lookup, ring, aes, flate2, and maxminddb moved to rustnet-core,
 # which is the only place they are used. They are re-exported transitively
@@ -128,7 +133,7 @@ clap_mangen = "0.3"
 http_req = "0.14"
 # The pinned Npcap SDK contains only unencrypted Stored/Deflate entries.
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-sha2 = "0.11"
+sha2.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
@@ -260,6 +265,7 @@ license = false
 eula = false
 
 [dev-dependencies]
+rustnet-opensnitch = { path = "crates/rustnet-opensnitch" }
 criterion = { version = "0.8", features = ["html_reports"] }
 insta = { version = "1", features = ["filters"] }
 rustc-hash.workspace = true

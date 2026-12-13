@@ -194,6 +194,8 @@ rustnet --headless --filter 'process:curl app:https'
 
 开发版在两种格式的完整模式中为每条连接增加 `security` 对象。`findings` 包含检测项 ID，不受摘要样本数限制。可选的 `tls` 通过 `version_from_server` 和 `group_from_server` 区分客户端提议与服务器选择。可选的 `ssh` 包含 `negotiated` 和 `kex_kind`。列表为空并不能证明安全。DNS 查询和解密的 QUIC 客户端 Initial（包括分片的 ClientHello）可以确定 UDP 方向。
 
+可用可选的 [OpenSnitch 辅助程序](docs/OPENSNITCH.zh-CN.md) 离线审核记录，并在 Linux 上暂存禁用的规则。
+
 无界面模式的参数如下：
 
 - **`--headless`**：不设置终端，并确保 stdout 仅包含机器可读记录。诊断信息会写入 stderr 或已配置的日志文件。

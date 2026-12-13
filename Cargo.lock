@@ -2495,6 +2495,7 @@ dependencies = [
  "rustnet-capture",
  "rustnet-core",
  "rustnet-host",
+ "rustnet-opensnitch",
  "rustnet-sandbox",
  "serde",
  "serde_json",
@@ -2504,6 +2505,21 @@ dependencies = [
  "toml",
  "windows 0.101.0",
  "zip",
+]
+
+[[package]]
+name = "rustnet-opensnitch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "getrandom 0.4.3",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "time",
 ]
 
 [[package]]

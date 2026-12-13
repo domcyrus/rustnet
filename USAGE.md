@@ -199,6 +199,8 @@ with resolved names. The lookup queue and account cache are bounded.
 
 Development builds add a per-connection `security` object to full details in both schemas. `findings` contains detector IDs without the summary's sample limit. Optional `tls` metadata distinguishes offers from server selections with `version_from_server` and `group_from_server`. Optional `ssh` includes `negotiated` and `kex_kind`. An empty list cannot establish safety. UDP direction can be inferred from DNS queries and decrypted QUIC client Initials, including fragmented ClientHellos.
 
+Use the optional [OpenSnitch helper](docs/OPENSNITCH.md) to review recordings offline and stage disabled rules on Linux.
+
 The headless controls are:
 
 - **`--headless`**: disables terminal setup and reserves stdout for machine-readable records only. Diagnostics go to stderr or configured log files.
