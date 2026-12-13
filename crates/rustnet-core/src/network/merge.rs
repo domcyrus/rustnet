@@ -769,22 +769,30 @@ pub(crate) fn merge_tls_info(dst: &mut Option<TlsInfo>, src: &Option<TlsInfo>) -
         updated = true;
     }
 
-    // Negotiated ServerHello version overrides an offered ClientHello or
-    // record-layer version; otherwise first-wins.
-    if let Some(src_version) = src_tls.version {
-        let promote_version = dst_tls.version.is_none()
-            || (src_tls.version_from_server && !dst_tls.version_from_server);
-        if promote_version
-            && (dst_tls.version != Some(src_version)
-                || dst_tls.version_from_server != src_tls.version_from_server)
-        {
-            dst_tls.version = Some(src_version);
-            dst_tls.version_from_server = src_tls.version_from_server;
-            updated = true;
-        }
+    // A completed hello can refine an earlier compatibility record or
+    // ClientHello legacy_version. Preserve the actual server selection.
+    if let Some(version) = src_tls.version
+        && (dst_tls.version.is_none()
+            || (!dst_tls.version_from_server
+                && (src_tls.version_from_server
+                    || (src_tls.version_from_client && !dst_tls.version_from_client)
+                    || (src_tls.client_offered_tls13 && !dst_tls.client_offered_tls13))))
+    {
+        dst_tls.version = Some(version);
+        dst_tls.version_from_server = src_tls.version_from_server;
+        dst_tls.version_from_client = src_tls.version_from_client;
+        updated = true;
     }
-    if dst_tls.alpn.is_empty() && !src_tls.alpn.is_empty() {
+    if !src_tls.alpn.is_empty()
+        && (!dst_tls.alpn_from_server || src_tls.alpn_from_server)
+        && (dst_tls.alpn.is_empty()
+            || (src_tls.alpn_from_server && !dst_tls.alpn_from_server)
+            || (dst_tls.alpn.iter().any(|v| is_partial_sni(v))
+                && !src_tls.alpn.iter().any(|v| is_partial_sni(v)))
+            || (src_tls.alpn.len() > dst_tls.alpn.len() && src_tls.alpn.starts_with(&dst_tls.alpn)))
+    {
         dst_tls.alpn.clone_from(&src_tls.alpn);
+        dst_tls.alpn_from_server = src_tls.alpn_from_server;
         updated = true;
     }
     if dst_tls.cipher_suite.is_none() && src_tls.cipher_suite.is_some() {
