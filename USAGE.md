@@ -222,9 +222,13 @@ retention limits. Both flags require `--headless`.
 Full metadata and capture accounting work with `jsonl`, `json`, and `jsonl-delta`.
 Deltas replace complete connection records, including late metadata and changing
 lifecycle countdowns. Unchanged historic records reuse encoded JSON within the
-existing cache limits. Linux process details retain executable paths observed at
-startup when later procfs access is denied. Reuse requires matching PID, process start time, and
-socket identity; unverifiable or changed identities stay unresolved.
+existing cache limits.
+
+On Linux, sockets opened before eBPF attaches can still produce a `procfs-exact`
+match. If RustNet can no longer read the executable after dropping privileges,
+it can reuse the startup path for an exact match or a `startup-snapshot` match.
+The PID, process name, start time and socket identity must still match. A PID
+alone cannot establish the executable path, so `process.executable` may be null.
 
 #### Schema contract
 

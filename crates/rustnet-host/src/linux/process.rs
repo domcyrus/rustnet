@@ -551,12 +551,7 @@ impl LinuxProcessLookup {
             .socket_snapshot
             .read()
             .expect("socket snapshot lock poisoned");
-        snapshot.sockets.iter().any(|socket| {
-            socket.native_id == Some(inode)
-                && socket.protocol == key.protocol
-                && socket.local_addr == key.local_addr
-                && socket.remote_addr == Some(key.remote_addr)
-        })
+        matching_socket_inode(&snapshot, *key, MatchQuality::StartupSnapshot) == Some(inode)
     }
 
     /// Resolve a process's parent chain, memoized per TGID until the next
@@ -602,11 +597,23 @@ impl LinuxProcessLookup {
         live: Option<PathBuf>,
     ) -> Option<PathBuf> {
         live.or_else(|| {
-            if quality != MatchQuality::StartupSnapshot {
+            if !matches!(
+                quality,
+                MatchQuality::StartupSnapshot | MatchQuality::ProcfsExact
+            ) {
                 return None;
             }
             let key = ConnectionKey::from_connection(conn);
             let owner = self.startup_snapshot.get(&key)?;
+            // The privileged table can still give an exact PID after the
+            // worker loses access to /proc/PID/exe. Never revive a path if
+            // a refresh has invalidated the original socket's ownership.
+            if quality == MatchQuality::ProcfsExact {
+                let retained = self.retained_socket_owners.read().ok()?;
+                if Some(retained.get(&owner.inode)?.start_ticks) != owner.start_ticks {
+                    return None;
+                }
+            }
             // Cached paths require verifiable process identity, even when the
             // less detailed startup attribution had no readable start time.
             if owner.pid == tgid
@@ -1298,6 +1305,56 @@ mod tests {
     }
 
     #[test]
+    fn exact_procfs_hit_preserves_startup_executable_after_privilege_drop() {
+        // A socket connected before eBPF attached. The first lookup still
+        // hits the privileged procfs table, even though /proc/PID/exe is
+        // already inaccessible by the time the worker runs.
+        let local = "192.168.1.10:44444";
+        let remote = "203.0.113.5:22";
+        let conn = tcp_connection(local, remote);
+        let mut table = ConnectionProcessMap::new();
+        table.insert(key(local, remote), (own_pid(), own_comm()));
+        let mut lookup = LinuxProcessLookup::with_socket_table(table);
+        let sockets = SocketSnapshot::new(vec![owned_socket(
+            local,
+            remote,
+            777,
+            own_pid(),
+            &own_comm(),
+        )]);
+        lookup.startup_snapshot = build_startup_snapshot(&sockets, &HashSet::new());
+        *lookup.retained_socket_owners.write().unwrap() =
+            retain_socket_owners(&sockets, &HashSet::new());
+        *lookup.socket_snapshot.write().unwrap() = sockets;
+        let (pid, _, quality) = lookup.lookup_match(&conn).unwrap();
+        assert_eq!(quality, MatchQuality::ProcfsExact);
+        assert_eq!(
+            lookup.executable_for(&conn, pid, quality, None),
+            Some(std::env::current_exe().unwrap())
+        );
+        assert!(
+            lookup
+                .executable_for(&conn, pid + 1, quality, None)
+                .is_none()
+        );
+        let live = PathBuf::from("/new/executable");
+        assert_eq!(
+            lookup.executable_for(&conn, pid, quality, Some(live.clone())),
+            Some(live)
+        );
+
+        *lookup.socket_snapshot.write().unwrap() = SocketSnapshot::new(vec![
+            host_socket(local, remote, 777),
+            host_socket(local, remote, 888),
+        ]);
+        assert!(lookup.executable_for(&conn, pid, quality, None).is_none());
+        *lookup.socket_snapshot.write().unwrap() =
+            SocketSnapshot::new(vec![host_socket(local, remote, 777)]);
+        lookup.retained_socket_owners.write().unwrap().clear();
+        assert!(lookup.executable_for(&conn, pid, quality, None).is_none());
+    }
+
+    #[test]
     fn startup_executable_survives_later_procfs_denial_with_identity_guards() {
         let local = "192.168.1.10:44444";
         let remote = "203.0.113.5:22";
@@ -1327,7 +1384,7 @@ mod tests {
         );
         assert!(
             lookup
-                .executable_for(&conn, own_pid(), MatchQuality::ProcfsExact, None)
+                .executable_for(&conn, own_pid(), MatchQuality::ProcfsRelaxed, None)
                 .is_none()
         );
         let live = PathBuf::from("/new/executable");
