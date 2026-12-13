@@ -98,7 +98,8 @@ The ignored root test covers outbound TCP, accepted TCP, connected UDP, and
 unconnected UDP for IPv4 and IPv6. It also verifies TGID/TID, UID/GID, `comm`,
 monotonic timestamps, match quality, `/proc/<tgid>/exe` resolution, and that a
 socket opened by a worker thread is attributed to that thread rather than to the
-group leader.
+group leader. The task-file test checks the full startup inventory, subsequent
+inode filtering, a second process inheriting a socket, and closing the last fd.
 
 ```bash
 sudo -E cargo test -p rustnet-host --features ebpf -- \

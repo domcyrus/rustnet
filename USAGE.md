@@ -228,9 +228,10 @@ On Linux, sockets opened before eBPF attaches can still produce a `procfs-exact`
 match. If RustNet can no longer read the executable after dropping privileges,
 it can reuse the startup path for an exact match or a `startup-snapshot` match.
 RustNet checks the PID, process name and start time. A fresh eBPF task-file scan
-must confirm that the same process still holds the socket and has not called
-`exec()` since startup, even if the new program has the same name. If verification
-fails or is unavailable, `process.executable` stays null even when a PID is known.
+checks every holder of that socket. The original process must still own it
+exclusively and must not have called `exec()` since startup, even if the new
+program has the same name. If verification fails or is unavailable,
+`process.executable` stays null even when a PID is known.
 
 #### Schema contract
 
