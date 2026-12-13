@@ -61,10 +61,10 @@ fn check_location(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn parent(path: &Path, live: Option<(u64, u64)>) -> Result<OwnedFd> {
+fn parent(path: &Path, name: &std::ffi::OsStr, live: Option<(u64, u64)>) -> Result<OwnedFd> {
     // Resolve symlinked homes and workspaces, then pin the checked parent.
     let resolved = fs::canonicalize(path)?;
-    check_location(&resolved)?;
+    check_location(&resolved.join(name))?;
     let expected = identity(&resolved)?;
     if let Some(live) = live {
         for ancestor in resolved.ancestors() {
@@ -108,7 +108,7 @@ pub fn export(path: &Path, report: &Report) -> Result<()> {
         .file_name()
         .context("expected staging directory name")?;
     let live = live_directory()?;
-    let dir = parent(path.parent().context("missing parent")?, live)?;
+    let dir = parent(path.parent().context("missing parent")?, name, live)?;
     let flags = match openat(&dir, name, DIR, Mode::empty()) {
         Err(Errno::NOENT) => RenameFlags::NOREPLACE,
         Err(e) => return Err(e).context("expected new or empty directory without symlinks"),

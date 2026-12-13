@@ -17,7 +17,7 @@ target/release/rustnet-opensnitch --input capture.jsonl --dry-run
 target/release/rustnet-opensnitch --input capture.jsonl --security-findings --json
 ```
 
-默认只生成报告，省略 `--dry-run` 效果相同。报告涵盖出站 TCP 和 UDP。DNS 查询或解密的 QUIC 客户端 Initial 可以确定 UDP 方向。发起方未知的检测结果仅供查看。每个 ID 对应可执行路径、IP、端口和协议。过滤前会合并相同条件的所有检测结果和限制。只要有一项限制，整个条目就仅供查看。观测到流量并不表示可信。
+默认只生成报告，省略 `--dry-run` 效果相同。报告涵盖出站 TCP 和 UDP。DNS 查询或解密的 QUIC 客户端 Initial 可以确定 UDP 方向。每个 ID 对应可执行路径、IP、端口和协议。相同条件下至少要有一次观测能确认通信由本机发起，否则检测结果仅供查看。过滤前会合并相同条件的所有检测结果和限制。只要有一项限制，整个条目就仅供查看。观测到流量并不表示可信。
 
 - 支持版本 1 的单行 JSON 和 JSONL 快照。版本 2 的增量记录需要完整基线和连续的序列。更新时保留之前的检测 ID，移除的连接按条件汇总，完整快照重置活动集合。丢包、采集失败和跳过的快照会触发警告。增量链断裂、计数不符、未知版本、单条超过 16 MiB 或同时活动的连接或不同的条件组合超过 10,000 个时停止处理。请从完整快照处分割文件。
 - 完整模式新增每条连接的 `security.findings` 检测代码和可选的 `security.tls`、`security.ssh`。旧版和基本记录缺少此证据。程序不按 PID 关联数量有限的摘要样本，也不解析界面文本。未发现问题不代表安全。

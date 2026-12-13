@@ -175,6 +175,36 @@ fn rejects_invalid_records_before_creating_output() {
 }
 
 #[test]
+fn outbound_evidence_resolves_only_the_initiator_for_the_same_tuple() {
+    let mut existing = flow("existing");
+    existing["direction"] = Value::Null;
+    let mut new = flow("new");
+    new["local"]["port"] = json!(53001);
+    new["security"] = json!({"findings":[]});
+    for rows in [
+        vec![existing.clone(), new.clone()],
+        vec![new.clone(), existing.clone()],
+    ] {
+        let result = report(&snapshot(rows).to_string());
+        let entry = &result["entries"][0];
+        assert_eq!(entry["findings"], json!(["tls_weak_cipher"]));
+        assert!(entry["report_only"].is_null());
+    }
+
+    let mut other = new.clone();
+    other["remote"]["port"] = json!(8443);
+    let result = report(&snapshot(vec![existing.clone(), other]).to_string());
+    assert_eq!(result["entries"][0]["report_only"], "unknown initiator");
+
+    existing["process"]["attribution_match"] = json!("procfs-relaxed");
+    let result = report(&snapshot(vec![existing, new]).to_string());
+    assert_eq!(
+        result["entries"][0]["report_only"],
+        "missing or inexact attribution"
+    );
+}
+
+#[test]
 fn restrictions_and_findings_are_combined_before_filtering() {
     let mut container = flow("container");
     container["container"] = json!({"name":"test"});
@@ -336,6 +366,20 @@ mod linux {
         assert_eq!(before, fs::read(out.join("manifest.json")).unwrap());
         assert_eq!(fs::read_dir(base).unwrap().count(), 4);
         assert_eq!(fs::read_dir(live).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn rejects_rules_under_a_symlink_to_opensnitch() {
+        let dir = tempdir().unwrap();
+        let parent = dir.path().join("opensnitch");
+        fs::create_dir(&parent).unwrap();
+        let alias = dir.path().join("alias");
+        symlink(&parent, &alias).unwrap();
+        let input = snapshot(vec![flow("a")]).to_string();
+        let out = export(&input, &alias.join("rules"), "deny");
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("OpenSnitch directory"));
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
     }
 
     #[test]

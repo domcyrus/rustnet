@@ -61,9 +61,6 @@ fn serialize_restrictions<S: serde::Serializer>(
 
 fn restrict(reasons: &mut BTreeSet<&'static str>, flow: &Flow, p: &Process) {
     let r = &flow.remote;
-    if flow.direction.is_none() {
-        reasons.insert("unknown initiator");
-    }
     if flow.container || flow.kubernetes {
         reasons.insert("container or Kubernetes scope");
     }
@@ -130,7 +127,6 @@ impl Entry {
     fn observe(&mut self, security: Security) {
         for finding in security.findings {
             self.remediation.insert(match finding.as_str() {
-                "tls_legacy_offer_or_record" => "Confirm the server selection with a complete handshake before acting.",
                 "tls_alert" => "Check the alert and handshake failure before changing policy.",
                 "ssh_terrapin" => "Possible Terrapin (CVE-2023-48795). Patch both peers and enable strict key exchange.",
                 id if id.starts_with("ssh_") => "Upgrade both SSH peers and disable legacy protocol and algorithm choices.",
@@ -215,7 +211,7 @@ impl Recording {
             });
         restrict(&mut entry.restrictions, &f, &p);
         entry.includes_historic |= f.historic;
-        entry.outbound |= f.direction.is_some();
+        entry.outbound |= f.direction.as_deref() == Some("outbound");
         entry
             .attribution
             .insert(p.attribution_match.unwrap_or_else(|| "unknown".into()));
@@ -249,6 +245,9 @@ impl Recording {
             // observation of exactly the same firewall conditions.
             if (findings_only || !entry.outbound) && entry.findings.is_empty() {
                 continue;
+            }
+            if !entry.outbound {
+                entry.restrictions.insert("unknown initiator");
             }
             if entry.remediation.is_empty() {
                 entry.remediation.insert("Verify application ownership and business need. Observed traffic is not evidence of trust.");
@@ -341,11 +340,7 @@ impl Report {
                 }
             } else if let Some(file) = &e.file {
                 writeln!(out, "  {file}")?;
-            } else if e
-                .findings
-                .iter()
-                .any(|id| !matches!(id.as_str(), "tls_alert" | "tls_legacy_offer_or_record"))
-            {
+            } else if e.findings.iter().any(|id| id != "tls_alert") {
                 writeln!(
                     out,
                     "  Review a destination-specific deny only if the entire tuple should be blocked."
