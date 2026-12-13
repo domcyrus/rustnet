@@ -490,7 +490,7 @@ pub fn draw(
     ui_state.bar_animations.finish_frame();
 
     if let Some(filter_area) = filter_area {
-        draw_filter_input(f, ui_state, filter_area);
+        draw_filter_input(f, ui_state, connections, filter_area);
     }
 
     if ui_state.show_help {
