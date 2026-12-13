@@ -52,6 +52,9 @@ pub fn dispatch_key(
     ctx: &mut HandlerContext<'_>,
 ) -> Option<Vec<Effect>> {
     use crossterm::event::{KeyCode, KeyModifiers};
+    if !ctx.ui_state.filter_mode && ctx.ui_state.palette.handle(key) {
+        return Some(Vec::new());
+    }
     if !ctx.ui_state.filter_mode || ctx.ui_state.show_help {
         match (key.code, key.modifiers) {
             (KeyCode::Char(n @ '1'..='5'), KeyModifiers::NONE) => {
@@ -361,6 +364,7 @@ pub fn draw(
     stats: &AppStats,
     click_regions: &mut ClickableRegions,
 ) -> Result<()> {
+    let _palette = ui_state.palette.for_frame();
     click_regions.clear();
     ui_state.graph_animation_visible.set(false);
     ui_state

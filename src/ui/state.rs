@@ -653,6 +653,7 @@ pub struct UiState {
     pub selected_connection_index_hint: Cell<Option<usize>>,
     #[doc(hidden)]
     pub selected_grouped_index_hint: Cell<Option<usize>>,
+    pub(super) palette: super::theme::Picker,
     pub show_help: bool,
     pub quit_confirmation: bool,
     pub clear_confirmation: bool,
@@ -766,6 +767,7 @@ impl Default for UiState {
             selected_connection_key: None,
             selected_connection_index_hint: Cell::new(None),
             selected_grouped_index_hint: Cell::new(None),
+            palette: Default::default(),
             show_help: false,
             quit_confirmation: false,
             clear_confirmation: false,

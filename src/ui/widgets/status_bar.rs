@@ -475,6 +475,9 @@ pub(in crate::ui) fn draw_status_bar(
     } else if ui_state.clear_confirmation {
         Paragraph::new(" Press 'x' again to clear all connections or any other key to cancel ")
             .style(theme::status_bar_confirm())
+    } else if let Some(name) = ui_state.palette.preview_name() {
+        Paragraph::new(format!(" {name} · ←/→ cycle · Enter keep · Esc cancel"))
+            .style(theme::status_bar_default())
     } else if let Some(message) = clipboard_message {
         Paragraph::new(format!(" {message} ")).style(theme::status_bar_success())
     } else if let Some(error) = capture_error {
