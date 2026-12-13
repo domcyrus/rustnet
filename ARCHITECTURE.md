@@ -304,7 +304,7 @@ The same backend publishes a socket snapshot every 5 seconds for the Host tab. T
   - Note: CAP_NET_ADMIN is NOT required (uses read-only, non-promiscuous packet capture)
 
 **Fallback Behavior:**
-- Reusing an unreadable startup path requires a fresh task-file scan per lookup to check the socket inode, TGID, start time and exec generation. Procfs results bypass the event cache. Exact UDP paths also require a unique current tuple in the UDP table.
+- Reusing an unreadable startup path requires a fresh task-file scan per lookup to check the socket inode, TGID, start time and exec generation. The kernel walks the full descriptor table but returns only holders of that inode. RustNet serializes filter changes and scans on the same iterator link so a second owner cannot be hidden by another lookup. Procfs results bypass the event cache. Exact UDP paths also require a unique current tuple in the UDP table.
 - If the task-file iterator is unavailable, keeps the live eBPF tracker and uses the procfs startup inventory
 - If the live eBPF tracker fails to load, automatically falls back to procfs mode
 - TUI Statistics panel shows active detection method

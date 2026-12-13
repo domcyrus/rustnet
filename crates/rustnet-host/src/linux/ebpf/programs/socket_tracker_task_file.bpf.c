@@ -6,6 +6,16 @@
 #define TASK_COMM_LEN 16
 #define TASK_FILE_OWNER_SIZE 48
 
+/* Zero for the startup inventory. Later scans need every holder of one
+ * inode, including processes other than the original owner. */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
+    __type(key, __u32);
+    __type(value, __u64);
+} target_inode SEC(".maps");
+
 /* Binary record consumed by task_file.rs. */
 struct task_file_owner
 {
@@ -35,8 +45,14 @@ int snapshot_task_file_owners(struct bpf_iter__task_file *ctx)
     if (!task || !file || !bpf_sock_from_file(file))
         return 0;
 
+    __u32 key = 0;
+    const __u64 *target = bpf_map_lookup_elem(&target_inode, &key);
+    __u64 inode = file->f_inode->i_ino;
+    if (target && *target && *target != inode)
+        return 0;
+
     struct task_file_owner owner = {};
-    owner.inode = BPF_CORE_READ(file, f_inode, i_ino);
+    owner.inode = inode;
     owner.tgid = BPF_CORE_READ(task, tgid);
     owner.uid = BPF_CORE_READ(task, cred, euid.val);
 

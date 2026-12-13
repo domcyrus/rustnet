@@ -81,10 +81,12 @@ then only inspect processes owned by the target user, and Kubernetes log
 directories under `/var/log/pods` may become unreadable. On Linux 5.11 and
 newer, the default eBPF path inventories socket owners before the drop. RustNet
 retains a read-only task-file iterator link that can still enumerate socket owners
-across users. Before reusing an otherwise unreadable startup path, it checks
-current ownership and the process's start time and exec generation through that
-link. If you rely on procfs-only attribution, such as a build without eBPF or an older
-kernel, and need to attribute other users' processes, use `--no-uid-drop`.
+across users. A private, single-entry BPF map selects the socket inode to check.
+The BPF program can only read the filter. Before reusing an otherwise
+unreadable startup path, RustNet uses the link to check current ownership,
+process start time and exec generation. If you rely on procfs-only attribution,
+such as a build without eBPF or an older kernel, and need to attribute other
+users' processes, use `--no-uid-drop`.
 
 ### Graceful Degradation
 
