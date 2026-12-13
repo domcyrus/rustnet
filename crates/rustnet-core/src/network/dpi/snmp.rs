@@ -45,28 +45,18 @@ pub(super) fn analyze_snmp(payload: &[u8]) -> Option<SnmpInfo> {
     let (version_bytes, offset) = read_tlv(payload, offset, BER_INTEGER)?;
     let version = parse_version(version_bytes)?;
 
-    // Parse community string for v1/v2c (OCTET STRING). It is mandatory in
-    // both versions (RFC 1157 §4, RFC 3416), so its absence means the
-    // payload is not SNMP.
-    let (community, pdu_type, v3_security_level, v3_discovery) = match version {
+    let (pdu_type, v3_security_level, v3_discovery) = match version {
         SnmpVersion::V1 | SnmpVersion::V2c => {
-            let (community_bytes, offset) = read_tlv(payload, offset, BER_OCTET_STRING)?;
-            let community = std::str::from_utf8(community_bytes)
-                .ok()
-                .map(|s| s.to_string());
-
-            // The PDU tag directly follows the community string.
-            (community, pdu_type_at(payload, offset)?, None, false)
+            // Validate the required community TLV without copying its secret into snapshots.
+            let offset = skip_tlv(payload, offset, BER_OCTET_STRING)?;
+            (pdu_type_at(payload, offset)?, None, false)
         }
-        SnmpVersion::V3 => {
-            let (pdu, sec_level, discovery) = v3_details(payload, offset)?;
-            (None, pdu, sec_level, discovery)
-        }
+        SnmpVersion::V3 => v3_details(payload, offset)?,
     };
 
     Some(SnmpInfo {
         version,
-        community,
+        community: None,
         pdu_type,
         v3_security_level,
         v3_discovery,
@@ -391,7 +381,8 @@ mod tests {
         let packet = build_snmp_v1_get("public");
         let info = analyze_snmp(&packet).expect("should parse");
         assert_eq!(info.version, SnmpVersion::V1);
-        assert_eq!(info.community, Some("public".to_string()));
+        assert!(info.community.is_none());
+        assert!(!format!("{info:?}").contains("public"));
         assert_eq!(info.pdu_type, SnmpPduType::GetRequest);
     }
 
@@ -400,7 +391,8 @@ mod tests {
         let packet = build_snmp_v2c_response("private");
         let info = analyze_snmp(&packet).expect("should parse");
         assert_eq!(info.version, SnmpVersion::V2c);
-        assert_eq!(info.community, Some("private".to_string()));
+        assert!(info.community.is_none());
+        assert!(!format!("{info:?}").contains("private"));
         assert_eq!(info.pdu_type, SnmpPduType::GetResponse);
     }
 

@@ -444,7 +444,7 @@ fn apply_packet(conn: &mut Connection, parsed: &ParsedPacket, now: SystemTime) -
     }
 
     if let Some(dpi_result) = &parsed.dpi_result {
-        merge_dpi_info(conn, dpi_result);
+        merge_dpi_info(conn, dpi_result, parsed.is_outgoing);
     }
 
     // Once set, process info is immutable to prevent conflicts between sources.
@@ -598,7 +598,16 @@ pub(crate) fn create_connection_from_packet(parsed: &ParsedPacket, now: SystemTi
 }
 
 /// Merge DPI information into an existing connection
-fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult) {
+fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult, outgoing: bool) {
+    // RESP reply arrays can look exactly like commands on nonstandard ports.
+    // When we saw the handshake, only the TCP initiator can issue requests.
+    if matches!(dpi_result.application, ApplicationProtocol::Redis(_))
+        && conn
+            .connection_direction
+            .is_some_and(|client| client != outgoing)
+    {
+        return;
+    }
     let connection_direction = conn.connection_direction;
     let local_port = conn.local_addr.port();
     let remote_port = conn.remote_addr.port();
@@ -1161,7 +1170,6 @@ fn merge_ssh_info(
 /// while preserving any observed non-discovery plaintext exchange so a later
 /// `authPriv` packet on the same flow never suppresses observed plaintext.
 fn merge_snmp_info(old_info: &mut SnmpInfo, new_info: &SnmpInfo) {
-    set_if_absent(&mut old_info.community, &new_info.community);
     old_info.pdu_type = new_info.pdu_type;
 
     let rank = |level: Option<SnmpV3SecurityLevel>, discovery: bool| -> u8 {
@@ -1215,6 +1223,9 @@ fn merge_mqtt_info(old_info: &mut MqttInfo, new_info: &MqttInfo) {
 fn update_connection_rates(conn: &mut Connection) {
     conn.update_rates();
 }
+
+#[cfg(test)]
+mod crypto_review;
 
 #[cfg(test)]
 mod tests {
