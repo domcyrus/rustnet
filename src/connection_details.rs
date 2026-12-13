@@ -24,22 +24,27 @@ struct Fields<F>(F);
 impl<F: FnMut(DetailField)> Fields<F> {
     fn app_rows(&mut self, rows: impl IntoIterator<Item = (&'static str, Option<String>)>) {
         for (label, value) in rows {
-            (self.0)(DetailField {
-                label,
-                value,
-                warning: false,
-                positive: false,
-            });
+            self.row(label, value, false);
         }
     }
 
     fn row(&mut self, label: &'static str, value: Option<String>, warning: bool) {
-        (self.0)(DetailField {
-            label,
-            value,
-            warning,
-            positive: false,
-        });
+        self.styled_row(label, value, warning, false);
+    }
+
+    fn tls_version_and_cipher(&mut self, tls: Option<&TlsInfo>) {
+        self.row(
+            "TLS Version",
+            tls.and_then(|t| t.version.map(|v| v.to_string())),
+            tls.is_some_and(tls_legacy_version_warning),
+        );
+        let grade = tls.and_then(TlsInfo::assess_cipher_suite).map(|c| c.grade);
+        self.styled_row(
+            "Cipher Suite",
+            tls.and_then(TlsInfo::format_cipher_suite),
+            matches!(grade, Some(CryptoGrade::Weak | CryptoGrade::Broken)),
+            grade == Some(CryptoGrade::Recommended),
+        );
     }
 
     fn styled_row(
@@ -58,18 +63,8 @@ impl<F: FnMut(DetailField)> Fields<F> {
     }
 }
 
-fn tls_legacy_version_warning(tls: Option<&TlsInfo>) -> bool {
-    tls.is_some_and(|t| t.version_from_server && t.version.is_some_and(TlsVersion::is_legacy))
-}
-
-fn tls_cipher_warning(tls: Option<&TlsInfo>) -> bool {
-    tls.and_then(TlsInfo::assess_cipher_suite)
-        .is_some_and(|c| matches!(c.grade, CryptoGrade::Weak | CryptoGrade::Broken))
-}
-
-fn tls_cipher_recommended(tls: Option<&TlsInfo>) -> bool {
-    tls.and_then(TlsInfo::assess_cipher_suite)
-        .is_some_and(|c| c.grade == CryptoGrade::Recommended)
+fn tls_legacy_version_warning(tls: &TlsInfo) -> bool {
+    tls.version_from_server && tls.version.is_some_and(TlsVersion::is_legacy)
 }
 
 fn tls_kex_warning(tls: Option<&TlsInfo>) -> bool {
@@ -97,7 +92,7 @@ fn tls_security_summary(tls: Option<&TlsInfo>) -> (Option<String>, bool, bool) {
     let mut positives: Vec<&'static str> = Vec::new();
     let mut has_verified_positive = false;
 
-    if tls.version_from_server && tls.version.is_some_and(TlsVersion::is_legacy) {
+    if tls_legacy_version_warning(tls) {
         issues.push("Legacy TLS/SSL");
     }
     if tls.is_downgrade_detected() {
@@ -370,17 +365,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                         tls.and_then(|t| (!t.alpn.is_empty()).then(|| t.alpn.join(", "))),
                     ),
                 ]);
-                details.row(
-                    "TLS Version",
-                    tls.and_then(|t| t.version.map(|v| v.to_string())),
-                    tls_legacy_version_warning(tls),
-                );
-                details.styled_row(
-                    "Cipher Suite",
-                    tls.and_then(|t| t.format_cipher_suite()),
-                    tls_cipher_warning(tls),
-                    tls_cipher_recommended(tls),
-                );
+                details.tls_version_and_cipher(tls);
                 details.row(
                     "Key Exchange",
                     tls.and_then(|t| t.format_key_exchange()),
@@ -582,17 +567,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                     ),
                     ("SNI", tls.and_then(|t| t.sni.clone())),
                 ]);
-                details.row(
-                    "TLS Version",
-                    tls.and_then(|t| t.version.map(|v| v.to_string())),
-                    tls_legacy_version_warning(tls),
-                );
-                details.styled_row(
-                    "Cipher Suite",
-                    tls.and_then(|t| t.format_cipher_suite()),
-                    tls_cipher_warning(tls),
-                    tls_cipher_recommended(tls),
-                );
+                details.tls_version_and_cipher(tls);
             }
             crate::network::types::ApplicationProtocol::Redis(info) => {
                 details.app_rows([
@@ -627,17 +602,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                     ),
                     ("SNI", tls.and_then(|t| t.sni.clone())),
                 ]);
-                details.row(
-                    "TLS Version",
-                    tls.and_then(|t| t.version.map(|v| v.to_string())),
-                    tls_legacy_version_warning(tls),
-                );
-                details.styled_row(
-                    "Cipher Suite",
-                    tls.and_then(|t| t.format_cipher_suite()),
-                    tls_cipher_warning(tls),
-                    tls_cipher_recommended(tls),
-                );
+                details.tls_version_and_cipher(tls);
             }
             crate::network::types::ApplicationProtocol::Ftp(info) => {
                 let response = match (info.response_code, &info.response_message) {

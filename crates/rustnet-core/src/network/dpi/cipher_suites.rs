@@ -974,11 +974,6 @@ pub fn format_cipher_suite(code: u16) -> String {
     }
 }
 
-/// Check if a cipher suite is considered recommended by modern standards
-pub const fn is_secure_cipher_suite(code: u16) -> bool {
-    matches!(assess_cipher_suite(code).grade, CryptoGrade::Recommended)
-}
-
 /// Classification of a TLS Named Group (IANA Supported Groups / `key_share`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NamedGroupKind {
@@ -1008,11 +1003,6 @@ pub struct NamedGroupInfo {
 }
 
 impl NamedGroupInfo {
-    /// Whether this group provides post-quantum key establishment (hybrid or pure).
-    pub const fn is_post_quantum(self) -> bool {
-        matches!(self.kind, NamedGroupKind::PqHybrid | NamedGroupKind::PqPure)
-    }
-
     /// Short category suffix for UI labels.
     pub const fn kind_label(self) -> Option<&'static str> {
         match self.kind {
@@ -1105,7 +1095,6 @@ mod tests {
         );
         // CCM_8 has a truncated 64-bit tag (excluded by BSI TR-02102-2).
         assert_eq!(assess_cipher_suite(0x1305).grade, CryptoGrade::Weak);
-        assert!(!is_secure_cipher_suite(0x1305));
     }
 
     #[test]
@@ -1121,8 +1110,6 @@ mod tests {
     fn test_security_classification_rfc10015_and_broken() {
         assert_eq!(assess_cipher_suite(0x1301).grade, CryptoGrade::Recommended);
         assert_eq!(assess_cipher_suite(0xc02f).grade, CryptoGrade::Recommended);
-        assert!(is_secure_cipher_suite(0x1301));
-        assert!(is_secure_cipher_suite(0xc02f));
 
         // TLS 1.3 suites do not encode key exchange; PFS requires a ServerHello key_share.
         assert_eq!(assess_cipher_suite(0x1301).forward_secrecy, None);
@@ -1133,7 +1120,6 @@ mod tests {
         assert_eq!(assess_cipher_suite(0x009c).forward_secrecy, Some(false));
         assert_eq!(assess_cipher_suite(0x009e).grade, CryptoGrade::Weak);
         assert_eq!(assess_cipher_suite(0xccaa).grade, CryptoGrade::Weak);
-        assert!(!is_secure_cipher_suite(0x009e));
 
         // Broken suites: RC4, 3DES, NULL, EXPORT, anon.
         for broken in [0x0004, 0x000a, 0x0001, 0x0003, 0x0034] {
@@ -1142,7 +1128,6 @@ mod tests {
                 CryptoGrade::Broken,
                 "0x{broken:04x}"
             );
-            assert!(!is_secure_cipher_suite(broken));
         }
 
         // Unknown suites remain Unknown so they don't trigger false positives.
@@ -1197,7 +1182,7 @@ mod tests {
         let mlkem = classify_named_group(0x11ec);
         assert_eq!(mlkem.name, Some("X25519MLKEM768"));
         assert_eq!(mlkem.kind, NamedGroupKind::PqHybrid);
-        assert!(mlkem.is_post_quantum());
+        assert_eq!(classify_named_group(0x0201).kind, NamedGroupKind::PqPure);
         assert_eq!(
             format_named_group(0x11ec, true),
             "X25519MLKEM768 (PQ Hybrid)"
@@ -1226,7 +1211,6 @@ mod tests {
         // BCP-195-recommended nor cryptographically deprecated).
         assert_eq!(assess_cipher_suite(0xc05c).grade, CryptoGrade::Acceptable);
         assert_eq!(assess_cipher_suite(0xc086).grade, CryptoGrade::Acceptable);
-        assert!(!is_secure_cipher_suite(0xc05c));
 
         // Additional PSK/ECDH NULL-encryption suites are Broken.
         for null_suite in [0x002c, 0x00b0, 0xc001, 0xc03a] {

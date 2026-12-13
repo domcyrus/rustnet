@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Replace `libbpf-cargo` with direct Clang and `libbpf-rs` eBPF object compilation and drop the unused `procfs` dependency, removing `chrono` (RUSTSEC-2026-0543) and both `unsafe` eBPF skeleton lifetime transmutes (#797)
 - Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650
 
 ### Added
