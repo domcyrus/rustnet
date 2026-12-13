@@ -7,13 +7,15 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
     // Preserve the first command's display metadata. Inspect only complete, framed
     // commands after it for evidence of AUTH, never scan inside argument values.
     let mut rest = &payload[..payload.len().min(64 * 1024)];
-    let (mut first, tail) = parse_command(rest, to_redis_port)?;
+    let (mut first, tail) = parse_command(rest, !to_redis_port)?;
     rest = tail;
     for _ in 1..32 {
         if first.has_cleartext_auth || rest.is_empty() {
             break;
         }
-        let Some((next, tail)) = parse_command(rest, to_redis_port) else {
+        // The first frame identified Redis. Unlisted commands such as TIME
+        // can precede AUTH, but every frame must still parse completely.
+        let Some((next, tail)) = parse_command(rest, false) else {
             break;
         };
         first.has_cleartext_auth |= next.has_cleartext_auth;
@@ -22,7 +24,7 @@ pub(super) fn analyze_redis(payload: &[u8], to_redis_port: bool) -> Option<Redis
     Some(first)
 }
 
-fn parse_command(payload: &[u8], to_redis_port: bool) -> Option<(RedisInfo, &[u8])> {
+fn parse_command(payload: &[u8], require_known_command: bool) -> Option<(RedisInfo, &[u8])> {
     let mut rest = payload.strip_prefix(b"*")?;
     let count = number(&mut rest)?;
     if !(1..=128).contains(&count) {
@@ -73,8 +75,7 @@ fn parse_command(payload: &[u8], to_redis_port: bool) -> Option<(RedisInfo, &[u8
         return None;
     }
     let command = std::str::from_utf8(command).ok()?.to_ascii_uppercase();
-    // On other ports require a known command as well as complete RESP framing.
-    if !to_redis_port
+    if require_known_command
         && !matches!(
             command.as_str(),
             "ACL"

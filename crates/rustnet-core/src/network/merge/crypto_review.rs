@@ -48,6 +48,22 @@ fn compatibility_record_is_not_negotiated_tls10() {
 }
 
 #[test]
+fn invalid_supported_versions_never_confirms_a_legacy_version() {
+    for extension in [
+        "002b0000",
+        "002b0003030400",
+        "002b00020301",
+        "002b00027f1c",
+        "002b00020304 002b00020304",
+    ] {
+        let hello = build_server_hello(&from_hex(extension));
+        let conn = tcp(50000, 443, &[(false, &record(&hello))]);
+        assert_eq!(tls(&conn).negotiated_version(), None, "{extension}");
+        assert!(findings(conn).is_empty(), "{extension}");
+    }
+}
+
+#[test]
 fn control_legacy_server_is_flagged() {
     let mut hello = build_server_hello(&[]);
     hello[5] = 1;
@@ -79,6 +95,32 @@ fn control_complete_hybrid_server_share() {
     assert!(t.key_exchange_info().unwrap().is_post_quantum());
     assert_eq!(t.observed_forward_secrecy(), Some(true));
     assert_eq!(findings(conn), vec![]);
+}
+
+#[test]
+fn uncompressed_point_tag_is_required_for_classical_and_hybrid_shares() {
+    for (group, size) in [
+        (0x0017u16, 65u16),
+        (0x0018, 97),
+        (0x0019, 133),
+        (0x11eb, 65 + 1088),
+        (0x11ed, 97 + 1568),
+    ] {
+        let mut ext = from_hex("002b00020304 0033");
+        for value in [size + 4, group, size] {
+            ext.extend_from_slice(&value.to_be_bytes());
+        }
+        let start = ext.len();
+        ext.resize(start + usize::from(size), 1);
+        for tag in [0, 2, 4] {
+            ext[start] = tag;
+            let wire = record(&build_server_hello(&ext));
+            let conn = tcp(50000, 443, &[(false, &wire)]);
+            let info = tls(&conn);
+            assert_eq!(info.key_exchange_group, (tag == 4).then_some(group));
+            assert_eq!(info.observed_forward_secrecy(), (tag == 4).then_some(true));
+        }
+    }
 }
 
 #[test]
@@ -127,6 +169,16 @@ fn redis_reply_arrays_are_not_requests() {
     for (local, remote, client) in [(50000, 6380, true), (6380, 50000, false)] {
         assert_eq!(findings(tcp(local, remote, &[(client, data)])).len(), 1);
         assert!(findings(tcp(local, remote, &[(!client, data)])).is_empty());
+    }
+}
+
+#[test]
+fn redis_pipeline_skips_unlisted_commands_after_identification() {
+    let pipeline = b"*1\r\n$4\r\nPING\r\n*1\r\n$4\r\nTIME\r\n*2\r\n$4\r\nAUTH\r\n$4\r\ndemo\r\n";
+    for (local, remote, client) in [(50000, 6380, true), (6380, 50000, false)] {
+        let conn = tcp(local, remote, &[(client, pipeline)]);
+        assert_eq!(findings(conn).len(), 1);
+        assert!(findings(tcp(local, remote, &[(!client, pipeline)])).is_empty());
     }
 }
 
