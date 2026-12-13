@@ -29,6 +29,36 @@ pub(crate) fn full_snapshot_for_test(app: &App) -> serde_json::Value {
     serde_json::to_value(snapshot).unwrap()
 }
 
+/// Exercise both wire encoders from workspace integration tests without
+/// exposing the internal snapshot types or requiring live capture.
+#[doc(hidden)]
+pub fn encode_snapshots_for_test(
+    frames: impl IntoIterator<Item = Vec<crate::network::types::Connection>>,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    let app = App::new_with_preopened_pcap(
+        crate::app::Config {
+            resolve_dns: false,
+            disable_geoip: true,
+            ..Default::default()
+        },
+        Default::default(),
+        None,
+    )?;
+    let mut encoder = IncrementalEncoder::default();
+    frames
+        .into_iter()
+        .map(|connections| {
+            app.set_connections_snapshot_for_test(connections);
+            let (_, snapshot) =
+                SnapshotEnvelope::new(&app, None, RuntimePhase::Running, None, None, true);
+            Ok((
+                output::serialize_record(&snapshot)?,
+                encoder.serialize(snapshot)?,
+            ))
+        })
+        .collect()
+}
+
 /// Default full-snapshot output schema.
 pub const SCHEMA_VERSION: u8 = 1;
 

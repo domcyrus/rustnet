@@ -101,6 +101,7 @@ sudo rustnet
 
 - [安装](INSTALL.zh-CN.md)：平台支持、权限配置、静态二进制与故障排查
 - [使用](USAGE.zh-CN.md)：操作、过滤、无界面自动化与抓包导出
+- [OpenSnitch 审核指南](docs/OPENSNITCH.zh-CN.md)（仅开发版）
 - [安全](SECURITY.zh-CN.md)：沙箱、权限管理、网络通信与供应链安全
 - [架构](ARCHITECTURE.zh-CN.md)：各平台后端与性能
 - [性能分析](PROFILING.zh-CN.md)：CPU 与无界面快照性能分析

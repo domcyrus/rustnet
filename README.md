@@ -101,6 +101,7 @@ On macOS, configuring BPF access also allows running without `sudo` (falling bac
 
 - [Installation](INSTALL.md): platforms, permissions, static binaries, and troubleshooting
 - [Usage](USAGE.md): controls, filtering, headless automation, and capture exports
+- [OpenSnitch review guide](docs/OPENSNITCH.md) (development builds only)
 - [Security](SECURITY.md): sandboxing, privilege management, network communication, and supply chain security
 - [Architecture](ARCHITECTURE.md): platform backends and performance
 - [Profiling](PROFILING.md): CPU and headless snapshot performance profiling

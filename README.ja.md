@@ -100,6 +100,7 @@ macOS で BPF へのアクセスを設定すれば `sudo` なしでも実行で�
 ## ドキュメント
 
 - [使用方法](USAGE.ja.md)：基本操作、表示、設定
+- [OpenSnitch 確認ガイド](docs/OPENSNITCH.ja.md)（開発版のみ）
 - [QUIC 検査](QUIC.ja.md)：ハンドシェイク保持とライブラリ互換性（v1.7.0 以降で利用可能）
 - [Kubernetes とコンテナ](KUBERNETES.ja.md)：所有者特定とキャプチャの出力
 - [他ツールとの比較](COMPARISON.ja.md)：類似ツールとの比較

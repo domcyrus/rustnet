@@ -932,8 +932,7 @@ impl App {
         self.snapshot_generation.fetch_add(1, Ordering::Release);
     }
 
-    /// Seed the UI snapshot directly. Tests only.
-    #[cfg(test)]
+    /// Seed the snapshot directly for unit and workspace integration tests.
     pub(crate) fn set_connections_snapshot_for_test(&self, snapshot: Vec<Connection>) {
         let mut published = self.connections_snapshot.write().unwrap();
         *published = snapshot;
