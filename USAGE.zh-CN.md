@@ -217,8 +217,9 @@ EOF 或读取失败会请求正常关闭并输出终态记录。`--include-histo
 
 在 Linux 上，挂载 eBPF 程序之前打开的套接字仍可能匹配为 `procfs-exact`。
 如果降权后无法读取可执行文件路径，对于 `procfs-exact` 或 `startup-snapshot` 匹配，
-只有当 PID、进程名、启动时间和套接字身份仍然一致时，才会复用启动时记录的路径。
-仅凭 PID 无法确定路径，因此 `process.executable` 可能为 null。
+RustNet 会核对 PID、进程名和启动时间，并通过 eBPF 的 task-file 迭代器重新检查。
+只有同一进程仍持有该套接字，且自 RustNet 启动以来未通过 `exec()` 切换程序（包括同名程序），
+才会复用启动时记录的路径。无法验证时，即使已知 PID，`process.executable` 也会保持为 null。
 
 #### Schema 约定
 

@@ -225,8 +225,10 @@ existing cache limits.
 On Linux, sockets opened before eBPF attaches can still produce a `procfs-exact`
 match. If RustNet can no longer read the executable after dropping privileges,
 it can reuse the startup path for an exact match or a `startup-snapshot` match.
-The PID, process name, start time and socket identity must still match. A PID
-alone cannot establish the executable path, so `process.executable` may be null.
+RustNet checks the PID, process name and start time. A fresh eBPF task-file scan
+must confirm that the same process still holds the socket and has not called
+`exec()` since startup, even if the new program has the same name. If verification
+fails or is unavailable, `process.executable` stays null even when a PID is known.
 
 #### Schema contract
 

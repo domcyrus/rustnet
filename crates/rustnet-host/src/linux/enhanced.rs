@@ -76,19 +76,19 @@ impl EnhancedLinuxProcessLookup {
             }
         };
 
-        // Attach the live tracker before taking the one-shot task-file
+        // Attach the live tracker before taking the startup task-file
         // inventory. Connections created during or after the inventory are
         // then covered by fentry/kprobe even if the iterator does not visit
         // them. Keep the iterator in a separate BPF object so an older kernel
         // can reject it without disabling the live tracker.
-        let startup_owners = if ebpf_tracker.is_some() {
+        let (startup_owners, verifier) = if ebpf_tracker.is_some() {
             match snapshot_task_file_owners() {
-                Ok(owners) => {
+                Ok((owners, verifier)) => {
                     info!(
                         "eBPF task-file startup snapshot found owners for {} socket inodes",
                         owners.len()
                     );
-                    owners
+                    (owners, Some(verifier))
                 }
                 Err(error) => {
                     info!(
@@ -101,7 +101,8 @@ impl EnhancedLinuxProcessLookup {
         } else {
             Default::default()
         };
-        let procfs_lookup = LinuxProcessLookup::new_with_bpf_startup_owners(startup_owners)?;
+        let procfs_lookup =
+            LinuxProcessLookup::new_with_bpf_startup_owners(startup_owners, verifier)?;
 
         Ok(Self {
             ebpf_tracker: RwLock::new(ebpf_tracker),
@@ -327,16 +328,20 @@ impl ProcessLookup for EnhancedLinuxProcessLookup {
             }
         }
 
-        if let Some(result) = self.lookup_process_enhanced(conn) {
-            let mut cache = self
-                .unified_cache
+        let result = self.lookup_process_enhanced(conn)?;
+        // Procfs paths require fresh ownership checks even inside the
+        // two-second cache window. Only cache event-time BPF identities.
+        if matches!(
+            result.quality,
+            crate::MatchQuality::ExactTuple | crate::MatchQuality::WildcardLocalAddress
+        ) {
+            self.unified_cache
                 .write()
-                .expect("unified_cache lock poisoned");
-            cache.lookup.insert(key, result.clone());
-            Some(result)
-        } else {
-            None
+                .expect("unified_cache lock poisoned")
+                .lookup
+                .insert(key, result.clone());
         }
+        Some(result)
     }
 
     fn refresh(&self) -> Result<()> {
@@ -432,6 +437,35 @@ mod tests {
             parent: "pod".into(),
         });
         attribution
+    }
+
+    #[test]
+    fn procfs_attribution_cannot_bypass_revalidation_through_the_event_cache() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.connect(peer.local_addr().unwrap()).unwrap();
+        let conn = Connection::new(
+            Protocol::Udp,
+            socket.local_addr().unwrap(),
+            socket.peer_addr().unwrap(),
+            ProtocolState::Udp,
+        );
+        let lookup = EnhancedLinuxProcessLookup::new().unwrap();
+        lookup.refresh().unwrap();
+        let attribution = lookup.get_process_attribution(&conn).unwrap();
+        assert_eq!(attribution.quality, MatchQuality::ProcfsExact);
+        assert_eq!(
+            attribution.executable,
+            Some(std::env::current_exe().unwrap())
+        );
+        drop(socket);
+        assert!(
+            lookup
+                .get_process_attribution(&conn)
+                .unwrap()
+                .executable
+                .is_none()
+        );
     }
 
     #[test]
