@@ -52,4 +52,6 @@ target/release/rustnet-opensnitch --input capture.jsonl \
 
 Debian 13 arm64 で [v1.8.0](https://github.com/evilsocket/opensnitch/tree/v1.8.0) を検証しました。`cargo test --locked -p rustnet-opensnitch` を実行します。`cargo test --locked -p rustnet-monitor opensnitch_reviews` で両形式の実際の出力を検証します。上流のビルド環境と Go バインディングを用意し、`RUSTNET_OPENSNITCH` を補助ツールの絶対パスに設定します。上流の `daemon` から `go test -count=1 /absolute/path/to/scripts/opensnitch/upstream_test.go` を実行すると、無効状態、IPv4 TCP、IPv6 UDP、非一致例、優先順をメモリー内で検証できます。
 
-隔離した仮想リンクで RustNet が IPv4 と IPv6 の TCP、UDP 通信を取得しました。クライアント終了後に一般ユーザーがルールを出力しました。OpenSnitch GUI は IPv6 TCP（8080）と IPv4、IPv6 UDP（53）のルールを、4 条件を保持したまま無効な状態で取り込みました。GUI で有効化してデーモンを再起動すると、その 3 件だけが遮断されました。実行ファイル、IP、ポート、プロトコルのいずれかを変えると通信できました。IPv4 TCP は別途、手動で有効化したコピーで検証しました。単一ノードで nftables と `proc` プロセス監視を使用しました。他の版と複数ノードへの取り込みは未検証です。
+隔離した仮想リンクで RustNet が IPv4 と IPv6 の TCP、UDP 通信を取得しました。クライアント終了後に一般ユーザーがルールを出力しました。OpenSnitch GUI は IPv6 TCP（8080）と IPv4、IPv6 UDP（53）のルールを、4 条件を保持したまま無効な状態で取り込みました。GUI で有効化してデーモンを再起動すると、その 3 件だけが遮断されました。実行ファイル、IP、ポート、プロトコルのいずれかを変えると通信できました。IPv4 TCP は別途、手動で有効化したコピーで検証しました。単一ノードで nftables と `proc` プロセス監視を使用しました。
+
+さらに、隔離した 2 台の仮想マシンで RustNet と OpenSnitch の両方に eBPF を使用しました。各マシンで RustNet は IPv4 と IPv6 の TCP（8080）と UDP（53）の通信を実行ファイルに正確に対応付けました。GUI で一度取り込むと、両ノードに 4 件のルールが無効な状態で保存されました。一方のノードで有効にしても、もう一方の同じルールは無効のままでした。デーモンの再起動後、各ノードで 39 件の検証に合格しました。ルールが無効なときは 13 件すべてが通信できました。有効なときは対象の 4 件だけが遮断され、残りの 9 件と別の実行ファイルからの 13 件はすべて通信できました。OpenSnitch のログでは全件で eBPF による検索を確認し、`/proc` へのフォールバックはありませんでした。他の版は未検証です。

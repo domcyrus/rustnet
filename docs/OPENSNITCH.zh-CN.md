@@ -52,4 +52,6 @@ target/release/rustnet-opensnitch --input capture.jsonl \
 
 在 Debian 13 arm64 上测试了 [v1.8.0](https://github.com/evilsocket/opensnitch/tree/v1.8.0)。运行 `cargo test --locked -p rustnet-opensnitch`。运行 `cargo test --locked -p rustnet-monitor opensnitch_reviews` 验证两种编码器的实际输出。准备好上游构建环境和 Go 绑定后，将 `RUSTNET_OPENSNITCH` 设为辅助程序绝对路径，从上游 `daemon` 目录运行 `go test -count=1 /absolute/path/to/scripts/opensnitch/upstream_test.go`，在内存中验证禁用状态、IPv4 TCP、IPv6 UDP、反例和优先级。
 
-在隔离虚拟链路上，RustNet 采集了 IPv4 和 IPv6 的 TCP、UDP 流量。客户端退出后，普通用户暂存了规则。OpenSnitch GUI 导入了 IPv6 TCP（8080）、IPv4 和 IPv6 UDP（53）的三条规则，均保持禁用且四项条件完整。在 GUI 中启用并重启守护进程后，只有这三个目标被阻断。更换可执行文件、IP、端口或协议后均可通信。IPv4 TCP 另外使用手动启用的规则副本验证。测试使用单节点、nftables 和 `proc` 进程监视器。尚未验证其他版本和多节点导入。
+在隔离虚拟链路上，RustNet 采集了 IPv4 和 IPv6 的 TCP、UDP 流量。客户端退出后，普通用户暂存了规则。OpenSnitch GUI 导入了 IPv6 TCP（8080）、IPv4 和 IPv6 UDP（53）的三条规则，均保持禁用且四项条件完整。在 GUI 中启用并重启守护进程后，只有这三个目标被阻断。更换可执行文件、IP、端口或协议后均可通信。IPv4 TCP 另外使用手动启用的规则副本验证。测试使用单节点、nftables 和 `proc` 进程监视器。
+
+另在两台隔离的虚拟机上为 RustNet 和 OpenSnitch 启用了 eBPF。RustNet 在每台虚拟机上都准确识别了 IPv4 和 IPv6 的 TCP（8080）和 UDP（53）流量对应的可执行文件。在 GUI 中导入一次，两个节点各自保存了四条禁用的规则。在一个节点上启用规则后，另一节点上的同名规则仍保持禁用。重启守护进程后，每个节点均通过了 39 项测试。禁用规则时，13 次通信全部成功。启用规则时，只有四个目标被阻断，其余九次通信和更换可执行文件后的 13 次通信均成功。OpenSnitch 日志显示所有测试都使用了 eBPF 查询，未回退到 `/proc`。尚未验证其他版本。
