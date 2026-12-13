@@ -209,6 +209,41 @@ fn tabs_bar_marks_an_active_filter_on_overview() {
 }
 
 #[test]
+fn filter_tab_accepts_only_a_visible_suffix_at_the_end() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut state = UiState::default();
+    let regions = ClickableRegions::default();
+    let connections = sample_connections();
+    state.enter_filter_mode();
+    let mut ctx = test_support::empty_ctx(&app, &mut state, &regions);
+    ctx.connections = &connections;
+    let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+    for c in "proto:tcp pro".chars() {
+        ctx.ui_state.filter_add_char(c);
+    }
+    dispatch_key(0, tab, &mut ctx).unwrap();
+    assert_eq!(ctx.ui_state.filter_query, "proto:tcp process:");
+    for c in "fir".chars() {
+        ctx.ui_state.filter_add_char(c);
+    }
+    let text = render(80, 1, |f| {
+        draw_filter_input(f, ctx.ui_state, ctx.connections, f.area())
+    });
+    assert!(text.contains("fir|efox") && text.contains("Tab"));
+    ctx.ui_state.filter_cursor_left();
+    assert!(dispatch_key(0, tab, &mut ctx).unwrap().is_empty());
+    ctx.ui_state.filter_cursor_right();
+    dispatch_key(0, tab, &mut ctx).unwrap();
+    assert_eq!(ctx.ui_state.filter_query, "proto:tcp process:firefox");
+    assert_eq!(
+        ctx.ui_state.filter_cursor_position,
+        ctx.ui_state.filter_query.len()
+    );
+    assert!(ctx.ui_state.filter_mode);
+}
+
+#[test]
 fn filter_input_mode_active_empty() {
     let ui_state = UiState {
         filter_mode: true,
@@ -6357,39 +6392,4 @@ fn rate_unit_bits_renders_across_views() {
     let iface_bits = render_app(&app, &mut state, &connections, None, 140, 12);
     assert!(iface_bits.contains("1.00 Mbps"), "{iface_bits}");
     assert!(iface_bits.contains("10.00 Mbps"), "{iface_bits}");
-}
-
-#[test]
-fn filter_tab_accepts_only_a_visible_suffix_at_the_end() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let app = test_app();
-    let mut state = UiState::default();
-    let regions = ClickableRegions::default();
-    let connections = sample_connections();
-    state.enter_filter_mode();
-    let mut ctx = test_support::empty_ctx(&app, &mut state, &regions);
-    ctx.connections = &connections;
-    let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
-    for c in "proto:tcp pro".chars() {
-        ctx.ui_state.filter_add_char(c);
-    }
-    dispatch_key(0, tab, &mut ctx).unwrap();
-    assert_eq!(ctx.ui_state.filter_query, "proto:tcp process:");
-    for c in "fir".chars() {
-        ctx.ui_state.filter_add_char(c);
-    }
-    let text = render(80, 1, |f| {
-        draw_filter_input(f, ctx.ui_state, ctx.connections, f.area())
-    });
-    assert!(text.contains("fir|efox") && text.contains("Tab"));
-    ctx.ui_state.filter_cursor_left();
-    assert!(dispatch_key(0, tab, &mut ctx).unwrap().is_empty());
-    ctx.ui_state.filter_cursor_right();
-    dispatch_key(0, tab, &mut ctx).unwrap();
-    assert_eq!(ctx.ui_state.filter_query, "proto:tcp process:firefox");
-    assert_eq!(
-        ctx.ui_state.filter_cursor_position,
-        ctx.ui_state.filter_query.len()
-    );
-    assert!(ctx.ui_state.filter_mode);
 }
