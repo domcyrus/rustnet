@@ -71,8 +71,7 @@ impl TlsParseOptions {
         }
     }
 
-    /// TCP parses whatever prefix of a truncated extension it has (more data
-    /// will never arrive); QUIC stops and waits for the reassembler.
+    /// TCP parses the captured prefix. QUIC waits for its CRYPTO reassembler.
     fn clamp_truncated_extensions(&self) -> bool {
         self.transport == TlsTransport::Tcp
     }
@@ -340,9 +339,19 @@ fn skip_hello_prefix(data: &[u8]) -> Option<usize> {
     Some(offset + 1 + session_id_len)
 }
 
+/// Only an absent supported_versions permits a legacy version fallback.
+#[derive(Clone, Copy, Default)]
+enum ServerVersion {
+    #[default]
+    Absent,
+    Tls13,
+    Invalid,
+}
+
 /// Flags collected while walking ServerHello extensions.
 #[derive(Default)]
 struct ServerExtFlags {
+    supported_versions: ServerVersion,
     has_ems: bool,
     has_etm: bool,
     has_reneg: bool,
@@ -367,7 +376,7 @@ fn parse_extensions_block(
     let extensions_len = u16::from_be_bytes([data[offset], data[offset + 1]]) as usize;
     let offset = offset + 2;
 
-    let full_block_present = data.len() - offset >= extensions_len;
+    let full_block_present = data.len() - offset == extensions_len;
     let available_ext_len = (data.len() - offset).min(extensions_len);
     let mut flags = ServerExtFlags {
         complete: full_block_present,
@@ -398,7 +407,6 @@ fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: 
         }
         legacy_version = version_from_bytes(data[0], data[1]);
         info.version = legacy_version;
-        info.version_from_server = legacy_version.is_some_and(|v| v != TlsVersion::Tls12);
     }
 
     // Inspect ServerHello.random (bytes 2..34) for HelloRetryRequest and
@@ -440,19 +448,38 @@ fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: 
     // Extensions (optional in TLS 1.2 and earlier)
     let ext_flags = parse_extensions_block(data, offset, info, false, is_hrr, opts);
 
-    // If `legacy_version` was 0x0303 (TLS 1.2) and `supported_versions` (0x002b)
-    // was not observed, promote `version_from_server = true` only when the
-    // ServerHello extensions block was completely parsed (or absent on a
-    // complete ServerHello), proving TLS 1.2 was negotiated rather than a
-    // truncated TLS 1.3 ServerHello.
-    if !is_hrr && !info.version_from_server && legacy_version == Some(TlsVersion::Tls12) {
-        let extensions_complete = ext_flags.as_ref().is_some_and(|f| f.complete)
-            || (ext_flags.is_none() && is_complete && offset == data.len());
-        if extensions_complete {
+    // A malformed or repeated supported_versions is not evidence of TLS 1.2.
+    // A QUIC transport hint alone cannot confirm a server selection.
+    match ext_flags
+        .as_ref()
+        .map(|f| f.supported_versions)
+        .unwrap_or_default()
+    {
+        ServerVersion::Tls13 if data.starts_with(&[3, 3]) => {
+            info.version = Some(TlsVersion::Tls13);
             info.version_from_server = true;
         }
+        ServerVersion::Absent if !is_hrr => {
+            let complete = ext_flags
+                .as_ref()
+                .map_or(offset == data.len(), |f| f.complete);
+            info.version_from_server = legacy_version.is_some_and(TlsVersion::is_legacy)
+                || (legacy_version == Some(TlsVersion::Tls12) && is_complete && complete);
+        }
+        _ => info.version_from_server = false,
     }
 
+    // Extension order is arbitrary. Require the complete server selection before
+    // promoting a share, including when supported_versions follows key_share.
+    if !is_hrr
+        && (!is_complete
+            || !ext_flags.as_ref().is_some_and(|f| f.complete)
+            || info.negotiated_version() != Some(TlsVersion::Tls13))
+    {
+        info.key_exchange_group = None;
+        info.key_exchange_from_server = false;
+        info.key_exchange_from_key_share = false;
+    }
     if !is_hrr {
         match ext_flags {
             Some(flags) if flags.complete => {
@@ -512,10 +539,22 @@ fn parse_extensions(
             server_flags.complete = false;
         }
 
-        // Presence-only / zero-length extensions must be checked before the
-        // `ext_data_len > 0` guard: RFC 7627 EMS (0x0017) and RFC 7366 EtM
-        // (0x0016) carry empty extension bodies.
+        let ext_data_len = ext_len.min(available_ext_len);
+        let ext_data = &data[offset + 4..offset + 4 + ext_data_len];
+
+        // Empty bodies are valid for EMS and EtM, but invalidate a server
+        // supported_versions extension. Handle all three before the empty check.
         match ext_type {
+            0x002b if !is_client => {
+                server_flags.supported_versions =
+                    match (server_flags.supported_versions, ext_len, ext_data) {
+                        (ServerVersion::Absent, 2, [3, 4]) => ServerVersion::Tls13,
+                        _ => ServerVersion::Invalid,
+                    };
+                if opts.assume_tls13() {
+                    info.version = Some(TlsVersion::Tls13);
+                }
+            }
             0x0016 if !is_client => server_flags.has_etm = true,
             0x0017 if !is_client => server_flags.has_ems = true,
             0xff01 if !is_client => server_flags.has_reneg = true,
@@ -523,10 +562,7 @@ fn parse_extensions(
             _ => {}
         }
 
-        let ext_data_len = ext_len.min(available_ext_len);
-        if ext_data_len > 0 {
-            let ext_data = &data[offset + 4..offset + 4 + ext_data_len];
-
+        if !ext_data.is_empty() {
             match ext_type {
                 0x0000 if is_client => {
                     // SNI (Server Name Indication)
@@ -549,24 +585,15 @@ fn parse_extensions(
                         info.alpn = alpn;
                     }
                 }
-                0x002b => {
-                    // Supported Versions
-                    if opts.assume_tls13() {
-                        info.version = Some(TlsVersion::Tls13);
-                        if is_client {
-                            info.client_offered_tls13 = true;
-                        } else {
-                            info.version_from_server = true;
-                        }
-                    } else if let Some(version) = parse_supported_versions(ext_data, is_client) {
+                0x002b if is_client => {
+                    let offered = if opts.assume_tls13() {
+                        Some(TlsVersion::Tls13)
+                    } else {
+                        parse_client_supported_versions(ext_data)
+                    };
+                    if let Some(version) = offered {
                         info.version = Some(version);
-                        if is_client {
-                            if version == TlsVersion::Tls13 {
-                                info.client_offered_tls13 = true;
-                            }
-                        } else {
-                            info.version_from_server = true;
-                        }
+                        info.client_offered_tls13 |= version == TlsVersion::Tls13;
                     }
                 }
                 0x0033 => {
@@ -578,7 +605,7 @@ fn parse_extensions(
                             info.key_exchange_from_server = false;
                             client_key_share_seen = true;
                         }
-                    } else if let Some(group) = parse_server_key_share(ext_data) {
+                    } else if let Some(group) = parse_server_key_share(ext_data, is_hrr) {
                         info.key_exchange_group = Some(group);
                         info.key_exchange_from_key_share = true;
                         info.key_exchange_from_server = !is_hrr;
@@ -591,6 +618,7 @@ fn parse_extensions(
         // Move to next extension (use declared length, not actual)
         offset += 4 + ext_len;
     }
+    server_flags.complete &= offset == data.len();
 }
 
 /// Extract the first non-GREASE named group from a ClientHello `supported_groups`
@@ -636,14 +664,43 @@ fn parse_client_key_share(data: &[u8]) -> Option<u16> {
     None
 }
 
-/// Extract the selected named group from a ServerHello or HelloRetryRequest
-/// `key_share` extension (`0x0033`). Both layouts begin with the 2-byte group ID.
-fn parse_server_key_share(data: &[u8]) -> Option<u16> {
-    if data.len() < 2 {
+/// Only HelloRetryRequest carries a bare group ID. A final share must
+/// contain an entire nonempty vector, with the right size for known groups.
+fn parse_server_key_share(data: &[u8], is_hrr: bool) -> Option<u16> {
+    let group = u16::from_be_bytes(data.get(..2)?.try_into().ok()?);
+    if is_grease_u16(group) {
         return None;
     }
-    let group = u16::from_be_bytes([data[0], data[1]]);
-    (!is_grease_u16(group)).then_some(group)
+    if is_hrr {
+        return (data.len() == 2).then_some(group);
+    }
+    let len = usize::from(u16::from_be_bytes(data.get(2..4)?.try_into().ok()?));
+    if len == 0 || len != data.len() - 4 {
+        return None;
+    }
+    let expected = match group {
+        0x11ec | 0x6399 => 32 + 1088,
+        0x0200 => 768,
+        0x0201 => 1088,
+        0x0202 => 1568,
+        0x001d => 32,
+        0x001e => 56,
+        0x0100..=0x0104 => [256, 384, 512, 768, 1024][usize::from(group - 0x0100)],
+        // The remaining groups start with an uncompressed SEC 1 point,
+        // followed by the KEM ciphertext for P-256 and P-384 hybrids.
+        _ if data[4] != 0x04 => return None,
+        0x11eb | 0x639a => 65 + 1088,
+        0x11ed => 97 + 1568,
+        0x0013 => 49,
+        0x0015 => 57,
+        0x0017 | 0x001a | 0x001f => 65,
+        0x0018 | 0x001b | 0x0020 => 97,
+        0x0019 => 133,
+        0x001c | 0x0021 => 129,
+        // An unrecognized group provides no verifiable share format.
+        _ => return None,
+    };
+    (len == expected).then_some(group)
 }
 
 /// Parse SNI extension content (after the extension type/length header)
@@ -730,44 +787,14 @@ pub(in crate::network::dpi) fn parse_alpn_extension(
     }
 }
 
-/// Parse supported_versions extension content
-///
-/// Returns the best version actually observed in the extension, or None.
-fn parse_supported_versions(data: &[u8], is_client: bool) -> Option<TlsVersion> {
-    if is_client {
-        // Client sends a list of supported versions
-        if data.is_empty() {
-            return None;
-        }
-
-        let list_len = data[0] as usize;
-        let mut offset = 1;
-        let mut best_version: Option<TlsVersion> = None;
-
-        while offset + 1 < data.len() && offset < 1 + list_len {
-            if let Some(version) = version_from_bytes(data[offset], data[offset + 1]) {
-                best_version = match best_version {
-                    None => Some(version),
-                    Some(current) => {
-                        if version_to_priority(version) > version_to_priority(current) {
-                            Some(version)
-                        } else {
-                            Some(current)
-                        }
-                    }
-                };
-            }
-            offset += 2;
-        }
-
-        best_version
-    } else {
-        // Server sends a single selected version
-        if data.len() < 2 {
-            return None;
-        }
-        version_from_bytes(data[0], data[1])
-    }
+/// Return the highest recognized version in the captured ClientHello list.
+fn parse_client_supported_versions(data: &[u8]) -> Option<TlsVersion> {
+    let (&len, versions) = data.split_first()?;
+    let (pairs, _) = versions[..versions.len().min(usize::from(len))].as_chunks::<2>();
+    pairs
+        .iter()
+        .filter_map(|&[major, minor]| version_from_bytes(major, minor))
+        .max_by_key(|v| version_to_priority(*v))
 }
 
 /// TLS wire-format builders and fixtures shared by the TLS-family DPI tests
@@ -1013,10 +1040,12 @@ mod tests {
             TlsParseOptions::quic(false)
         ));
         assert_eq!(quic_info.version, Some(TlsVersion::Tls13));
+        assert_eq!(quic_info.negotiated_version(), None);
 
         let mut tcp_info = TlsInfo::new();
         assert!(parse_handshake(msg, &mut tcp_info, TlsParseOptions::tcp()));
         assert_eq!(tcp_info.version, Some(TlsVersion::Tls12));
+        assert_eq!(tcp_info.negotiated_version(), None);
     }
 
     #[test]
@@ -1104,11 +1133,25 @@ mod tests {
     }
 
     #[test]
+    fn server_share_needs_the_complete_expected_vector() {
+        for invalid in [
+            &[0x11, 0xec][..],
+            &[0x11, 0xec, 0, 0],
+            &[0x11, 0xec, 0, 2, 0xde, 0xad],
+            &[0x00, 0x1d, 0, 32, 1],
+        ] {
+            assert_eq!(parse_server_key_share(invalid, false), None);
+        }
+        assert_eq!(parse_server_key_share(&[0x11, 0xec, 0, 1, 1], true), None);
+    }
+
+    #[test]
     fn test_server_hello_pqc_hrr_downgrade_compression_and_tls12_extensions() {
         // 1. TLS 1.3 ServerHello with X25519MLKEM768 key_share
         let mut sh_ext = Vec::new();
         sh_ext.extend_from_slice(&[0x00, 0x2b, 0x00, 0x02, 0x03, 0x04]); // TLS 1.3
-        sh_ext.extend_from_slice(&[0x00, 0x33, 0x00, 0x06, 0x11, 0xec, 0x00, 0x02, 0xde, 0xad]);
+        sh_ext.extend_from_slice(&[0x00, 0x33, 0x04, 0x64, 0x11, 0xec, 0x04, 0x60]);
+        sh_ext.extend_from_slice(&[1; 1120]);
         let mut info = TlsInfo::new();
         assert!(parse_handshake(
             &build_server_hello(&sh_ext),
@@ -1161,6 +1204,7 @@ mod tests {
             TlsParseOptions::tcp()
         ));
         assert_eq!(bare_info.extended_master_secret, Some(false));
+        assert_eq!(bare_info.negotiated_version(), Some(TlsVersion::Tls12));
         assert_eq!(bare_info.encrypt_then_mac, Some(false));
 
         // 5. Truncated ServerHello (cut before extensions finish):

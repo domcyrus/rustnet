@@ -440,7 +440,10 @@ pub fn evaluate_extended_findings(
             &mut loss_flows,
             &mut low_mss_flows,
         );
-        let tls_info = tls_info_of(conn);
+        let tls_info = conn
+            .dpi_info
+            .as_ref()
+            .and_then(|d| d.application.tls_info());
         let quic_obsolete = match conn.dpi_info.as_ref().map(|d| &d.application) {
             Some(ApplicationProtocol::Quic(q)) if q.is_obsolete_draft() => {
                 q.version_string.as_deref()
@@ -827,16 +830,6 @@ fn inspect_ssh(
     }
 }
 
-fn tls_info_of(conn: &Connection) -> Option<&TlsInfo> {
-    match &conn.dpi_info.as_ref()?.application {
-        ApplicationProtocol::Https(h) => h.tls_info.as_ref(),
-        ApplicationProtocol::MySql(m) => m.tls_info.as_ref(),
-        ApplicationProtocol::PostgreSql(p) => p.tls_info.as_ref(),
-        ApplicationProtocol::Quic(q) => q.tls_info.as_ref(),
-        _ => None,
-    }
-}
-
 fn inspect_tcp_flow(
     conn: &Connection,
     acc: &mut FindingAcc,
@@ -938,7 +931,9 @@ fn inspect_tls(
     let mut sev = FindingSeverity::Muted;
 
     let alert = tls.and_then(|t| t.alert).filter(|a| a.description != 0);
-    let legacy_version = tls.and_then(|t| t.version).filter(|v| v.is_legacy());
+    let legacy_version = tls
+        .and_then(TlsInfo::negotiated_version)
+        .filter(|v| v.is_legacy());
     let cipher = tls
         .and_then(|t| t.assess_cipher_suite())
         .filter(|c| matches!(c.grade, CryptoGrade::Broken | CryptoGrade::Weak));
@@ -947,7 +942,7 @@ fn inspect_tls(
         .and_then(|t| t.compression_method)
         .is_some_and(|c| c != 0);
     let missing_ems = tls.is_some_and(|t| {
-        t.version == Some(TlsVersion::Tls12) && t.extended_master_secret == Some(false)
+        t.negotiated_version() == Some(TlsVersion::Tls12) && t.extended_master_secret == Some(false)
     });
     let cbc_without_etm =
         cipher.is_some_and(|c| c.is_cbc) && tls.is_some_and(|t| t.encrypt_then_mac == Some(false));
@@ -1591,6 +1586,7 @@ mod tests {
             application: ApplicationProtocol::Https(HttpsInfo {
                 tls_info: Some(TlsInfo {
                     version: Some(TlsVersion::Tls12),
+                    version_from_server: true,
                     cipher_suite: Some(0x002f),
                     extended_master_secret: Some(false),
                     encrypt_then_mac: Some(false),

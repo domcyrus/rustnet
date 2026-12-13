@@ -30,7 +30,6 @@ mod wireguard;
 pub use cipher_suites::{
     CipherSuiteAssessment, CryptoGrade, NamedGroupInfo, NamedGroupKind, assess_cipher_suite,
     classify_named_group, format_cipher_suite, format_named_group, is_grease_u16,
-    is_secure_cipher_suite,
 };
 pub(crate) use quic::try_extract_tls_from_reassembler;
 pub(crate) use ssh::negotiate_ssh_kexinit;

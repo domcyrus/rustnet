@@ -171,11 +171,6 @@ impl GeoIpResolver {
         config
     }
 
-    /// Try to auto-discover and load databases from common paths
-    pub fn with_auto_discovery() -> Self {
-        Self::new(Self::discover_config())
-    }
-
     /// Check whether the runtime's MaxMind reader can open a database.
     pub fn validate_database(path: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(path.metadata()?.is_file(), "expected a regular file");

@@ -46,6 +46,13 @@ pub struct CipherSuiteAssessment {
     pub reason: Option<&'static str>,
 }
 
+impl CipherSuiteAssessment {
+    /// RFC 9150 TLS 1.3 suites authenticate records without encrypting them.
+    pub const fn is_integrity_only(self) -> bool {
+        matches!(self.code, 0xc0b4 | 0xc0b5)
+    }
+}
+
 const F_NONE: u8 = 0;
 const F_PFS: u8 = 1 << 0;
 const F_AEAD: u8 = 1 << 1;
@@ -108,6 +115,20 @@ pub const fn assess_cipher_suite(code: u16) -> CipherSuiteAssessment {
             G::Weak,
             Some("truncated 64-bit AEAD tag (CCM_8)"),
         ),
+
+        0xc0b4 | 0xc0b5 => CipherSuiteAssessment {
+            is_aead: false,
+            ..tls13_entry(
+                code,
+                if code == 0xc0b4 {
+                    "TLS_SHA256_SHA256"
+                } else {
+                    "TLS_SHA384_SHA384"
+                },
+                G::Broken,
+                Some("integrity only, no confidentiality (RFC 9150)"),
+            )
+        },
 
         // --- TLS 1.2 ECDHE + AEAD (Recommended) ---
         0xc02b => entry(
@@ -947,17 +968,148 @@ pub const fn assess_cipher_suite(code: u16) -> CipherSuiteAssessment {
             Some("NULL encryption (unencrypted)"),
         ),
 
-        _ => CipherSuiteAssessment {
-            code,
-            name: None,
-            grade: G::Unknown,
-            forward_secrecy: None,
-            is_aead: false,
-            is_cbc: false,
-            uses_sha1: false,
-            reason: None,
-        },
+        _ => legacy_suite(code),
     }
+}
+
+const fn legacy_suite(code: u16) -> CipherSuiteAssessment {
+    const TRIPLE_DES: &str = "3DES 64-bit block cipher";
+    const EXPORT: &str = "EXPORT-grade cipher";
+    const IDEA: &str = "IDEA 64-bit block cipher";
+    const RC4: &str = "RC4 stream cipher";
+    const ANON: &str = "anonymous key exchange (no authentication)";
+    const DES: &str = "single DES";
+
+    let (name, flags, reason) = match code {
+        // Additional legacy IANA suites, including PSK, Kerberos, SRP and anonymous DH.
+        0x000b => (
+            "TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA",
+            F_CBC | F_SHA1,
+            EXPORT,
+        ),
+        0x000c => ("TLS_DH_DSS_WITH_DES_CBC_SHA", F_CBC | F_SHA1, DES),
+        0x000e => (
+            "TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA",
+            F_CBC | F_SHA1,
+            EXPORT,
+        ),
+        0x000f => ("TLS_DH_RSA_WITH_DES_CBC_SHA", F_CBC | F_SHA1, DES),
+        0x0011 => (
+            "TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA",
+            F_PFS | F_CBC | F_SHA1,
+            EXPORT,
+        ),
+        0x0012 => ("TLS_DHE_DSS_WITH_DES_CBC_SHA", F_PFS | F_CBC | F_SHA1, DES),
+        0x0017 => ("TLS_DH_anon_EXPORT_WITH_RC4_40_MD5", F_NONE, ANON),
+        0x0019 => (
+            "TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA",
+            F_CBC | F_SHA1,
+            ANON,
+        ),
+        0x001a => ("TLS_DH_anon_WITH_DES_CBC_SHA", F_CBC | F_SHA1, ANON),
+        0x001e => ("TLS_KRB5_WITH_DES_CBC_SHA", F_CBC | F_SHA1, DES),
+        0x001f => ("TLS_KRB5_WITH_3DES_EDE_CBC_SHA", F_CBC | F_SHA1, TRIPLE_DES),
+        0x0020 => ("TLS_KRB5_WITH_RC4_128_SHA", F_SHA1, RC4),
+        0x0021 => ("TLS_KRB5_WITH_IDEA_CBC_SHA", F_CBC | F_SHA1, IDEA),
+        0x0022 => ("TLS_KRB5_WITH_DES_CBC_MD5", F_CBC, DES),
+        0x0023 => ("TLS_KRB5_WITH_3DES_EDE_CBC_MD5", F_CBC, TRIPLE_DES),
+        0x0024 => ("TLS_KRB5_WITH_RC4_128_MD5", F_NONE, RC4),
+        0x0025 => ("TLS_KRB5_WITH_IDEA_CBC_MD5", F_CBC, IDEA),
+        0x0026 => (
+            "TLS_KRB5_EXPORT_WITH_DES_CBC_40_SHA",
+            F_CBC | F_SHA1,
+            EXPORT,
+        ),
+        0x0027 => (
+            "TLS_KRB5_EXPORT_WITH_RC2_CBC_40_SHA",
+            F_CBC | F_SHA1,
+            EXPORT,
+        ),
+        0x0028 => ("TLS_KRB5_EXPORT_WITH_RC4_40_SHA", F_SHA1, EXPORT),
+        0x0029 => ("TLS_KRB5_EXPORT_WITH_DES_CBC_40_MD5", F_CBC, EXPORT),
+        0x002a => ("TLS_KRB5_EXPORT_WITH_RC2_CBC_40_MD5", F_CBC, EXPORT),
+        0x002b => ("TLS_KRB5_EXPORT_WITH_RC4_40_MD5", F_NONE, EXPORT),
+        0x0046 => (
+            "TLS_DH_anon_WITH_CAMELLIA_128_CBC_SHA",
+            F_CBC | F_SHA1,
+            ANON,
+        ),
+        0x0089 => (
+            "TLS_DH_anon_WITH_CAMELLIA_256_CBC_SHA",
+            F_CBC | F_SHA1,
+            ANON,
+        ),
+        0x008a => ("TLS_PSK_WITH_RC4_128_SHA", F_SHA1, RC4),
+        0x008b => ("TLS_PSK_WITH_3DES_EDE_CBC_SHA", F_CBC | F_SHA1, TRIPLE_DES),
+        0x008e => ("TLS_DHE_PSK_WITH_RC4_128_SHA", F_PFS | F_SHA1, RC4),
+        0x008f => (
+            "TLS_DHE_PSK_WITH_3DES_EDE_CBC_SHA",
+            F_PFS | F_CBC | F_SHA1,
+            TRIPLE_DES,
+        ),
+        0x0092 => ("TLS_RSA_PSK_WITH_RC4_128_SHA", F_SHA1, RC4),
+        0x0093 => (
+            "TLS_RSA_PSK_WITH_3DES_EDE_CBC_SHA",
+            F_CBC | F_SHA1,
+            TRIPLE_DES,
+        ),
+        0x009b => ("TLS_DH_anon_WITH_SEED_CBC_SHA", F_CBC | F_SHA1, ANON),
+        0x00bf => ("TLS_DH_anon_WITH_CAMELLIA_128_CBC_SHA256", F_CBC, ANON),
+        0x00c5 => ("TLS_DH_anon_WITH_CAMELLIA_256_CBC_SHA256", F_CBC, ANON),
+        0xc002 => ("TLS_ECDH_ECDSA_WITH_RC4_128_SHA", F_SHA1, RC4),
+        0xc003 => (
+            "TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA",
+            F_CBC | F_SHA1,
+            TRIPLE_DES,
+        ),
+        0xc00c => ("TLS_ECDH_RSA_WITH_RC4_128_SHA", F_SHA1, RC4),
+        0xc00d => (
+            "TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA",
+            F_CBC | F_SHA1,
+            TRIPLE_DES,
+        ),
+        0xc01a => (
+            "TLS_SRP_SHA_WITH_3DES_EDE_CBC_SHA",
+            F_PFS | F_CBC | F_SHA1,
+            TRIPLE_DES,
+        ),
+        0xc01b => (
+            "TLS_SRP_SHA_RSA_WITH_3DES_EDE_CBC_SHA",
+            F_PFS | F_CBC | F_SHA1,
+            TRIPLE_DES,
+        ),
+        0xc01c => (
+            "TLS_SRP_SHA_DSS_WITH_3DES_EDE_CBC_SHA",
+            F_PFS | F_CBC | F_SHA1,
+            TRIPLE_DES,
+        ),
+        0xc033 => ("TLS_ECDHE_PSK_WITH_RC4_128_SHA", F_PFS | F_SHA1, RC4),
+        0xc034 => (
+            "TLS_ECDHE_PSK_WITH_3DES_EDE_CBC_SHA",
+            F_PFS | F_CBC | F_SHA1,
+            TRIPLE_DES,
+        ),
+        0xc046 => ("TLS_DH_anon_WITH_ARIA_128_CBC_SHA256", F_CBC, ANON),
+        0xc047 => ("TLS_DH_anon_WITH_ARIA_256_CBC_SHA384", F_CBC, ANON),
+        0xc05a => ("TLS_DH_anon_WITH_ARIA_128_GCM_SHA256", F_AEAD, ANON),
+        0xc05b => ("TLS_DH_anon_WITH_ARIA_256_GCM_SHA384", F_AEAD, ANON),
+        0xc084 => ("TLS_DH_anon_WITH_CAMELLIA_128_GCM_SHA256", F_AEAD, ANON),
+        0xc085 => ("TLS_DH_anon_WITH_CAMELLIA_256_GCM_SHA384", F_AEAD, ANON),
+
+        _ => {
+            return CipherSuiteAssessment {
+                code,
+                name: None,
+                grade: CryptoGrade::Unknown,
+                forward_secrecy: None,
+                is_aead: false,
+                is_cbc: false,
+                uses_sha1: false,
+                reason: None,
+            };
+        }
+    };
+    entry(code, name, CryptoGrade::Broken, flags, Some(reason))
 }
 
 /// Get the human-readable name for a cipher suite code
@@ -972,11 +1124,6 @@ pub fn format_cipher_suite(code: u16) -> String {
         Some(name) => format!("{} (0x{:04X})", name, code),
         None => format!("0x{:04X}", code),
     }
-}
-
-/// Check if a cipher suite is considered recommended by modern standards
-pub const fn is_secure_cipher_suite(code: u16) -> bool {
-    matches!(assess_cipher_suite(code).grade, CryptoGrade::Recommended)
 }
 
 /// Classification of a TLS Named Group (IANA Supported Groups / `key_share`).
@@ -1008,11 +1155,6 @@ pub struct NamedGroupInfo {
 }
 
 impl NamedGroupInfo {
-    /// Whether this group provides post-quantum key establishment (hybrid or pure).
-    pub const fn is_post_quantum(self) -> bool {
-        matches!(self.kind, NamedGroupKind::PqHybrid | NamedGroupKind::PqPure)
-    }
-
     /// Short category suffix for UI labels.
     pub const fn kind_label(self) -> Option<&'static str> {
         match self.kind {
@@ -1090,6 +1232,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_registry_entries_are_never_silently_unknown() {
+        // Pinned subset of the IANA TLS Cipher Suites registry, 2026-12-12.
+        for line in include_str!("testdata/legacy_suites.csv").lines() {
+            let (code, name) = line.split_once(',').unwrap();
+            let entry = assess_cipher_suite(u16::from_str_radix(code, 16).unwrap());
+            assert_eq!(entry.name, Some(name));
+            assert_eq!(entry.grade, CryptoGrade::Broken, "{name}");
+            assert!(entry.reason.is_some());
+            assert_eq!(entry.is_cbc, name.contains("_CBC_"));
+            assert_eq!(entry.is_aead, name.contains("_GCM_"));
+            assert_eq!(entry.uses_sha1, name.ends_with("_SHA"));
+        }
+    }
+
+    #[test]
     fn test_tls13_cipher_suites() {
         assert_eq!(
             get_cipher_suite_name(0x1301),
@@ -1105,7 +1262,6 @@ mod tests {
         );
         // CCM_8 has a truncated 64-bit tag (excluded by BSI TR-02102-2).
         assert_eq!(assess_cipher_suite(0x1305).grade, CryptoGrade::Weak);
-        assert!(!is_secure_cipher_suite(0x1305));
     }
 
     #[test]
@@ -1121,8 +1277,6 @@ mod tests {
     fn test_security_classification_rfc10015_and_broken() {
         assert_eq!(assess_cipher_suite(0x1301).grade, CryptoGrade::Recommended);
         assert_eq!(assess_cipher_suite(0xc02f).grade, CryptoGrade::Recommended);
-        assert!(is_secure_cipher_suite(0x1301));
-        assert!(is_secure_cipher_suite(0xc02f));
 
         // TLS 1.3 suites do not encode key exchange; PFS requires a ServerHello key_share.
         assert_eq!(assess_cipher_suite(0x1301).forward_secrecy, None);
@@ -1133,7 +1287,6 @@ mod tests {
         assert_eq!(assess_cipher_suite(0x009c).forward_secrecy, Some(false));
         assert_eq!(assess_cipher_suite(0x009e).grade, CryptoGrade::Weak);
         assert_eq!(assess_cipher_suite(0xccaa).grade, CryptoGrade::Weak);
-        assert!(!is_secure_cipher_suite(0x009e));
 
         // Broken suites: RC4, 3DES, NULL, EXPORT, anon.
         for broken in [0x0004, 0x000a, 0x0001, 0x0003, 0x0034] {
@@ -1142,7 +1295,6 @@ mod tests {
                 CryptoGrade::Broken,
                 "0x{broken:04x}"
             );
-            assert!(!is_secure_cipher_suite(broken));
         }
 
         // Unknown suites remain Unknown so they don't trigger false positives.
@@ -1197,7 +1349,7 @@ mod tests {
         let mlkem = classify_named_group(0x11ec);
         assert_eq!(mlkem.name, Some("X25519MLKEM768"));
         assert_eq!(mlkem.kind, NamedGroupKind::PqHybrid);
-        assert!(mlkem.is_post_quantum());
+        assert_eq!(classify_named_group(0x0201).kind, NamedGroupKind::PqPure);
         assert_eq!(
             format_named_group(0x11ec, true),
             "X25519MLKEM768 (PQ Hybrid)"
@@ -1226,7 +1378,6 @@ mod tests {
         // BCP-195-recommended nor cryptographically deprecated).
         assert_eq!(assess_cipher_suite(0xc05c).grade, CryptoGrade::Acceptable);
         assert_eq!(assess_cipher_suite(0xc086).grade, CryptoGrade::Acceptable);
-        assert!(!is_secure_cipher_suite(0xc05c));
 
         // Additional PSK/ECDH NULL-encryption suites are Broken.
         for null_suite in [0x002c, 0x00b0, 0xc001, 0xc03a] {
