@@ -19,8 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add a `w` shortcut on the Graph and Details tabs to toggle scrolling traffic and lifecycle waves between `60s` (default) and zoomed `30s` windows with independent per-window vertical scaling, plus `[view] graph_window` (`"60s"` or `"30s"`) in `config.toml` (#776)
 
 ### Fixed
-- Recover split TLS hellos using bounded TCP reassembly and distinguish provisional TLS versions from negotiated versions in Health and Details.
-- Correct inbound SSH banner roles, check SSH compression compatibility and avoid weak MAC warnings when the cipher could use AEAD.
+- Distinguish provisional TLS versions from negotiated versions in Health and Details.
 - Detect Redis authentication in pipelined RESP commands without storing credentials.
 - Check Linux effective `CAP_NET_RAW` capability during startup privilege preflight even when running as UID 0 (such as restricted containers), unifying the capability check with `--doctor`
 - Eliminate braille graph shimmering by quantizing scrolling lookups to whole horizontal dot steps in absolute sample space across Graph, Details, and Overview mini-waves, and avoid flat-segment `.ceil()` height blips (#776)

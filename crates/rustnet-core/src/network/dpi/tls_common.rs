@@ -71,8 +71,7 @@ impl TlsParseOptions {
         }
     }
 
-    /// TCP exposes the captured prefix while waiting for a possible continuation.
-    /// QUIC stops and waits for its CRYPTO reassembler.
+    /// TCP parses the captured prefix. QUIC waits for its CRYPTO reassembler.
     fn clamp_truncated_extensions(&self) -> bool {
         self.transport == TlsTransport::Tcp
     }
@@ -367,7 +366,7 @@ fn parse_extensions_block(
     let extensions_len = u16::from_be_bytes([data[offset], data[offset + 1]]) as usize;
     let offset = offset + 2;
 
-    let full_block_present = data.len() - offset >= extensions_len;
+    let full_block_present = data.len() - offset == extensions_len;
     let available_ext_len = (data.len() - offset).min(extensions_len);
     let mut flags = ServerExtFlags {
         complete: full_block_present,
@@ -432,7 +431,7 @@ fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: 
         return;
     }
     if !is_hrr {
-        info.version_from_server = legacy_version.is_some_and(|v| v != TlsVersion::Tls12);
+        info.version_from_server = legacy_version.is_some_and(TlsVersion::is_legacy);
         info.compression_method = Some(data[offset]);
     }
     offset += 1;
@@ -447,8 +446,8 @@ fn parse_server_hello(data: &[u8], is_complete: bool, info: &mut TlsInfo, opts: 
     // truncated TLS 1.3 ServerHello.
     if !is_hrr && !info.version_from_server && legacy_version == Some(TlsVersion::Tls12) {
         let extensions_complete = ext_flags.as_ref().is_some_and(|f| f.complete)
-            || (ext_flags.is_none() && is_complete && offset == data.len());
-        if extensions_complete {
+            || (ext_flags.is_none() && offset == data.len());
+        if is_complete && extensions_complete {
             info.version_from_server = true;
         }
     }
@@ -679,7 +678,8 @@ fn parse_server_key_share(data: &[u8], is_hrr: bool) -> Option<u16> {
         0x0019 => 133,
         0x001c | 0x0021 => 129,
         0x0100..=0x0104 => [256, 384, 512, 768, 1024][usize::from(group - 0x0100)],
-        _ => len,
+        // An unrecognized group provides no verifiable share format.
+        _ => return None,
     };
     (len == expected).then_some(group)
 }
@@ -801,7 +801,7 @@ fn parse_supported_versions(data: &[u8], is_client: bool) -> Option<TlsVersion> 
         best_version
     } else {
         // Server sends a single selected version
-        if data.len() < 2 {
+        if data.len() != 2 {
             return None;
         }
         version_from_bytes(data[0], data[1])

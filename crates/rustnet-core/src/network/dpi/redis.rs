@@ -77,7 +77,8 @@ fn parse_command(payload: &[u8], to_redis_port: bool) -> Option<(RedisInfo, &[u8
     if !to_redis_port
         && !matches!(
             command.as_str(),
-            "PING"
+            "ACL"
+                | "PING"
                 | "ECHO"
                 | "HELLO"
                 | "AUTH"
