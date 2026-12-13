@@ -538,7 +538,8 @@ fn build_conn(spec: ConnSpec) -> Connection {
     conn.bytes_received = spec.bytes_received;
     conn.packets_sent = spec.bytes_sent / 1024;
     conn.packets_received = spec.bytes_received / 1024;
-    conn.created_at = now;
+    // Keep ordinary fixtures outside the four-second arrival indicator.
+    conn.created_at = now - Duration::from_secs(5);
     conn.last_activity = now;
     conn
 }

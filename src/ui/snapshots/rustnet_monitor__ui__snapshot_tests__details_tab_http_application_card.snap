@@ -6,7 +6,7 @@ expression: output
 ─────────────────────────━━━━━━━━━──────────────────────────────────────────────────────────────────────────────────────────────────────────
   Process               Remote                   Local              App                       State           RTT Hlth  Trend        Rx↓/Tx↑
                                                                                                                                             
-▌ proc (4242)           203.0.113.7:4433         192.168.1.10:50000 TCP·HTTP (example.com)    ESTABLISHED       - ok    ········         -/-
+▌◆proc (4242)           203.0.113.7:4433         192.168.1.10:50000 TCP·HTTP (example.com)    ESTABLISHED       - ok    ········         -/-
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
