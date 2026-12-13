@@ -92,7 +92,10 @@ fn control_complete_hybrid_server_share() {
     let conn = tcp(50000, 443, &[(false, &wire)]);
     let t = tls(&conn);
     assert!(t.key_exchange_from_server);
-    assert!(t.key_exchange_info().unwrap().is_post_quantum());
+    assert_eq!(
+        t.key_exchange_info().unwrap().kind,
+        dpi::NamedGroupKind::PqHybrid
+    );
     assert_eq!(t.observed_forward_secrecy(), Some(true));
     assert_eq!(findings(conn), vec![]);
 }
