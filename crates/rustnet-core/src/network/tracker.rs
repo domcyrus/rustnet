@@ -1675,6 +1675,29 @@ mod tests {
         packet
     }
 
+    #[test]
+    fn udp_direction_requires_client_evidence() {
+        let direction = |packet: ParsedPacket| {
+            let tracker = ConnectionTracker::new();
+            let flow = tracker.ingest_at(&packet, capture_time(0));
+            tracker.connection(flow.key).connection_direction
+        };
+        assert_eq!(direction(plain_udp_packet()), None);
+        assert_eq!(direction(dns_packet(10, true, true, 0)), None);
+        assert_eq!(direction(dns_packet(10, true, false, 0)), Some(true));
+        assert_eq!(direction(dns_packet(10, false, false, 0)), Some(false));
+        let mut initial = quic_packet(QuicPacketType::Initial, true);
+        assert_eq!(direction(quic_packet(QuicPacketType::Initial, false)), None);
+        let ApplicationProtocol::Quic(q) = &mut initial.dpi_result.as_mut().unwrap().application
+        else {
+            unreachable!()
+        };
+        // A fragmented hybrid ClientHello may have no per-packet TLS metadata.
+        q.has_crypto_frame = true;
+        assert!(q.tls_info.is_none());
+        assert_eq!(direction(initial), Some(true));
+    }
+
     /// An outgoing plain UDP packet (no DPI classification) to
     /// 203.0.113.80:9999, the flow the attribution tests try to name.
     fn plain_udp_packet() -> ParsedPacket {

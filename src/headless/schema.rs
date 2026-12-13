@@ -540,6 +540,7 @@ pub(super) struct ConnectionSnapshot<P = ProcessSnapshot> {
 
 #[derive(PartialEq, Serialize)]
 struct ConnectionDetailsSnapshot {
+    security: SecuritySnapshot,
     protocol_details: Vec<crate::connection_details::DetailField>,
     health_details: Vec<crate::connection_details::DetailField>,
     tcp_health: Option<TcpHealthSnapshot>,
@@ -548,6 +549,70 @@ struct ConnectionDetailsSnapshot {
     remote_scope: &'static str,
     attributed_hostname: Option<AttributedHostnameSnapshot>,
     lifecycle: Option<LifecycleSnapshot>,
+}
+
+// Never join capped, session-wide findings to a process by PID or address.
+// Export only detector codes and registry metadata, without payload strings.
+#[derive(PartialEq, Serialize)]
+struct SecuritySnapshot {
+    findings: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls: Option<TlsSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ssh: Option<SshSnapshot>,
+}
+
+#[derive(PartialEq, Serialize)]
+struct TlsSnapshot {
+    version: Option<&'static str>,
+    version_from_server: bool,
+    cipher: Option<&'static str>,
+    group: Option<&'static str>,
+    group_kind: Option<&'static str>,
+    group_from_server: bool,
+}
+
+#[derive(PartialEq, Serialize)]
+struct SshSnapshot {
+    negotiated: bool,
+    kex_kind: Option<&'static str>,
+}
+
+impl SecuritySnapshot {
+    fn new(conn: &Connection) -> Self {
+        use crate::network::{dpi, findings, types::ApplicationProtocol};
+        let tls = conn
+            .dpi_info
+            .as_ref()
+            .and_then(|d| d.application.tls_info())
+            .map(|info| {
+                let group = info.key_exchange_info();
+                TlsSnapshot {
+                    version: info.version.map(|v| v.as_str()),
+                    version_from_server: info.version_from_server,
+                    cipher: info.assess_cipher_suite().and_then(|c| c.name),
+                    group: group.and_then(|g| g.name),
+                    group_kind: group.and_then(|g| g.kind_label()),
+                    group_from_server: info.key_exchange_from_server,
+                }
+            });
+        let ssh = match conn.dpi_info.as_ref().map(|d| &d.application) {
+            Some(ApplicationProtocol::Ssh(info)) => Some(SshSnapshot {
+                negotiated: info.negotiated.is_some(),
+                kex_kind: info
+                    .negotiated
+                    .as_ref()
+                    .and_then(|n| n.kex.as_deref())
+                    .and_then(|k| dpi::classify_ssh_kex(k).0.label()),
+            }),
+            _ => None,
+        };
+        Self {
+            findings: findings::security_finding_ids(conn),
+            tls,
+            ssh,
+        }
+    }
 }
 
 #[derive(PartialEq, Serialize)]
@@ -735,6 +800,7 @@ impl<P> ConnectionSnapshot<P> {
 impl ConnectionDetailsSnapshot {
     fn new(connection: &Connection) -> Self {
         Self {
+            security: SecuritySnapshot::new(connection),
             protocol_details: crate::connection_details::application_fields(connection),
             health_details: crate::connection_details::health_fields(connection),
             tcp_health: connection
@@ -1890,7 +1956,21 @@ mod findings_json_tests {
         );
 
         let (_, full) = SnapshotEnvelope::new(&app, None, RuntimePhase::Running, None, None, true);
-        let findings = &serde_json::to_value(full).unwrap()["findings"];
+        let full = serde_json::to_value(full).unwrap();
+        let connections = full["connections"].as_array().unwrap();
+        let security = |pid| {
+            &connections
+                .iter()
+                .find(|c| c["process"]["pid"] == pid)
+                .unwrap()["security"]
+        };
+        assert_eq!(security(777)["findings"], serde_json::json!(["tls_alert"]));
+        assert_eq!(security(777)["tls"]["version_from_server"], false);
+        assert_eq!(
+            security(888)["findings"],
+            serde_json::json!(["http_cleartext_auth"])
+        );
+        let findings = &full["findings"];
         assert_eq!(findings["summary"]["errors"], 2);
         assert_eq!(findings["summary"]["warnings"], 1);
         let items = findings["items"].as_array().unwrap();
