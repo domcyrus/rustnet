@@ -644,6 +644,7 @@ const TAB_HISTORY_LEN: usize = 16;
 pub struct UiState {
     /// Interface and link-layer fields actually visible in the current header.
     pub capture_header_visibility: Cell<(bool, bool)>,
+    pub(crate) private_view: super::private::PrivateView,
     pub selected_tab: usize,
     pub selected_connection_key: Option<String>,
     /// Cached positions for the selected key. Each lookup validates the hint
@@ -762,6 +763,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             capture_header_visibility: Cell::new((false, false)),
+            private_view: Default::default(),
             selected_tab: 0,
             selected_connection_key: None,
             selected_connection_index_hint: Cell::new(None),

@@ -208,6 +208,13 @@ pub fn build_cli() -> Command {
                 .action(clap::ArgAction::SetTrue),
         )
         .arg(
+            Arg::new("private-view")
+                .long("private-view")
+                .conflicts_with_all(["headless", "doctor", "list-interfaces"])
+                .help("Start the TUI in a pseudonymous connection view (F4). Logs remain unchanged")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
             Arg::new("no-color")
                 .long("no-color")
                 .help("Disable all colors in the UI (also respects NO_COLOR env var)")
@@ -334,6 +341,26 @@ pub fn build_cli() -> Command {
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    #[test]
+    fn private_view_is_interactive_only() {
+        let cli = build_cli();
+        assert!(
+            cli.clone()
+                .try_get_matches_from(["rustnet", "--private-view"])
+                .unwrap()
+                .get_flag("private-view")
+        );
+        for flag in ["--headless", "--doctor", "--list-interfaces"] {
+            assert_eq!(
+                cli.clone()
+                    .try_get_matches_from(["rustnet", "--private-view", flag])
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::ArgumentConflict
+            );
+        }
+    }
 
     #[test]
     fn refresh_interval_defaults_to_500ms() {
