@@ -73,6 +73,7 @@ struct RawTheme {
 #[serde(default)]
 struct RawUi {
     popup_shadow: bool,
+    reduced_motion: bool,
 }
 
 /// Parsed user configuration. Override values are validated later by
@@ -81,6 +82,7 @@ struct RawUi {
 pub struct UserConfig {
     pub theme: Option<String>,
     pub popup_shadow: bool,
+    pub reduced_motion: bool,
     pub overrides: Vec<(String, String)>,
     pub group_by_process: bool,
     pub mirrored_traffic_graph: bool,
@@ -93,6 +95,7 @@ impl Default for UserConfig {
         Self {
             theme: None,
             popup_shadow: false,
+            reduced_motion: false,
             overrides: Vec::new(),
             group_by_process: false,
             mirrored_traffic_graph: true,
@@ -210,6 +213,7 @@ fn parse(contents: &str) -> Result<UserConfig, String> {
     Ok(UserConfig {
         theme: raw.theme.name,
         popup_shadow: raw.ui.popup_shadow,
+        reduced_motion: raw.ui.reduced_motion,
         overrides: raw.theme.overrides.into_iter().collect(),
         group_by_process: raw.view.group_by_process,
         mirrored_traffic_graph: raw.view.mirrored_traffic_graph,
@@ -315,6 +319,13 @@ mod tests {
         // An empty home field is not a usable answer.
         assert_eq!(passwd_home(passwd, "noshell"), None);
         assert_eq!(passwd_home(passwd, "absent"), None);
+    }
+
+    #[test]
+    fn reduced_motion_is_opt_in_and_validated() {
+        assert!(!parse("").unwrap().reduced_motion);
+        assert!(parse("[ui]\nreduced_motion = true").unwrap().reduced_motion);
+        assert!(parse("[ui]\nreduced_motion = 'yes'").is_err());
     }
 
     #[test]

@@ -365,6 +365,9 @@ pub fn draw(
     ui_state.graph_animation_visible.set(false);
     ui_state
         .bar_animations
+        .set_reduced_motion(ui_state.reduced_motion);
+    ui_state
+        .bar_animations
         .begin_frame(std::time::Instant::now());
 
     // If still loading, show loading screen. The splash clock starts on
@@ -379,7 +382,14 @@ pub fn draw(
         let frame =
             std::time::Duration::from_millis(elapsed.as_millis() as u64 / FRAME_MS * FRAME_MS);
         ui_state.bar_animations.finish_frame();
-        draw_loading_screen(f, frame);
+        draw_loading_screen(
+            f,
+            if ui_state.reduced_motion {
+                std::time::Duration::ZERO
+            } else {
+                frame
+            },
+        );
         return Ok(());
     }
 

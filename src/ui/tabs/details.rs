@@ -1828,7 +1828,7 @@ fn draw_traffic(
     let sample_count = history
         .as_ref()
         .map_or(rx.len() as u64, |history| history.sample_count);
-    let scroll = braille_graph::WaveScroll::new(frac, window, sample_count);
+    let scroll = braille_graph::WaveScroll::new(ui_state.wave_fraction(frac), window, sample_count);
     ui_state
         .graph_animation_visible
         .set(placeholder.is_none() && cols.iter().any(|area| area.height >= 4 && area.width >= 4));
