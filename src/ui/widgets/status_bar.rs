@@ -59,7 +59,11 @@ const FILTER_HINTS: [Hint; 2] = [
 ];
 
 /// Right-edge cluster while contextual help is visible.
-const HELP_HINTS: [Hint; 2] = [Hint::action("h/esc", "close"), Hint::action("q", "quit")];
+const HELP_HINTS: [Hint; 3] = [
+    Hint::action("F2", "themes"),
+    Hint::action("h/esc", "close"),
+    Hint::action("q", "quit"),
+];
 
 /// Cells between two hints inside a group.
 const HINT_GAP: usize = 2;

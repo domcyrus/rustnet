@@ -26,8 +26,8 @@ expression: output
     │                                                                                        ▐ │    
     │ ▎ Global                                                                               ▐ │    
     │   Tab, ]        Next tab                                                               ▐ │    
-    │   Shift+Tab, [  Previous tab                                                             │    
+    │   Shift+Tab, [  Previous tab                                                           ▐ │    
     │   1-5           Jump to Overview, Details, Activity, Graph, or Health & Host             │    
     │   Alt+←, Alt+→  Back or forward through visited tabs                                     │    
-    │   F2            Preview themes · ←/→ cycle · Enter keep · Esc cancel                     │    
+    │   x             Clear all connections (press twice)                                      │    
     ╰──────────────────────────────────────────────────────────────────────────────────────────╯

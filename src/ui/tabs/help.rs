@@ -186,7 +186,6 @@ const GLOBAL_KEYS: &[HelpRow] = &[
         "Jump to Overview, Details, Activity, Graph, or Health & Host",
     ),
     ("Alt+←, Alt+→", "Back or forward through visited tabs"),
-    ("F2", "Preview themes · ←/→ cycle · Enter keep · Esc cancel"),
     ("x", "Clear all connections (press twice)"),
     ("h, Esc", "Close this help overlay"),
     ("q", "Quit application (press twice to confirm)"),
