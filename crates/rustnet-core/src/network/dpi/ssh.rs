@@ -35,13 +35,18 @@ impl SshKexKind {
     }
 }
 
-/// Whether an SSH cipher is AEAD (RFC 5647 / OpenSSH), in which case negotiated
-/// MAC algorithms are ignored by the protocol.
+fn is_rfc5647_gcm(name: &str) -> bool {
+    matches!(name, "AEAD_AES_128_GCM" | "AEAD_AES_256_GCM")
+}
+
+/// AEAD ciphers provide integrity without a separate MAC. RFC 5647 still
+/// requires the same algorithm to be selected in the MAC list.
 pub fn is_ssh_aead_cipher(name: &str) -> bool {
-    matches!(
-        name,
-        "chacha20-poly1305@openssh.com" | "aes128-gcm@openssh.com" | "aes256-gcm@openssh.com"
-    )
+    is_rfc5647_gcm(name)
+        || matches!(
+            name,
+            "chacha20-poly1305@openssh.com" | "aes128-gcm@openssh.com" | "aes256-gcm@openssh.com"
+        )
 }
 
 /// Classify a negotiated SSHv2 key-exchange algorithm.
@@ -122,9 +127,7 @@ pub fn classify_ssh_host_key(name: &str) -> (CryptoGrade, Option<&'static str>) 
 /// Classify a negotiated SSHv2 cipher algorithm, returning `(grade, is_aead, is_cbc, reason)`.
 pub fn classify_ssh_cipher(name: &str) -> (CryptoGrade, bool, bool, Option<&'static str>) {
     match name {
-        "chacha20-poly1305@openssh.com" | "aes128-gcm@openssh.com" | "aes256-gcm@openssh.com" => {
-            (CryptoGrade::Recommended, true, false, None)
-        }
+        n if is_ssh_aead_cipher(n) => (CryptoGrade::Recommended, true, false, None),
         "aes128-ctr" | "aes192-ctr" | "aes256-ctr" => {
             (CryptoGrade::Recommended, false, false, None)
         }
@@ -247,9 +250,8 @@ fn negotiate_list(client: &[String], server: &[String], server_truncated: bool) 
 /// Returns `None` when the two offers are provably incompatible (so SSH must
 /// disconnect rather than establish a session):
 /// - No common key-exchange algorithm (`kex_algorithms` is always complete).
-/// - Any mandatory algorithm pair (`host_key`, `cipher_c2s`, `cipher_s2c`, or
-///   non-AEAD `mac_c2s`/`mac_s2c`) has no common algorithm while neither side
-///   was truncated or capped on that list.
+/// - Complete host-key, cipher, compression or required MAC lists are disjoint.
+/// - The selected cipher and MAC violate RFC 5647 §5.1.
 pub(crate) fn negotiate_ssh_kexinit(
     client: &SshKexInit,
     server: &SshKexInit,
@@ -314,45 +316,55 @@ pub(crate) fn negotiate_ssh_kexinit(
         return None;
     }
 
-    // Unknown or capped cipher choices may use AEAD, in which case the MAC
-    // name-list is ignored entirely. Only grade a proven separate MAC.
-    let uses_mac = |cipher: &str| {
-        let (grade, aead, cbc, _) = classify_ssh_cipher(cipher);
-        // CBC uses a separate MAC even for ungraded ciphers such as Twofish.
-        !aead && (cbc || grade != CryptoGrade::Unknown || cipher.ends_with("-ctr"))
-    };
-    let mac_c2s = if !cipher_c2s.as_deref().is_some_and(uses_mac) {
-        None
-    } else {
-        let mac = negotiate_list(
+    let mut mac_c2s = None;
+    let mut mac_s2c = None;
+    for (cipher, offered, supported, flag, result) in [
+        (
+            cipher_c2s.as_deref(),
             &client.mac_c2s,
             &server.mac_c2s,
-            server.is_truncated(SshKexInit::TRUNC_MAC_C2S),
-        );
-        if mac.is_none()
-            && !client.is_truncated(SshKexInit::TRUNC_MAC_C2S)
-            && !server.is_truncated(SshKexInit::TRUNC_MAC_C2S)
-        {
-            return None;
-        }
-        mac
-    };
-    let mac_s2c = if !cipher_s2c.as_deref().is_some_and(uses_mac) {
-        None
-    } else {
-        let mac = negotiate_list(
+            SshKexInit::TRUNC_MAC_C2S,
+            &mut mac_c2s,
+        ),
+        (
+            cipher_s2c.as_deref(),
             &client.mac_s2c,
             &server.mac_s2c,
-            server.is_truncated(SshKexInit::TRUNC_MAC_S2C),
-        );
-        if mac.is_none()
-            && !client.is_truncated(SshKexInit::TRUNC_MAC_S2C)
-            && !server.is_truncated(SshKexInit::TRUNC_MAC_S2C)
+            SshKexInit::TRUNC_MAC_S2C,
+            &mut mac_s2c,
+        ),
+    ] {
+        let Some(cipher) = cipher else { continue };
+        let (grade, aead, cbc, _) = classify_ssh_cipher(cipher);
+        // OpenSSH AEAD ignores the MAC lists. Unknown modes may do so too.
+        // CBC and CTR use a separate MAC even for ungraded ciphers like Twofish.
+        if (aead && !is_rfc5647_gcm(cipher))
+            || (grade == CryptoGrade::Unknown && !cbc && !cipher.ends_with("-ctr"))
         {
-            return None;
+            continue;
         }
-        mac
-    };
+
+        let client_cut = client.is_truncated(flag);
+        let server_cut = server.is_truncated(flag);
+        let mac = negotiate_list(offered, supported, server_cut);
+        if is_rfc5647_gcm(cipher) {
+            // A missing tail can hide the required match, but a complete list
+            // without the cipher or a proven different choice rules it out.
+            if (!client_cut && !offered.iter().any(|name| name == cipher))
+                || (!server_cut && !supported.iter().any(|name| name == cipher))
+                || mac.as_deref().is_some_and(|name| name != cipher)
+            {
+                return None;
+            }
+        } else {
+            if (mac.is_none() && !client_cut && !server_cut)
+                || mac.as_deref().is_some_and(is_rfc5647_gcm)
+            {
+                return None;
+            }
+            *result = mac;
+        }
+    }
 
     Some(SshNegotiated {
         kex: Some(kex),
@@ -1377,6 +1389,45 @@ mod tests {
         peer.compression_s2c.clone_from(&offer.compression_s2c);
         peer.mac_c2s = vec!["hmac-sha2-256".into()];
         assert!(negotiate_ssh_kexinit(&offer, &peer).is_none());
+    }
+
+    #[test]
+    fn rfc5647_requires_matching_cipher_and_mac_in_each_direction() {
+        let gcm128 = "AEAD_AES_128_GCM";
+        let gcm256 = "AEAD_AES_256_GCM";
+        let offer = |mac_c2s, mac_s2c| {
+            let packet = build_kexinit_packet(
+                "curve25519-sha256",
+                "ssh-ed25519",
+                gcm128,
+                gcm256,
+                mac_c2s,
+                mac_s2c,
+            );
+            parse_structured_kexinit(&packet, 0).unwrap()
+        };
+        let client = offer(gcm128, gcm256);
+        let disjoint = offer("hmac-sha2-256", gcm256);
+        assert!(negotiate_ssh_kexinit(&client, &disjoint).is_none());
+        let wrong_size = offer(gcm128, gcm128);
+        assert!(negotiate_ssh_kexinit(&wrong_size, &wrong_size).is_none());
+        let wrong_preference = offer("hmac-sha2-256,AEAD_AES_128_GCM", gcm256);
+        assert!(negotiate_ssh_kexinit(&wrong_preference, &wrong_preference).is_none());
+        let mut ctr = client.clone();
+        ctr.cipher_s2c = vec!["aes256-ctr".into()];
+        assert!(negotiate_ssh_kexinit(&ctr, &ctr).is_none());
+        let negotiated = negotiate_ssh_kexinit(&client, &client).unwrap();
+        assert_eq!(negotiated.cipher_c2s.as_deref(), Some(gcm128));
+        assert_eq!(negotiated.cipher_s2c.as_deref(), Some(gcm256));
+        assert_eq!((negotiated.mac_c2s, negotiated.mac_s2c), (None, None));
+        assert!(is_ssh_aead_cipher(gcm128));
+        assert!(classify_ssh_cipher(gcm256).1);
+
+        let mut partial = disjoint;
+        partial.truncated_fields = SshKexInit::TRUNC_MAC_C2S;
+        let unresolved = negotiate_ssh_kexinit(&client, &partial).unwrap();
+        assert_eq!(unresolved.mac_c2s, None);
+        assert!(negotiate_ssh_kexinit(&offer("hmac-sha1", gcm256), &partial).is_none());
     }
 
     #[test]

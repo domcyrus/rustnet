@@ -1065,25 +1065,28 @@ fn orient_ssh_banners(
         .incoming_kexinit
         .as_ref()
         .and_then(|k| k.explicit_is_client);
-    let local_is_client = match (outgoing, incoming) {
-        (Some(o), Some(i)) if o == i => return None,
-        (Some(o), _) => o,
-        (_, Some(i)) => !i,
-        _ => info
-            .local_is_client
-            .or(connection_direction)
-            .or(match (local_port, remote_port) {
-                (22, 22) => None,
-                (_, 22) => Some(true),
-                (22, _) => Some(false),
-                _ => None,
-            })?,
+    let fallback = connection_direction.or(match (local_port, remote_port) {
+        (22, 22) => None,
+        (_, 22) => Some(true),
+        (22, _) => Some(false),
+        _ => None,
+    });
+    // Contradictory markers invalidate the first marker's provisional swap.
+    // Restore the transport-based banners, but do not infer a negotiation.
+    let conflict = outgoing.is_some() && outgoing == incoming;
+    let local_is_client = if conflict {
+        fallback
+    } else {
+        outgoing
+            .or_else(|| incoming.map(|client| !client))
+            .or(info.local_is_client)
+            .or(fallback)
     };
-    if info.local_is_client.unwrap_or(true) != local_is_client {
+    if info.local_is_client.unwrap_or(true) != local_is_client.unwrap_or(true) {
         std::mem::swap(&mut info.client_software, &mut info.server_software);
     }
-    info.local_is_client = Some(local_is_client);
-    Some(local_is_client)
+    info.local_is_client = local_is_client;
+    if conflict { None } else { local_is_client }
 }
 
 /// Merge SSH information
@@ -1663,6 +1666,55 @@ mod tests {
             };
             assert_eq!(info.server_software.as_deref(), Some("LocalServer"));
             assert_eq!(info.client_software.as_deref(), Some("RemoteClient"));
+        }
+    }
+
+    #[test]
+    fn conflicting_ssh_roles_restore_banner_direction_in_either_order() {
+        use crate::network::types::SshKexInit;
+
+        let offer = Box::new(SshKexInit {
+            explicit_is_client: Some(true),
+            kex_algorithms: vec!["curve25519-sha256".into()],
+            host_key_algorithms: vec!["ssh-ed25519".into()],
+            cipher_c2s: vec!["aes128-gcm@openssh.com".into()],
+            cipher_s2c: vec!["aes128-gcm@openssh.com".into()],
+            compression_c2s: vec!["none".into()],
+            compression_s2c: vec!["none".into()],
+            ..Default::default()
+        });
+        let local = SshInfo {
+            outgoing_kexinit: Some(offer.clone()),
+            ..Default::default()
+        };
+        let remote = SshInfo {
+            incoming_kexinit: Some(offer),
+            ..Default::default()
+        };
+        for (direction, port, expected) in [
+            (Some(true), 22, Some(true)), // TCP initiator outranks port 22.
+            (None, 22, Some(false)),
+            (None, 2222, None),
+        ] {
+            for order in [[&local, &remote], [&remote, &local]] {
+                let mut info = SshInfo {
+                    client_software: Some("local".into()),
+                    server_software: Some("remote".into()),
+                    ..Default::default()
+                };
+                for packet in order {
+                    merge_ssh_info(&mut info, packet, direction, port, 50100);
+                }
+                assert!(info.negotiated.is_none());
+                assert_eq!(info.local_is_client, expected);
+                let (client, server) = if expected == Some(false) {
+                    ("remote", "local")
+                } else {
+                    ("local", "remote")
+                };
+                assert_eq!(info.client_software.as_deref(), Some(client));
+                assert_eq!(info.server_software.as_deref(), Some(server));
+            }
         }
     }
 

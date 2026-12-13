@@ -250,6 +250,8 @@ Findings > TCP handshakes は、観測した送信 TCP 接続試行を固定の5
 
 `5` で **Health & Host** を開きます（注意が必要な項目がある場合、タブバーにエラーは `!`、警告は `•` を表示します）。**Findings** は常に 5 つの基本グループ（TCP ハンドシェイク、リセットと ICMP、インターフェースのドロップ、DNS 応答、キャプチャ品質）を表示し、該当する通信を観測した場合はさらに 8 つの拡張パッシブ診断（**TCP flow quality**、**DNS NXDOMAIN bursts**、**TLS security & alerts**、**SSH crypto & security**、**HTTP error responses**、**LAN & DHCP anomalies**、**VPN tunnel handshakes**、**Cleartext & legacy protocols**）を追加表示します。各項目は観測事実のみを示して原因を断定せず、最大 32 件の観測を保持し、認証情報やペイロードは保存しません。フローに紐づく項目は **Details** へ直接移動できます。見出しに集計ウィンドウと件数を示し、各見出しには集計期間が表示されます。`Space`、`Enter`、または見出しのクリックで、そのグループの詳細をすべて展開できます。複数のグループを同時に開け、`e` で注意が必要な項目をまとめて展開またはすべて折りたたみます。`j` / `k` や `↓` / `↑` で見出しと各項目を順に選択し、Page Up/Down（`Ctrl+B`/`F`）でページ移動、`g` / `G` で先頭・末尾へ移動します。項目上で `Space` を押すとグループが閉じ、`c` で選択中のアドレス・ドメイン・インターフェースをコピーできます。`←` で見出しに戻り、もう一度押すと閉じます。`→` または `l` で見出しを展開します。
 
+RustNet は双方の KEXINIT の提案から SSH アルゴリズムと Terrapin の影響を受ける可能性を推定します。双方が同じ役割を宣言した場合は、可能な限り TCP 接続の開始側またはポート 22 を基にバナーの送信元を識別し、交渉結果は未確定とします。RFC 5647 の AES-GCM では暗号と MAC に同じアルゴリズムを選択する必要があり、認証も AES-GCM 自体が行います。
+
 無画面モードで `--headless-details full` を指定すると、同じ共有診断エンジンの結果をトップレベルの `findings` オブジェクト（`summary`：`errors`、`warnings`、`total_attention`、`items`：`id`、`category`、`title`、`severity`、`summary`、`hint`、`window`、`affected_count`、有界の `observations`）として出力します。`--headless-details basic` では省略されます。`jsonl-delta` では `findings` が含まれる場合、レコードごとにオブジェクト全体を置き換えてください。
 
 Findings を開くと、最も優先度の高い項目が選択されます。エラー、警告、その他の順に並び、同じ優先度では元のカテゴリ順を保ちます。観測結果が追加されたりグループの順番が変わったりしても、同じ項目が選択されたままになります。
