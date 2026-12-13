@@ -101,7 +101,7 @@ fn write(dir: &OwnedFd, name: &str, value: &impl serde::Serialize) -> Result<()>
 }
 
 pub fn export(path: &Path, report: &Report) -> Result<()> {
-    let action = report.action.context("missing action")?;
+    ensure!(!report.entries.is_empty(), "empty selection");
     let path = std::env::current_dir()?.join(path);
     check_location(&path)?;
     let name = path
@@ -139,6 +139,7 @@ pub fn export(path: &Path, report: &Report) -> Result<()> {
         let publish = || -> Result<()> {
             let rules = openat(&stage, "rules", DIR, Mode::empty())?;
             for entry in &report.entries {
+                let action = entry.action.context("missing action")?;
                 write(
                     &rules,
                     entry

@@ -6,18 +6,27 @@
 
 ## 采集与审核
 
-在源码目录构建。仅 RustNet 需要[正常的抓包权限](../INSTALL.zh-CN.md)。以普通用户运行辅助程序。
+在 Linux 上将两个程序加入 `PATH`，然后在仅自己可访问的目录中运行以下命令。记录可能包含敏感信息，请使用新文件。
 
 ```sh
-cargo build --locked --release -p rustnet-monitor -p rustnet-opensnitch
-umask 077
-target/release/rustnet --headless --headless-details full --no-resolve-dns \
-  --duration 60 --output jsonl-delta > capture.jsonl
-target/release/rustnet-opensnitch --input capture.jsonl --dry-run
-target/release/rustnet-opensnitch --input capture.jsonl --security-findings --json
+rustnet --headless --headless-details full --duration 60 > capture.jsonl
+rustnet-opensnitch capture.jsonl -o ./review
 ```
 
-默认只生成报告，省略 `--dry-run` 效果相同。报告涵盖出站 TCP 和 UDP。DNS 查询或解密的 QUIC 客户端 Initial 可以确定 UDP 方向。每个 ID 对应可执行路径、IP、端口和协议。相同条件下至少要有一次观测能确认通信由本机发起，否则检测结果仅供查看。过滤前会合并相同条件的所有检测结果和限制。只要有一项限制，整个条目就仅供查看。观测到流量并不表示可信。
+默认的 JSONL 格式可以直接使用。长时间采集时建议给 RustNet 加上 `--output jsonl-delta`。加上 `--no-resolve-dns` 可关闭反向 DNS 查询。采集前可运行 `umask 077`，限制新文件仅供本人访问。
+
+在终端中逐项审核。按回车或 `s` 跳过，按 `d` 拒绝，按 `a` 允许。仅供查看的条目不会提示选择。按 `q` 或发送 EOF 会取消整批选择。全部跳过时不写入任何文件。选中的规则将一起以**禁用状态**暂存，供手动导入。
+
+只查看报告时省略 `-o`。使用 `-` 可在采集结束后审核标准输入中的记录。
+
+```sh
+rustnet --headless --headless-details full --duration 30 | rustnet-opensnitch -
+rustnet-opensnitch capture.jsonl --security-findings --json
+```
+
+首次运行前执行 `cargo build --locked --release -p rustnet-monitor -p rustnet-opensnitch`，使用 `target/release/` 下的程序。仅 RustNet 需要[正常的抓包权限](../INSTALL.zh-CN.md)。以普通用户运行辅助程序。
+
+报告涵盖出站 TCP 和 UDP。DNS 查询或解密的 QUIC 客户端 Initial 可以确定 UDP 方向。每个 ID 对应可执行路径、IP、端口和协议。相同条件下至少要有一次观测能确认通信由本机发起，否则检测结果仅供查看。过滤前会合并相同条件的所有检测结果和限制。只要有一项限制，整个条目就仅供查看。观测到流量并不表示可信。
 
 - 支持版本 1 的单行 JSON 和 JSONL 快照。版本 2 的增量记录需要完整基线和连续的序列。更新时保留之前的检测 ID，移除的连接按条件汇总，完整快照重置活动集合。丢包、采集失败和跳过的快照会触发警告。增量链断裂、计数不符、未知版本、单条超过 16 MiB 或同时活动的连接或不同的条件组合超过 10,000 个时停止处理。请从完整快照处分割文件。
 - 完整模式新增每条连接的 `security.findings` 检测代码和可选的 `security.tls`、`security.ssh`。旧版和基本记录缺少此证据。程序不按 PID 关联数量有限的摘要样本，也不解析界面文本。未发现问题不代表安全。
@@ -25,12 +34,13 @@ target/release/rustnet-opensnitch --input capture.jsonl --security-findings --js
 
 ## 在 Linux 上暂存所选规则
 
-使用审核过的同一份记录，并独立核实来源。替换示例 ID，多选时重复 `--select`。仅在需要阻断全部匹配连接时选择 `deny`，明确核实需求后才选择 `allow`。
+在脚本中，请用同一份记录的审核报告中的 ID 替换示例值。`--deny` 和 `--allow` 可混合并重复使用。ID 可缩写为报告中唯一的 6 至 16 位十六进制前缀。前缀不唯一、未知 ID、仅供查看的条目、重复选择或对同一条目指定相反动作都会取消整批导出。暂存必须使用记录文件。使用 `--json` 或标准输入和标准输出中任一不是终端时，必须显式指定选择。
 
 ```sh
-target/release/rustnet-opensnitch --input capture.jsonl \
-  --security-findings --select REVIEWED_ID --action deny --output ./review
+rustnet-opensnitch capture.jsonl --deny a1b2c3 --allow f9e8d7 -o ./review
 ```
+
+请独立核实记录来源。仅在需要阻断全部匹配连接时选择拒绝，明确核实需求后才选择允许。`manifest.json` 的每个选中条目都包含自己的 `action` 和规则文件名。
 
 导出要求记录中有精确归属（`exact-tuple`、`procfs-exact` 或 `startup-snapshot`）、可执行文件绝对路径和单播目标。`--include-historic` 或 `--output json` 中的历史连接同样适用。进程可以已退出。辅助程序不在审核主机查询 PID 或文件。归属不明、路径可疑或已删除、检测到容器或 Kubernetes 的连接仅供查看。
 

@@ -32,7 +32,6 @@ fn run(input: &str, args: &[&str]) -> Output {
     let path = dir.path().join("capture");
     fs::write(&path, input).unwrap();
     Command::new(env!("CARGO_BIN_EXE_rustnet-opensnitch"))
-        .arg("--input")
         .arg(path)
         .args(args)
         .output()
@@ -159,14 +158,7 @@ fn rejects_invalid_records_before_creating_output() {
     ] {
         let out = run(
             &format!("{valid}\n{invalid}"),
-            &[
-                "--action",
-                "deny",
-                "--select",
-                id,
-                "--output",
-                path.to_str().unwrap(),
-            ],
+            &["--deny", id, "--output", path.to_str().unwrap()],
         );
         assert!(!out.status.success());
         assert!(!path.exists());
@@ -229,11 +221,9 @@ fn restrictions_and_findings_are_combined_before_filtering() {
         &input,
         &[
             "--security-findings",
-            "--action",
-            "allow",
-            "--output",
+            "-o",
             "unused",
-            "--select",
+            "--allow",
             id.as_str().unwrap(),
         ],
     );
@@ -263,6 +253,134 @@ fn completed_flows_do_not_exhaust_active_limit() {
     assert_eq!(r["entries"][0]["findings"], json!(["tls_weak_cipher"]));
 }
 
+fn batch() -> String {
+    let mut rows = Vec::new();
+    for port in [443, 444, 445, 446] {
+        let mut row = flow(&port.to_string());
+        row["remote"]["port"] = json!(port);
+        if port == 444 {
+            row["container"] = json!({});
+        }
+        rows.push(row);
+    }
+    snapshot(rows).to_string()
+}
+
+#[test]
+fn stdin_reviews_only_and_noninteractive_staging_needs_choices() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let input = batch();
+    let binary = env!("CARGO_BIN_EXE_rustnet-opensnitch");
+    let mut child = Command::new(binary)
+        .args(["-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let expected = report(&input);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        expected
+    );
+    let dir = tempdir().unwrap();
+    let output = dir.path().join("review");
+    let path = output.to_str().unwrap();
+    let id = expected["entries"][0]["id"].as_str().unwrap();
+    let stdin = Command::new(binary)
+        .args(["-", "-o", path, "--allow", id])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&stdin.stderr).contains("stdin is report only"));
+    let out = run(&input, &["-o", path]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("requires a terminal"));
+    assert!(!run(&input, &["-o", path, "--json"]).status.success());
+    assert!(!run(&input, &["--allow", id]).status.success());
+    assert!(
+        !run(&input, &["--dry-run", "-o", path, "--deny", id])
+            .status
+            .success()
+    );
+    assert!(!output.exists());
+}
+
+#[test]
+fn prompt_skips_restricted_tuples_and_cancels_the_whole_batch() {
+    let input = batch();
+    let mut report = rustnet_opensnitch::review(input.as_bytes(), false).unwrap();
+    for cancel in ["d\nq\n", "d\n", "\n\ns\n"] {
+        assert!(
+            report
+                .prompt(cancel.as_bytes(), Vec::new())
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let mut out = Vec::new();
+    let choices = report.prompt(&b"invalid\nd\n\na\n"[..], &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches("Stage disabled rule?").count(), 4);
+    assert!(text.contains("Report only") && text.contains("[4/4]"));
+    assert!(text.contains("tls weak cipher") && text.contains("TLS (server selection)"));
+    report.select(choices).unwrap();
+    let staged = serde_json::to_value(report).unwrap();
+    let entries = staged["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["conditions"]["port"], 443);
+    assert_eq!(entries[0]["action"], "deny");
+    assert_eq!(entries[1]["conditions"]["port"], 446);
+    assert_eq!(entries[1]["action"], "allow");
+}
+
+#[test]
+fn prefixes_must_be_unique_even_when_the_other_match_is_report_only() {
+    use rustnet_opensnitch::{Action, review};
+    let input = batch();
+    let mut r = review(input.as_bytes(), false).unwrap();
+    r.entries[0].id = "abcdef0123456789".into();
+    r.entries[1].id = "abcdef1123456789".into();
+    let err = r
+        .select(vec![("abcdef".into(), Action::Allow)])
+        .unwrap_err();
+    assert!(err.to_string().contains("ambiguous"));
+    r.select(vec![("ABCDEF0".into(), Action::Deny)]).unwrap();
+    assert_eq!(r.entries.len(), 1);
+}
+
+#[test]
+fn rejects_bad_or_conflicting_choices_before_creating_files() {
+    let input = batch();
+    let review = report(&input);
+    let id = review["entries"][0]["id"].as_str().unwrap();
+    let restricted = review["entries"][1]["id"].as_str().unwrap();
+    let dir = tempdir().unwrap();
+    let out = dir.path().join("review");
+    for (bad, error) in [
+        (&id[..5], "hexadecimal"),
+        ("abcdefg", "hexadecimal"),
+        ("0123456789abcdef0", "hexadecimal"),
+        ("ffffffffffffffff", "unknown"),
+        (restricted, "report only"),
+        (&id[..6], "duplicate"),
+    ] {
+        let result = run(
+            &input,
+            &["-o", out.to_str().unwrap(), "--deny", id, "--allow", bad],
+        );
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(error));
+        assert!(!out.exists());
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
@@ -271,11 +389,57 @@ mod linux {
 
     fn export(input: &str, path: &Path, action: &str) -> Output {
         let review = report(input);
-        let mut args = vec!["--action", action, "--output", path.to_str().unwrap()];
+        let flag = format!("--{action}");
+        let mut args = vec!["--output", path.to_str().unwrap()];
         for entry in review["entries"].as_array().unwrap() {
-            args.extend(["--select", entry["id"].as_str().unwrap()]);
+            args.extend([flag.as_str(), entry["id"].as_str().unwrap()]);
         }
         run(input, &args)
+    }
+
+    #[test]
+    fn mixed_actions_share_one_private_directory() {
+        let input = batch();
+        let review = report(&input);
+        let id = |i: usize| &review["entries"][i]["id"].as_str().unwrap()[..6];
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("review");
+        let out = run(
+            &input,
+            &[
+                "--deny",
+                id(0),
+                "--allow",
+                id(2),
+                "-o",
+                path.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(path.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(
+            manifest,
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        );
+        assert!(manifest.get("action").is_none());
+        assert_eq!(manifest["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(fs::read_dir(path.join("rules")).unwrap().count(), 2);
+        for (i, action) in ["deny", "allow"].into_iter().enumerate() {
+            let e = &manifest["entries"][i];
+            let file = e["file"].as_str().unwrap();
+            assert!(file.starts_with(&format!("rules/rustnet-{action}-")));
+            let rule: Value = serde_json::from_slice(&fs::read(path.join(file)).unwrap()).unwrap();
+            assert_eq!(e["action"], action);
+            assert_eq!(rule["action"], action);
+            assert_eq!(rule["enabled"], false);
+            assert_eq!(rule["precedence"], false);
+        }
     }
 
     #[test]

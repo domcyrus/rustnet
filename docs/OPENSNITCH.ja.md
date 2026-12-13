@@ -6,18 +6,27 @@
 
 ## 取得と確認
 
-ソースツリーでビルドします。RustNet にだけ[通常のキャプチャ権限](../INSTALL.md)を与え、補助ツールは一般ユーザーで実行してください。
+Linux では両方のバイナリを `PATH` に通し、自分だけがアクセスできるディレクトリで実行します。記録に機密情報が含まれる場合があるため、新しいファイルを使ってください。
 
 ```sh
-cargo build --locked --release -p rustnet-monitor -p rustnet-opensnitch
-umask 077
-target/release/rustnet --headless --headless-details full --no-resolve-dns \
-  --duration 60 --output jsonl-delta > capture.jsonl
-target/release/rustnet-opensnitch --input capture.jsonl --dry-run
-target/release/rustnet-opensnitch --input capture.jsonl --security-findings --json
+rustnet --headless --headless-details full --duration 60 > capture.jsonl
+rustnet-opensnitch capture.jsonl -o ./review
 ```
 
-既定では報告だけを行い、`--dry-run` は省略できます。対象は送信元がローカルの TCP と UDP です。DNS クエリや復号した QUIC クライアント Initial から UDP の開始側を識別します。各 ID は実行パス、IP、ポート、プロトコルの組み合わせを表します。同じ組み合わせでローカルから開始した通信を一度も確認できない場合、検出結果は報告専用です。絞り込みの前に同じ組み合わせの検出結果と制限を集約し、制限が一つでもあれば全体を報告専用とします。観測しただけで通信を信頼しないでください。
+既定の JSONL をそのまま使えます。長時間の取得には RustNet に `--output jsonl-delta` を追加します。逆引き DNS を無効にするには `--no-resolve-dns` を指定します。記録前に `umask 077` を設定すると、新規ファイルへのアクセスを自分だけに制限できます。
+
+端末で各組み合わせを確認し、Enter または `s` でスキップ、`d` で拒否、`a` で許可します。報告専用の項目では入力を求めません。`q` または EOF で全選択を取り消します。すべてスキップすると何も書き込みません。選んだルールは手動で取り込めるよう、まとめて**無効な状態**で保存します。
+
+報告のみの場合は `-o` を省略します。`-` を指定すると取得終了後に標準入力の内容を確認できます。
+
+```sh
+rustnet --headless --headless-details full --duration 30 | rustnet-opensnitch -
+rustnet-opensnitch capture.jsonl --security-findings --json
+```
+
+初回は `cargo build --locked --release -p rustnet-monitor -p rustnet-opensnitch` でビルドし、`target/release/` のバイナリを使います。RustNet にだけ[通常のキャプチャ権限](../INSTALL.md)を与え、補助ツールは一般ユーザーで実行してください。
+
+対象は送信元がローカルの TCP と UDP です。DNS クエリや復号した QUIC クライアント Initial から UDP の開始側を識別します。各 ID は実行パス、IP、ポート、プロトコルの組み合わせを表します。同じ組み合わせでローカルから開始した通信を一度も確認できない場合、検出結果は報告専用です。絞り込みの前に同じ組み合わせの検出結果と制限を集約し、制限が一つでもあれば全体を報告専用とします。観測しただけで通信を信頼しないでください。
 
 - バージョン 1 の単一行 JSON と JSONL スナップショットに対応します。バージョン 2 の差分には完全な基準レコードと連続した番号が必要です。更新前の検出 ID を保持し、削除した接続は条件別に集約します。完全なスナップショットで現行集合を再設定します。パケット損失、取得失敗、世代の欠落を警告します。差分の断絶、件数不一致、未知の形式、1 レコードが 16 MiB 超、同時接続数または条件の組み合わせが 10,000 超の場合は停止します。完全なスナップショットの位置で分割してください。
 - 完全な詳細には、既存の検出器による接続別の `security.findings` と、該当する場合は `security.tls`、`security.ssh` が加わります。旧版と基本記録にはこの情報がありません。件数制限のある要約例を PID で結合したり、画面の文字列を解析したりしません。検出なしでも安全とは限りません。
@@ -25,12 +34,13 @@ target/release/rustnet-opensnitch --input capture.jsonl --security-findings --js
 
 ## Linux で選択したルールを一時出力する
 
-確認した記録を使い、出所を別途確認します。ID を報告の値に置き換え、複数選択には `--select` を繰り返します。すべての一致通信を止めたい場合に限り `deny` を選び、必要性を確認した場合に限り `allow` を選びます。
+スクリプトでは例の ID を同じ記録の報告にある ID に置き換えます。`--deny` と `--allow` は混在させて繰り返せます。ID は報告内で一意になる先頭 6〜16 桁の 16 進数を指定します。曖昧な ID、未知の ID、報告専用の項目、同じ項目の重複や相反する指定があれば全体を中止します。出力には記録ファイルが必要です。`--json` を使う場合や標準入力と標準出力のいずれかが端末でない場合は、明示的な選択も必要です。
 
 ```sh
-target/release/rustnet-opensnitch --input capture.jsonl \
-  --security-findings --select REVIEWED_ID --action deny --output ./review
+rustnet-opensnitch capture.jsonl --deny a1b2c3 --allow f9e8d7 -o ./review
 ```
+
+記録の出所を別途確認します。すべての一致通信を止めたい場合に限り拒否し、必要性を確認した場合に限り許可します。`manifest.json` には項目ごとに `action` とルールのファイル名を記録します。
 
 記録上の正確な帰属（`exact-tuple`、`procfs-exact` または `startup-snapshot`）、実行ファイルの絶対パス、ユニキャスト宛先が必要です。`--include-historic` や `--output json` の履歴も同じ条件で出力できます。プロセスは終了済みでも構いません。確認用ホストの PID やファイルは調べません。帰属が曖昧な接続、削除済みや疑わしいパス、検出されたコンテナや Kubernetes の通信は報告専用です。
 

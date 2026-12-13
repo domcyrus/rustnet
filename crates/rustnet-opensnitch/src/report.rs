@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::net::{IpAddr, SocketAddr};
 
 use anyhow::{Result, ensure};
@@ -17,8 +17,6 @@ pub struct Report {
     pub gaps: bool,
     pub missing_security: bool,
     pub entries: Vec<Entry>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub action: Option<Action>,
 }
 
 #[derive(Clone, Serialize, Ord, PartialOrd, Eq, PartialEq)]
@@ -32,6 +30,8 @@ pub struct Conditions {
 #[derive(Serialize)]
 pub struct Entry {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
     pub conditions: Conditions,
     attribution: BTreeSet<String>,
     #[serde(serialize_with = "serialize_restrictions", rename = "report_only")]
@@ -207,6 +207,7 @@ impl Recording {
                 findings: BTreeSet::new(),
                 cryptography: BTreeSet::new(),
                 remediation: BTreeSet::new(),
+                action: None,
                 file: None,
             });
         restrict(&mut entry.restrictions, &f, &p);
@@ -263,30 +264,94 @@ impl Recording {
             gaps: self.gaps,
             missing_security: self.missing_security,
             entries,
-            action: None,
         })
     }
 }
+
 impl Report {
-    pub fn select(&mut self, selection: &[String], action: Action) -> Result<()> {
-        let mut ids: BTreeSet<_> = selection.iter().collect();
-        ensure!(
-            !ids.is_empty() && ids.len() == selection.len(),
-            "empty or duplicate selection"
-        );
-        self.entries.retain(|e| ids.remove(&e.id));
-        ensure!(ids.is_empty(), "unknown or filtered selection ID");
-        for e in &mut self.entries {
-            if !e.restrictions.is_empty() {
-                anyhow::bail!("{} is report only ({:?})", e.id, e.restrictions);
-            }
-            e.file = Some(format!("rules/{}.json", e.rule_name(action)));
+    /// Resolve the whole batch against the original report before dropping any entries.
+    pub fn select(&mut self, choices: Vec<(String, Action)>) -> Result<()> {
+        ensure!(!choices.is_empty(), "empty selection");
+        let ids: BTreeMap<_, _> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.as_str(), i))
+            .collect();
+        let mut selected = BTreeMap::new();
+        for (prefix, action) in choices {
+            ensure!(
+                (6..=16).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_hexdigit()),
+                "expected 6 to 16 hexadecimal digits for selection ID"
+            );
+            let prefix = prefix.to_ascii_lowercase();
+            let mut matches = ids
+                .range(prefix.as_str()..)
+                .take_while(|(id, _)| id.starts_with(&prefix));
+            let Some((_, &index)) = matches.next() else {
+                anyhow::bail!("unknown or filtered selection ID {prefix}");
+            };
+            ensure!(matches.next().is_none(), "ambiguous selection ID {prefix}");
+            let entry = &self.entries[index];
+            ensure!(
+                entry.restrictions.is_empty(),
+                "{} is report only ({:?})",
+                entry.id,
+                entry.restrictions
+            );
+            ensure!(
+                selected.insert(index, action).is_none(),
+                "duplicate selection for {}",
+                entry.id
+            );
         }
-        self.action = Some(action);
+        for (index, action) in selected {
+            let entry = &mut self.entries[index];
+            entry.action = Some(action);
+            entry.file = Some(format!("rules/{}.json", entry.rule_name(action)));
+        }
+        self.entries.retain(|e| e.action.is_some());
         Ok(())
     }
 
-    pub fn print(&self, mut out: impl Write) -> Result<()> {
+    /// Keep decisions in memory until all prompts complete. Quit or EOF cancels the batch.
+    pub fn prompt(
+        &self,
+        mut input: impl BufRead,
+        mut out: impl Write,
+    ) -> Result<Vec<(String, Action)>> {
+        self.header(&mut out)?;
+        let mut choices = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            write!(out, "\n[{}/{}] ", index + 1, self.entries.len())?;
+            entry.print(&mut out)?;
+            if !entry.restrictions.is_empty() {
+                continue;
+            }
+            loop {
+                write!(
+                    out,
+                    "  Stage disabled rule? [s]kip / [d]eny / [a]llow / [q]uit (default skip) "
+                )?;
+                out.flush()?;
+                let mut line = String::new();
+                if input.read_line(&mut line)? == 0 {
+                    return Ok(Vec::new());
+                }
+                match line.trim().to_ascii_lowercase().as_str() {
+                    "" | "s" | "skip" => break,
+                    "d" | "deny" => choices.push((entry.id.clone(), Action::Deny)),
+                    "a" | "allow" => choices.push((entry.id.clone(), Action::Allow)),
+                    "q" | "quit" => return Ok(Vec::new()),
+                    _ => continue,
+                }
+                break;
+            }
+        }
+        Ok(choices)
+    }
+
+    fn header(&self, mut out: impl Write) -> Result<()> {
         writeln!(out, "{}", self.limitations)?;
         if self.gaps {
             writeln!(
@@ -300,52 +365,61 @@ impl Report {
                 "Security evidence unavailable for some flows. Record with a current --headless-details full build."
             )?;
         }
-        if let Some(action) = self.action {
-            writeln!(
-                out,
-                "Staged disabled {} rules for manual review.",
-                action.as_str()
-            )?;
-        }
         if self.entries.is_empty() {
             writeln!(out, "No matching outbound TCP/UDP observations.")?;
         }
-        for e in &self.entries {
-            let c = &e.conditions;
+        Ok(())
+    }
+
+    pub fn print(&self, mut out: impl Write) -> Result<()> {
+        self.header(&mut out)?;
+        for entry in &self.entries {
+            write!(out, "\n{}  ", entry.id)?;
+            entry.print(&mut out)?;
+        }
+        Ok(())
+    }
+}
+
+impl Entry {
+    fn print(&self, mut out: impl Write) -> Result<()> {
+        let c = &self.conditions;
+        writeln!(
+            out,
+            "{:?} -> {} ({})  [{}]",
+            c.executable.as_deref().unwrap_or("<unknown>"),
+            SocketAddr::new(c.ip, c.port),
+            c.protocol,
+            self.attribution
+                .iter()
+                .map(|s| s.escape_debug().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )?;
+        writeln!(out, "  {} to {}", self.first_seen, self.last_seen)?;
+        for info in &self.cryptography {
+            writeln!(out, "  {info}")?;
+        }
+        for id in &self.findings {
+            writeln!(out, "  Finding: {}", id.replace('_', " "))?;
+        }
+        for advice in &self.remediation {
+            writeln!(out, "  {advice}")?;
+        }
+        if self.includes_historic {
+            writeln!(out, "  Includes historic observations.")?;
+        }
+        if !self.restrictions.is_empty() {
+            for reason in &self.restrictions {
+                writeln!(out, "  Report only ({reason})")?;
+            }
+        } else if let Some(file) = &self.file {
+            writeln!(out, "  Staged disabled rule in {file}")?;
+        } else if self.findings.iter().any(|id| id != "tls_alert") {
             writeln!(
                 out,
-                "\n{}  {:?} AND {} AND {}  {:?}",
-                e.id,
-                c.executable.as_deref().unwrap_or("<unknown>"),
-                SocketAddr::new(c.ip, c.port),
-                c.protocol,
-                e.attribution
+                "  Review a destination-specific deny only if the entire tuple should be blocked."
             )?;
-            writeln!(out, "  {} to {}", e.first_seen, e.last_seen)?;
-            for info in &e.cryptography {
-                writeln!(out, "  {info}")?;
-            }
-            for id in &e.findings {
-                writeln!(out, "  Finding: {}", id.replace('_', " "))?;
-            }
-            for advice in &e.remediation {
-                writeln!(out, "  {advice}")?;
-            }
-            if e.includes_historic {
-                writeln!(out, "  Includes historic observations.")?;
-            }
-            if !e.restrictions.is_empty() {
-                for reason in &e.restrictions {
-                    writeln!(out, "  Report only ({reason})")?;
-                }
-            } else if let Some(file) = &e.file {
-                writeln!(out, "  {file}")?;
-            } else if e.findings.iter().any(|id| id != "tls_alert") {
-                writeln!(
-                    out,
-                    "  Review a destination-specific deny only if the entire tuple should be blocked."
-                )?;
-            }
         }
         Ok(())
     }

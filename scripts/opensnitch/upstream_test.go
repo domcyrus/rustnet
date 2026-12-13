@@ -47,7 +47,7 @@ func TestStagedRules(t *testing.T) {
 	must(os.WriteFile(capture, data, 0600))
 	run := func(args ...string) []byte {
 		t.Helper()
-		out, err := exec.Command(os.Getenv("RUSTNET_OPENSNITCH"), append([]string{"--input", capture, "--json"}, args...)...).CombinedOutput()
+		out, err := exec.Command(os.Getenv("RUSTNET_OPENSNITCH"), append([]string{capture, "--json"}, args...)...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
@@ -56,7 +56,7 @@ func TestStagedRules(t *testing.T) {
 	var report struct{ Entries []struct{ ID string } }
 	must(json.Unmarshal(run(), &report))
 	stage := filepath.Join(dir, "stage")
-	run("--action", "deny", "--output", stage, "--select", report.Entries[0].ID, "--select", report.Entries[1].ID)
+	run("-o", stage, "--deny", report.Entries[0].ID, "--deny", report.Entries[1].ID)
 
 	loader, err := rule.NewLoader(false)
 	must(err)

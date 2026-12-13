@@ -6,18 +6,27 @@ Development builds only. RustNet observes traffic. The optional Apache-2.0 helpe
 
 ## Collect and review
 
-Build from this checkout. The optional binary is separate from normal installations. A separate Cargo package or release artifact could be distributed later. Publishing is disabled while the interface is experimental.
+On Linux, run these commands in a private directory with both binaries on your `PATH`. Use a new capture file. Recordings can contain sensitive data.
 
 ```sh
-cargo build --locked --release -p rustnet-monitor -p rustnet-opensnitch
-umask 077
-target/release/rustnet --headless --headless-details full --no-resolve-dns \
-  --duration 60 --output jsonl-delta > capture.jsonl
-target/release/rustnet-opensnitch --input capture.jsonl --dry-run
-target/release/rustnet-opensnitch --input capture.jsonl --security-findings --json
+rustnet --headless --headless-details full --duration 60 > capture.jsonl
+rustnet-opensnitch capture.jsonl -o ./review
 ```
 
-Use the [normal capture permissions](../INSTALL.md) for RustNet. Run the helper as your ordinary user. Omit `--dry-run` for the same report. Reports cover outbound TCP and UDP. DNS queries and decrypted QUIC client Initials can establish UDP direction. Each ID identifies an executable, IP, port and protocol. At least one observation of that tuple must establish outbound direction. Without one, findings remain report-only. Findings and restrictions from all observations of that tuple are combined before filtering. One restriction makes the whole entry report-only. Observations confer no trust.
+The default JSONL format works directly. For longer captures, add `--output jsonl-delta` to RustNet. Add `--no-resolve-dns` to disable reverse DNS lookups. Use `umask 077` before recording to restrict new files to your account.
+
+On a terminal, review each tuple. Press Enter or `s` to skip, `d` to deny, or `a` to allow. Report-only entries have no prompt. Press `q` or send EOF to cancel the entire batch. Skipping everything writes nothing. Selected rules are staged together **disabled** for manual import.
+
+For a report without staging, omit `-o`. Use `-` to review standard input after the capture finishes.
+
+```sh
+rustnet --headless --headless-details full --duration 30 | rustnet-opensnitch -
+rustnet-opensnitch capture.jsonl --security-findings --json
+```
+
+Build both binaries once with `cargo build --locked --release -p rustnet-monitor -p rustnet-opensnitch` and use them from `target/release/`. The helper is experimental and unpublished. Use the [normal capture permissions](../INSTALL.md) for RustNet and run the helper as your ordinary user.
+
+Reports cover outbound TCP and UDP. DNS queries and decrypted QUIC client Initials can establish UDP direction. Each ID identifies an executable, IP, port and protocol. At least one observation of that tuple must establish outbound direction. Without one, findings remain report-only. Findings and restrictions from all observations of that tuple are combined before filtering. One restriction makes the whole entry report-only. Observations confer no trust.
 
 - Compact JSON and JSONL snapshots use version 1. Version 2 deltas require a full baseline and contiguous base sequences. Updates retain earlier finding IDs. Removed flows are folded into the tuple report. A full snapshot resets membership. Capture errors, packet drops and skipped generations indicate gaps. A broken delta chain, inconsistent counts, unsupported schema, records above 16 MiB or more than 10,000 concurrent flows or 10,000 distinct tuples stop processing. Split large recordings at full snapshots.
 - Full details add per-connection `security.findings` codes and optional `security.tls` and `security.ssh` metadata. These come from the existing detectors. Older or basic captures lack this evidence. The helper never joins capped summary examples by PID or parses UI text. Missing findings do not establish safety.
@@ -25,12 +34,13 @@ Use the [normal capture permissions](../INSTALL.md) for RustNet. Run the helper 
 
 ## Stage selected rules on Linux
 
-Use the same recording you reviewed. Check its origin independently. Replace the ID with one from the report. Repeat `--select` for alternatives. Choose `deny` only if blocking the entire tuple is appropriate, or explicitly choose `allow` for a verified need.
+For scripts, replace the examples with IDs from the same reviewed file. Repeat `--deny` and `--allow` in any combination. Each ID must be a unique 6 to 16 digit hexadecimal prefix in the report. Ambiguous, unknown, restricted or duplicate selections cancel the entire export, including conflicting actions for one tuple. Staging requires a file. With `--json` or without a terminal on both stdin and stdout, it also requires explicit selections.
 
 ```sh
-target/release/rustnet-opensnitch --input capture.jsonl \
-  --security-findings --select REVIEWED_ID --action deny --output ./review
+rustnet-opensnitch capture.jsonl --deny a1b2c3 --allow f9e8d7 -o ./review
 ```
+
+Verify the recording's origin independently. Deny only when the entire tuple should be blocked. Allow only for a verified need. Each selected entry in `manifest.json` carries its own `action` and rule filename.
 
 Staging requires an absolute executable path, exact recorded attribution (`exact-tuple`, `procfs-exact` or `startup-snapshot`) and a unicast endpoint. Historic observations from `--include-historic` or `--output json` qualify under the same conditions. The client may have exited. The helper does not look up PIDs or files on the review host. Ambiguous attribution, suspect or deleted paths and detected containers or Kubernetes workloads remain report-only.
 

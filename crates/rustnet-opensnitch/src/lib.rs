@@ -2,11 +2,10 @@
 mod input;
 mod report;
 
-use clap::ValueEnum;
 pub use report::{Entry, Report};
 use serde::Serialize;
 
-#[derive(Clone, Copy, ValueEnum, Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Action {
     Allow,
