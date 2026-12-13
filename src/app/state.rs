@@ -674,6 +674,24 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// Take a timestamped copy only when entering the history inspector.
+    pub(crate) fn inspect_connection_rates(
+        &self,
+        key: &str,
+    ) -> Option<Vec<(std::time::Instant, u64, u64)>> {
+        let histories = self.conn_rate_history.read().ok()?;
+        let history = histories.get(key)?;
+        Some(
+            history
+                .timestamps
+                .iter()
+                .zip(&history.rx)
+                .zip(&history.tx)
+                .map(|((&time, &rx), &tx)| (time, rx, tx))
+                .collect(),
+        )
+    }
+
     /// RX/TX rate history for one connection (by `Connection::key()`),
     /// as (rx, tx) bytes/sec vectors oldest→newest. None until the
     /// traffic-history thread has sampled the connection at least once.

@@ -93,7 +93,7 @@ fn context_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
         return vec![Hint::action("\u{2191}\u{2193}", "select")];
     }
     let mut hints = view_hints(ui_state, clipboard);
-    if ui_state.section_navigation {
+    if ui_state.section_navigation && ui_state.inspection.is_none() {
         hints.insert(
             0,
             Hint::action(
@@ -110,6 +110,13 @@ fn context_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
 }
 
 fn view_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
+    if ui_state.inspection.is_some() {
+        return vec![
+            Hint::action("esc", "live"),
+            Hint::action("←/→", "sample"),
+            Hint::action("p", "peak"),
+        ];
+    }
     if ui_state.selected_tab == 0
         && ui_state.section_navigation
         && ui_state.overview_section == OverviewSection::System

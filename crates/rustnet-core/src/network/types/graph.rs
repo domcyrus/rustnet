@@ -19,6 +19,16 @@ pub struct ConnectionLifecycleSample {
     pub closed_per_sec_tenths: u64,
 }
 
+/// Raw observations aligned to one position on the traffic graph.
+#[derive(Debug, Clone, Copy)]
+pub struct TrafficPoint {
+    pub timestamp: Instant,
+    pub rx: u64,
+    pub tx: u64,
+    pub lifecycle: ConnectionLifecycleSample,
+    pub rtt_ms: Option<f64>,
+}
+
 /// A single sample of aggregate traffic data for graphing.
 #[derive(Debug, Clone)]
 struct TrafficSample {
@@ -470,6 +480,24 @@ impl TrafficHistory {
             .rposition(|s| !s.traffic_available)
             .map_or(0, |index| index + 1);
         self.samples.iter().skip(start)
+    }
+
+    /// Contiguous observations since the last counter gap, oldest first.
+    pub fn observations(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = TrafficPoint> + ExactSizeIterator {
+        self.traffic_samples().map(|s| TrafficPoint {
+            timestamp: s.timestamp,
+            rx: s.rx_bytes_per_sec,
+            tx: s.tx_bytes_per_sec,
+            lifecycle: ConnectionLifecycleSample {
+                active: s.connection_count,
+                retained: s.retained_connection_count,
+                opened_per_sec_tenths: s.opened_connections_per_sec_tenths,
+                closed_per_sec_tenths: s.closed_connections_per_sec_tenths,
+            },
+            rtt_ms: s.avg_rtt_ms,
+        })
     }
 
     pub fn has_enough_traffic_data(&self) -> bool {
