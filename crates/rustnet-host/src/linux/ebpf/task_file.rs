@@ -1,13 +1,14 @@
-//! One-shot BPF task-file iterator for sockets that predate RustNet startup.
+//! BPF task-file iterator for sockets that predate RustNet startup.
 
 use super::{TASK_COMM_LEN, decode_comm};
 use crate::SocketOwner;
 use crate::linux::process::StartupSocketOwners;
 use anyhow::{Context, Result, ensure};
 use libbpf_rs::{Iter, IterOpts, ObjectBuilder, OpenObject};
+use std::collections::HashMap;
 use std::io::Read;
 
-const OWNER_RECORD_SIZE: usize = 32;
+const OWNER_RECORD_SIZE: usize = 48;
 const READ_BUFFER_SIZE: usize = 64 * 1024;
 
 fn open_task_file() -> Result<OpenObject> {
@@ -20,7 +21,55 @@ fn open_task_file() -> Result<OpenObject> {
         .context("open task-file iterator BPF object")
 }
 
-pub(in crate::linux) fn snapshot_task_file_owners() -> Result<StartupSocketOwners> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Identity {
+    pid: u32,
+    start_boottime: u64,
+    exec_id: u64,
+}
+
+pub(in crate::linux) struct StartupVerifier {
+    link: libbpf_rs::Link,
+    identities: HashMap<u64, Identity>,
+}
+
+impl StartupVerifier {
+    pub(in crate::linux) fn matches(&self, inode: u64, pid: u32) -> bool {
+        let Some(old) = self.identities.get(&inode) else {
+            return false;
+        };
+        if old.pid != pid || old.start_boottime == 0 || old.exec_id == 0 {
+            return false;
+        }
+        let Ok(mut iter) = Iter::new(&self.link) else {
+            return false;
+        };
+        verify_owner(&mut iter, inode, *old).unwrap_or(false)
+    }
+}
+
+fn verify_owner(reader: &mut impl Read, inode: u64, expected: Identity) -> Result<bool> {
+    let mut found = false;
+    read_records(reader, |record| {
+        if u64::from_ne_bytes(record[..8].try_into().unwrap()) == inode {
+            ensure!(identity(record) == expected, "changed or shared socket");
+            found = true;
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+fn identity(record: &[u8; OWNER_RECORD_SIZE]) -> Identity {
+    Identity {
+        pid: u32::from_ne_bytes(record[8..12].try_into().unwrap()),
+        start_boottime: u64::from_ne_bytes(record[32..40].try_into().unwrap()),
+        exec_id: u64::from_ne_bytes(record[40..48].try_into().unwrap()),
+    }
+}
+
+pub(in crate::linux) fn snapshot_task_file_owners() -> Result<(StartupSocketOwners, StartupVerifier)>
+{
     let object = open_task_file()?
         .load()
         .context("load task-file iterator BPF object")?;
@@ -32,11 +81,29 @@ pub(in crate::linux) fn snapshot_task_file_owners() -> Result<StartupSocketOwner
         .context("attach task-file iterator")?;
     let mut iter = Iter::new(&link).context("create task-file iterator reader")?;
 
-    read_owner_records(&mut iter)
+    let (owners, identities) = read_owner_records(&mut iter)?;
+    Ok((owners, StartupVerifier { link, identities }))
 }
 
-fn read_owner_records(reader: &mut impl Read) -> Result<StartupSocketOwners> {
+fn read_owner_records(
+    reader: &mut impl Read,
+) -> Result<(StartupSocketOwners, HashMap<u64, Identity>)> {
     let mut owners = StartupSocketOwners::default();
+    let mut identities = HashMap::new();
+    read_records(reader, |record| {
+        if let Some((inode, owner)) = decode_owner_record(record) {
+            owners.insert(inode, owner);
+            identities.insert(inode, identity(record));
+        }
+        Ok(())
+    })?;
+    Ok((owners, identities))
+}
+
+fn read_records(
+    reader: &mut impl Read,
+    mut visit: impl FnMut(&[u8; OWNER_RECORD_SIZE]) -> Result<()>,
+) -> Result<()> {
     let mut pending = Vec::with_capacity(READ_BUFFER_SIZE + OWNER_RECORD_SIZE);
     let mut buffer = [0_u8; READ_BUFFER_SIZE];
 
@@ -53,9 +120,7 @@ fn read_owner_records(reader: &mut impl Read) -> Result<StartupSocketOwners> {
         let (records, remainder) = pending[..complete_len].as_chunks::<OWNER_RECORD_SIZE>();
         debug_assert!(remainder.is_empty());
         for record in records {
-            if let Some((inode, owner)) = decode_owner_record(record) {
-                owners.insert(inode, owner);
-            }
+            visit(record)?;
         }
 
         let remaining = pending.len() - complete_len;
@@ -67,7 +132,7 @@ fn read_owner_records(reader: &mut impl Read) -> Result<StartupSocketOwners> {
         pending.is_empty(),
         "task-file iterator returned a truncated owner record"
     );
-    Ok(owners)
+    Ok(())
 }
 
 fn decode_owner_record(record: &[u8]) -> Option<(u64, SocketOwner)> {
@@ -126,6 +191,30 @@ mod tests {
     }
 
     #[test]
+    fn startup_path_requires_the_same_socket_process_and_exec_generation() {
+        let mut original = record(123, 456, 789, "worker");
+        original[32..40].copy_from_slice(&100_u64.to_ne_bytes());
+        original[40..48].copy_from_slice(&3_u64.to_ne_bytes());
+        let expected = identity(&original);
+        let matches =
+            |bytes: &[u8]| verify_owner(&mut Cursor::new(bytes), 123, expected).unwrap_or(false);
+        assert!(matches(&original));
+        assert!(matches(&[original, original].concat()));
+        assert!(!matches(&[]));
+        assert!(!matches(&original[..OWNER_RECORD_SIZE - 1]));
+        // Same comm in all cases. Change only the inode, TGID, birth
+        // timestamp (recycled PID), or exec generation (inherited fd).
+        for offset in [0, 8, 32, 40] {
+            let mut changed = original;
+            changed[offset] ^= 1;
+            assert!(!matches(&changed));
+        }
+        let mut shared = original;
+        shared[8] ^= 1;
+        assert!(!matches(&[original, shared].concat()));
+    }
+
+    #[test]
     fn reads_records_split_across_io_boundaries() {
         struct SplitReader {
             bytes: Cursor<Vec<u8>>,
@@ -145,7 +234,7 @@ mod tests {
             chunk_size: 7,
         };
 
-        let owners = read_owner_records(&mut reader).expect("records must decode");
+        let (owners, _) = read_owner_records(&mut reader).expect("records must decode");
         assert_eq!(owners.len(), 2);
     }
 
@@ -168,8 +257,9 @@ mod tests {
         let inode =
             crate::procfs::extract_socket_inode(link).expect("socket link must contain an inode");
 
-        let owners = snapshot_task_file_owners().expect("task-file iterator must load");
+        let (owners, verifier) = snapshot_task_file_owners().expect("task-file iterator must load");
         let owner = owners.get(inode).expect("listener owner must be present");
         assert_eq!(owner.pid, std::process::id());
+        assert!(verifier.matches(inode, owner.pid));
     }
 }

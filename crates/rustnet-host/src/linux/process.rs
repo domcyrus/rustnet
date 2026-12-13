@@ -440,7 +440,12 @@ fn parse_proc_tcp_state(value: &str) -> HostTcpState {
     }
 }
 
+// A PID, comm and start time all survive a same-name exec. Only the
+// kernel task-file iterator can revalidate a path after procfs denial.
+type VerifyStartup = Box<dyn Fn(u64, u32) -> bool + Send + Sync>;
+
 pub(super) struct LinuxProcessLookup {
+    verify_startup: Option<VerifyStartup>,
     // Cache: ConnectionKey -> (pid, process_name)
     cache: RwLock<ConnectionProcessMap>,
     // The socket table as scanned at startup, while the process still had
@@ -464,8 +469,15 @@ impl LinuxProcessLookup {
     }
 
     #[cfg(feature = "ebpf")]
-    pub(super) fn new_with_bpf_startup_owners(owners: StartupSocketOwners) -> Result<Self> {
-        Self::new_with_startup_socket_owners(owners)
+    pub(super) fn new_with_bpf_startup_owners(
+        owners: StartupSocketOwners,
+        verifier: Option<super::ebpf::StartupVerifier>,
+    ) -> Result<Self> {
+        let mut lookup = Self::new_with_startup_socket_owners(owners)?;
+        if let Some(verifier) = verifier {
+            lookup.verify_startup = Some(Box::new(move |inode, pid| verifier.matches(inode, pid)));
+        }
+        Ok(lookup)
     }
 
     fn new_with_startup_socket_owners(owners: StartupSocketOwners) -> Result<Self> {
@@ -473,6 +485,7 @@ impl LinuxProcessLookup {
         let (process_map, socket_snapshot, shared_inodes) = Self::build_process_map(owners)?;
 
         Ok(Self {
+            verify_startup: None,
             startup_snapshot: build_startup_snapshot(&socket_snapshot, &shared_inodes),
             retained_socket_owners: RwLock::new(retain_socket_owners(
                 &socket_snapshot,
@@ -489,6 +502,7 @@ impl LinuxProcessLookup {
     #[cfg(test)]
     fn with_socket_table(lookup: ConnectionProcessMap) -> Self {
         Self {
+            verify_startup: None,
             startup_snapshot: HashMap::new(),
             retained_socket_owners: RwLock::new(HashMap::new()),
             cache: RwLock::new(lookup),
@@ -605,6 +619,8 @@ impl LinuxProcessLookup {
             }
             let key = ConnectionKey::from_connection(conn);
             let owner = self.startup_snapshot.get(&key)?;
+            let path = owner.executable.as_ref()?;
+            let verify = self.verify_startup.as_ref()?;
             // The privileged table can still give an exact PID after the
             // worker loses access to /proc/PID/exe. Never revive a path if
             // a refresh has invalidated the original socket's ownership.
@@ -620,8 +636,9 @@ impl LinuxProcessLookup {
                 && owner.start_ticks.is_some()
                 && snapshot_owner_still_matches(owner)
                 && self.snapshot_socket_unchanged(&key, owner.inode)
+                && verify(owner.inode, tgid)
             {
-                owner.executable.clone()
+                Some(path.clone())
             } else {
                 None
             }
@@ -797,14 +814,41 @@ fn matching_socket_inode(
     found
 }
 
+// A UDP socket can change peers without changing its inode. SO_REUSEADDR
+// can also add another socket on the same tuple between inventory refreshes.
+fn udp_tuple_unchanged(conn: &Connection, inode: u64) -> bool {
+    let table = if conn.local_addr.is_ipv4() {
+        "/proc/net/udp"
+    } else {
+        "/proc/net/udp6"
+    };
+    let Ok(contents) = fs::read_to_string(table) else {
+        return false;
+    };
+    let mut matches = contents
+        .lines()
+        .skip(1)
+        .filter_map(parse_proc_net_line)
+        .filter(|row| row.local_addr == conn.local_addr && row.remote_addr == conn.remote_addr);
+    matches.next().and_then(|row| row.inode?.parse().ok()) == Some(inode)
+        && matches.next().is_none()
+}
+
 impl ProcessLookup for LinuxProcessLookup {
     fn get_process_attribution(&self, conn: &Connection) -> Option<ProcessAttribution> {
         let (tgid, name, quality) = self.lookup_match(conn)?;
-        let executable = self.executable_for(conn, tgid, quality, resolve_executable(tgid));
-        let mut attribution = self.build_attribution(tgid, name, quality, executable);
+        let before = process_start_ticks(tgid);
+        let live = resolve_executable(tgid);
+        let exact = matches!(
+            quality,
+            MatchQuality::ProcfsExact | MatchQuality::StartupSnapshot
+        );
+        let check_fd = live.is_some() && exact;
+        let mut executable = self.executable_for(conn, tgid, quality, live);
+        let mut verified_inode = None;
+        let mut process_start_id = None;
         // A cached tuple/PID alone cannot establish a process generation.
         // Verify that this incarnation still owns the observed socket.
-        let before = process_start_ticks(tgid);
         if let Some(start) = before {
             let snapshot = self.socket_snapshot();
             let inode =
@@ -830,8 +874,10 @@ impl ProcessLookup for LinuxProcessLookup {
                                 .any(|socket| retained.matches(socket))
                     });
                 let expected = format!("socket:[{inode}]");
-                let owns_socket = retained_owner
-                    || fs::read_dir(format!("/proc/{tgid}/fd"))
+                // Reading /proc/PID/exe proves which program runs now, but
+                // the original owner can outlive a close and tuple reuse.
+                let live_owner = (check_fd || !retained_owner)
+                    && fs::read_dir(format!("/proc/{tgid}/fd"))
                         .ok()
                         .is_some_and(|entries| {
                             entries.flatten().any(|entry| {
@@ -840,13 +886,27 @@ impl ProcessLookup for LinuxProcessLookup {
                                     .is_some_and(|link| link == Path::new(&expected))
                             })
                         });
-                if owns_socket && process_start_ticks(tgid) == Some(start) {
-                    attribution.process_start_id = Some(start);
-                    // This inode was found in our own network socket table.
-                    attribution.socket_netns_id = super::lifecycle::local_netns_id();
+                if (live_owner || retained_owner) && process_start_ticks(tgid) == Some(start) {
+                    if !check_fd || live_owner {
+                        verified_inode = Some(inode);
+                    }
+                    process_start_id = Some(start);
                 }
             }
         }
+        if exact && executable.is_some() {
+            let still_matches = verified_inode.is_some_and(|inode| {
+                conn.protocol != Protocol::Udp || udp_tuple_unchanged(conn, inode)
+            });
+            if !still_matches || (check_fd && resolve_executable(tgid) != executable) {
+                executable = None;
+            }
+        }
+        let mut attribution = self.build_attribution(tgid, name, quality, executable);
+        attribution.process_start_id = process_start_id;
+        // This inode was found in our own network socket table.
+        attribution.socket_netns_id =
+            process_start_id.and_then(|_| super::lifecycle::local_netns_id());
         Some(attribution)
     }
 
@@ -1075,6 +1135,7 @@ mod tests {
             },
         );
         LinuxProcessLookup {
+            verify_startup: None,
             startup_snapshot: startup,
             retained_socket_owners: RwLock::new(HashMap::new()),
             cache: RwLock::new(ConnectionProcessMap::new()),
@@ -1328,6 +1389,8 @@ mod tests {
         *lookup.socket_snapshot.write().unwrap() = sockets;
         let (pid, _, quality) = lookup.lookup_match(&conn).unwrap();
         assert_eq!(quality, MatchQuality::ProcfsExact);
+        assert!(lookup.executable_for(&conn, pid, quality, None).is_none());
+        lookup.verify_startup = Some(Box::new(|inode, pid| inode == 777 && pid == own_pid()));
         assert_eq!(
             lookup.executable_for(&conn, pid, quality, None),
             Some(std::env::current_exe().unwrap())
@@ -1373,6 +1436,7 @@ mod tests {
         let conn = tcp_connection(local, remote);
         let expected = std::env::current_exe().unwrap();
         let quality = MatchQuality::StartupSnapshot;
+        lookup.verify_startup = Some(Box::new(|inode, pid| inode == 777 && pid == own_pid()));
         // None represents a post-sandbox read_link permission failure.
         let executable = lookup.executable_for(&conn, own_pid(), quality, None);
         assert_eq!(executable, Some(expected.clone()));
@@ -1501,6 +1565,7 @@ mod tests {
             },
         );
         let lookup = LinuxProcessLookup {
+            verify_startup: None,
             startup_snapshot: startup,
             retained_socket_owners: RwLock::new(HashMap::new()),
             cache: RwLock::new(ConnectionProcessMap::new()),
@@ -1549,6 +1614,7 @@ mod tests {
         live.insert(k, (5555, "curl".to_string()));
 
         let lookup = LinuxProcessLookup {
+            verify_startup: None,
             startup_snapshot: snapshot,
             retained_socket_owners: RwLock::new(HashMap::new()),
             cache: RwLock::new(live),
@@ -1740,7 +1806,8 @@ mod tests {
         assert_eq!(attribution.tgid, own_pid());
         assert_eq!(attribution.name, "scanned-name");
         assert_eq!(attribution.quality, MatchQuality::ProcfsExact);
-        assert_eq!(attribution.executable, std::env::current_exe().ok());
+        // This synthetic tuple has no live file descriptor.
+        assert!(attribution.executable.is_none());
         assert_eq!(
             attribution.ppid,
             Some(u32::try_from(unsafe { libc::getppid() }).unwrap())
@@ -1755,6 +1822,34 @@ mod tests {
                 .map(|ancestor| ancestor.pid),
             attribution.ppid
         );
+    }
+
+    #[test]
+    fn live_executable_requires_the_original_socket_even_before_refresh() {
+        use std::net::UdpSocket;
+
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let local = socket.local_addr().unwrap();
+        let remote = peer.local_addr().unwrap();
+        socket.connect(remote).unwrap();
+        let conn = Connection::new(Protocol::Udp, local, remote, ProtocolState::Udp);
+        let lookup = LinuxProcessLookup::new().unwrap();
+        let path = || lookup.get_process_attribution(&conn).unwrap().executable;
+        assert_eq!(path(), Some(std::env::current_exe().unwrap()));
+        // A UDP reconnect changes only the peer, leaving the fd intact.
+        socket.connect(local).unwrap();
+        assert!(path().is_none());
+        socket.connect(remote).unwrap();
+        assert_eq!(path(), Some(std::env::current_exe().unwrap()));
+        drop(socket);
+
+        // Same tuple, PID, name and executable, but a different socket.
+        let replacement = UdpSocket::bind(local).unwrap();
+        replacement.connect(remote).unwrap();
+        assert!(path().is_none());
+        lookup.refresh().unwrap();
+        assert_eq!(path(), Some(std::env::current_exe().unwrap()));
     }
 
     #[test]

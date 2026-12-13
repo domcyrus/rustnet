@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add a `w` shortcut on the Graph and Details tabs to toggle scrolling traffic and lifecycle waves between `60s` (default) and zoomed `30s` windows with independent per-window vertical scaling, plus `[view] graph_window` (`"60s"` or `"30s"`) in `config.toml` (#776)
 
 ### Fixed
-- Preserve verified startup executable paths for exact Linux socket matches after RustNet drops privileges, including connections opened before eBPF attached.
+- Preserve verified startup executable paths for exact Linux socket matches after RustNet drops privileges, rejecting stale paths after PID reuse, exec or socket replacement.
 - Distinguish provisional TLS versions from negotiated versions in Health and Details.
 - Detect Redis authentication in pipelined RESP commands without storing credentials.
 - Check Linux effective `CAP_NET_RAW` capability during startup privilege preflight even when running as UID 0 (such as restricted containers), unifying the capability check with `--doctor`
