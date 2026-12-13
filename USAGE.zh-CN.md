@@ -1718,6 +1718,8 @@ Findings > TCP handshakes 显示固定五分钟窗口内观测到的出站 TCP �
 
 按 `5` 打开 **Health & Host**（当存在需要注意的发现时，标签栏会显示 `!` 表示错误或 `•` 表示警告）。**Findings** 始终显示五个核心分组——TCP 握手、重置与 ICMP、接口丢包、DNS 应答和捕获质量——并在观测到匹配的线路证据时额外显示八个扩展被动诊断检测项：**TCP flow quality**（零窗口停滞、重复重传/乱序、低 MSS）、**DNS NXDOMAIN bursts**、**TLS security & alerts**（明文 TLS 告警、SSL 3.0 / TLS 1.0 / 1.1、弱/已破解加密套件、缺少 EMS/EtM、降级金丝雀、过时的 PQ/QUIC 草案）、**SSH crypto & security**（SSH-1、协商的弱/已破解 SSHv2 算法、缺少 `kex-strict` 的 Terrapin `CVE-2023-48795` 风险）、**HTTP error responses**（明文 4xx/5xx）、**LAN & DHCP anomalies**（DHCP NAK/DECLINE 及 IP-MAC 变更）、**VPN tunnel handshakes**（反复无应答的 WireGuard/OpenVPN 握手）以及 **Cleartext & legacy protocols**（明文 HTTP Basic/Bearer/Proxy-Authorization 认证头、FTP 登录、SNMP v1/v2c 及未加密 SNMPv3、Redis `AUTH`、MQTT 凭据标志以及非回环未加密 MySQL/PostgreSQL 启动）。诊断结果仅描述观测到的线路行为，不做因果定论，每项最多保留 32 条观测记录，且绝不保存凭据或应用负载；关联具体流的记录可直接跳转到 **Details**。标题栏显示当前窗口与问题计数，每个组标题都标有统计窗口。按 `Space`、`Enter` 或点击标题可就地展开该组的全部证据，也可以同时展开多个组；按 `e` 可一键展开所有需要关注的组或全部收起。用 `j` / `k` 或 `↓` / `↑` 依次选中各组标题和每条记录，用 Page Up/Down（或 `Ctrl+B`/`F`）翻页移动选中项，用 `g` / `G` 跳到首尾。在记录上按 `Space` 可收起该组，按 `c` 复制当前选中的地址、域名或接口，按 `←` 返回标题再按一次收起，按 `→` 或 `l` 展开标题。
 
+RustNet 根据双方的 KEXINIT 提议推断 SSH 算法和潜在的 Terrapin 风险。如果双方声明相同的角色，RustNet 会尽可能根据 TCP 连接发起方或端口 22 标注横幅的来源，并将协商结果保留为未知。RFC 5647 中的 AES-GCM 要求加密算法与 MAC 算法的选择一致，并自带认证功能。
+
 无界面模式启用 `--headless-details full` 时，会在新增顶层 `findings` 对象中导出同一共享诊断引擎的结果（`summary` 包含 `errors`、`warnings`、`total_attention`；`items` 包含 `id`、`category`、`title`、`severity`、`summary`、`hint`、`window`、`affected_count` 以及有界 `observations`，含可选的 `process_name`、`pid` 和 `remote_addr`），按五分钟窗口与当前筛选条件评估。`--headless-details basic` 不输出 `findings`。在 `jsonl-delta` 中，当记录包含 `findings` 时须整体替换该对象。
 
 首次打开 Findings 时会选中优先级最高的一项。错误排在最前，其次是警告，其他项目排在最后。同一优先级内保留原有的类别顺序。新增观测记录或组的排序改变时，原先选中的记录仍保持选中。

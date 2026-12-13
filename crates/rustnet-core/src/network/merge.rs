@@ -10,8 +10,8 @@ use crate::network::dpi::{
 use crate::network::parser::{ParsedPacket, SynWindowScale, TcpFlags, TcpHeaderInfo};
 use crate::network::types::{
     ApplicationProtocol, Connection, DnsInfo, DpiInfo, FtpInfo, HttpInfo, MqttInfo, NetBiosInfo,
-    ProtocolState, QuicConnectionState, QuicInfo, SnmpInfo, SnmpV3SecurityLevel, SshInfo,
-    SshKexInit, TcpState, TlsInfo,
+    ProtocolState, QuicConnectionState, QuicInfo, SnmpInfo, SnmpV3SecurityLevel, SshInfo, TcpState,
+    TlsInfo,
 };
 
 /// Upper bound on DNS response IPs accumulated per connection across packets.
@@ -614,9 +614,11 @@ fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult, outgoing: bool)
     match &mut conn.dpi_info {
         None => {
             // No existing DPI info, use the new one
-            conn.dpi_info = Some(DpiInfo {
-                application: dpi_result.application.clone(),
-            });
+            let mut application = dpi_result.application.clone();
+            if let ApplicationProtocol::Ssh(info) = &mut application {
+                orient_ssh_banners(info, connection_direction, local_port, remote_port);
+            }
+            conn.dpi_info = Some(DpiInfo { application });
 
             debug!(
                 "Added DPI info to connection: {} - {}",
@@ -1046,38 +1048,45 @@ fn merge_netbios_info(old_info: &mut NetBiosInfo, new_info: &NetBiosInfo) {
     overwrite_if_present(&mut old_info.response_status, &new_info.response_status);
 }
 
-/// Resolve `(client, server)` SSH KEXINIT roles independently of local packet
-/// direction: prefer explicit RFC 8308 / OpenSSH pseudo-algorithms on either
-/// side, fall back to TCP handshake direction (`connection_direction`), then
-/// well-known port 22. Returns `None` if roles contradict or cannot be proved.
-fn resolve_ssh_kexinit_roles<'a>(
-    outgoing: &'a SshKexInit,
-    incoming: &'a SshKexInit,
+/// Apply the same role evidence to both banners and algorithm preferences.
+/// Packet decoders initially put the local banner in the client slot. A
+/// KEXINIT marker may later correct a port-based guess, even without a SYN.
+fn orient_ssh_banners(
+    info: &mut SshInfo,
     connection_direction: Option<bool>,
     local_port: u16,
     remote_port: u16,
-) -> Option<(&'a SshKexInit, &'a SshKexInit)> {
-    let outgoing_is_client = match (outgoing.explicit_is_client, incoming.explicit_is_client) {
-        (Some(true), Some(true)) | (Some(false), Some(false)) => return None,
-        (Some(o), _) => o,
-        (None, Some(i)) => !i,
-        (None, None) => {
-            if let Some(local_initiated) = connection_direction {
-                local_initiated
-            } else if remote_port == 22 && local_port != 22 {
-                true
-            } else if local_port == 22 && remote_port != 22 {
-                false
-            } else {
-                return None;
-            }
-        }
-    };
-    Some(if outgoing_is_client {
-        (outgoing, incoming)
+) -> Option<bool> {
+    let outgoing = info
+        .outgoing_kexinit
+        .as_ref()
+        .and_then(|k| k.explicit_is_client);
+    let incoming = info
+        .incoming_kexinit
+        .as_ref()
+        .and_then(|k| k.explicit_is_client);
+    let fallback = connection_direction.or(match (local_port, remote_port) {
+        (22, 22) => None,
+        (_, 22) => Some(true),
+        (22, _) => Some(false),
+        _ => None,
+    });
+    // Contradictory markers invalidate the first marker's provisional swap.
+    // Restore the transport-based banners, but do not infer a negotiation.
+    let conflict = outgoing.is_some() && outgoing == incoming;
+    let local_is_client = if conflict {
+        fallback
     } else {
-        (incoming, outgoing)
-    })
+        outgoing
+            .or_else(|| incoming.map(|client| !client))
+            .or(info.local_is_client)
+            .or(fallback)
+    };
+    if info.local_is_client.unwrap_or(true) != local_is_client.unwrap_or(true) {
+        std::mem::swap(&mut info.client_software, &mut info.server_software);
+    }
+    info.local_is_client = local_is_client;
+    if conflict { None } else { local_is_client }
 }
 
 /// Merge SSH information
@@ -1089,8 +1098,14 @@ fn merge_ssh_info(
     remote_port: u16,
 ) {
     set_if_absent(&mut old_info.version, &new_info.version);
-    set_if_absent(&mut old_info.client_software, &new_info.client_software);
-    set_if_absent(&mut old_info.server_software, &new_info.server_software);
+    let (client, server) =
+        if old_info.local_is_client.unwrap_or(true) == new_info.local_is_client.unwrap_or(true) {
+            (&new_info.client_software, &new_info.server_software)
+        } else {
+            (&new_info.server_software, &new_info.client_software)
+        };
+    set_if_absent(&mut old_info.client_software, client);
+    set_if_absent(&mut old_info.server_software, server);
 
     // Update connection state to the more advanced state
     use crate::network::types::SshConnectionState;
@@ -1143,19 +1158,20 @@ fn merge_ssh_info(
                     .incoming_kexinit
                     .clone_from(&new_info.incoming_kexinit);
             }
+            let local_is_client =
+                orient_ssh_banners(old_info, connection_direction, local_port, remote_port);
             if let (Some(outgoing), Some(incoming)) =
                 (&old_info.outgoing_kexinit, &old_info.incoming_kexinit)
             {
-                if let Some((client, server)) = resolve_ssh_kexinit_roles(
-                    outgoing,
-                    incoming,
-                    connection_direction,
-                    local_port,
-                    remote_port,
-                ) && let Some(negotiated) = negotiate_ssh_kexinit(client, server)
-                {
-                    old_info.negotiated = Some(Box::new(negotiated));
-                }
+                old_info.negotiated = local_is_client
+                    .and_then(|local| {
+                        if local {
+                            negotiate_ssh_kexinit(outgoing, incoming)
+                        } else {
+                            negotiate_ssh_kexinit(incoming, outgoing)
+                        }
+                    })
+                    .map(Box::new);
                 old_info.outgoing_kexinit = None;
                 old_info.incoming_kexinit = None;
             }
@@ -1616,6 +1632,93 @@ mod tests {
     }
 
     #[test]
+    fn inbound_ssh_banners_follow_the_initiator_or_explicit_kex_role() {
+        use crate::network::dpi::analyze_tcp_packet;
+        use crate::network::types::SshKexInit;
+        for (port, direction) in [(22, Some(false)), (2222, None)] {
+            let mut conn = create_test_connection();
+            conn.local_addr.set_port(port);
+            conn.remote_addr.set_port(50100);
+            conn.connection_direction = direction;
+            for (outgoing, payload) in [
+                (true, b"SSH-2.0-LocalServer\r\n".as_slice()),
+                (false, b"SSH-2.0-RemoteClient\r\n"),
+            ] {
+                let mut packet = create_test_packet(outgoing, false);
+                packet.dpi_result = analyze_tcp_packet(payload, port, 50100, outgoing);
+                apply_packet(&mut conn, &packet, SystemTime::now());
+            }
+            if direction.is_none() {
+                let mut packet = create_test_packet(true, false);
+                packet.dpi_result = Some(DpiResult {
+                    application: ApplicationProtocol::Ssh(SshInfo {
+                        outgoing_kexinit: Some(Box::new(SshKexInit {
+                            explicit_is_client: Some(false),
+                            ..Default::default()
+                        })),
+                        ..Default::default()
+                    }),
+                });
+                apply_packet(&mut conn, &packet, SystemTime::now());
+            }
+            let ApplicationProtocol::Ssh(info) = conn.dpi_info.unwrap().application else {
+                panic!("expected SSH");
+            };
+            assert_eq!(info.server_software.as_deref(), Some("LocalServer"));
+            assert_eq!(info.client_software.as_deref(), Some("RemoteClient"));
+        }
+    }
+
+    #[test]
+    fn conflicting_ssh_roles_restore_banner_direction_in_either_order() {
+        use crate::network::types::SshKexInit;
+
+        let offer = Box::new(SshKexInit {
+            explicit_is_client: Some(true),
+            kex_algorithms: vec!["curve25519-sha256".into()],
+            host_key_algorithms: vec!["ssh-ed25519".into()],
+            cipher_c2s: vec!["aes128-gcm@openssh.com".into()],
+            cipher_s2c: vec!["aes128-gcm@openssh.com".into()],
+            compression_c2s: vec!["none".into()],
+            compression_s2c: vec!["none".into()],
+            ..Default::default()
+        });
+        let local = SshInfo {
+            outgoing_kexinit: Some(offer.clone()),
+            ..Default::default()
+        };
+        let remote = SshInfo {
+            incoming_kexinit: Some(offer),
+            ..Default::default()
+        };
+        for (direction, port, expected) in [
+            (Some(true), 22, Some(true)), // TCP initiator outranks port 22.
+            (None, 22, Some(false)),
+            (None, 2222, None),
+        ] {
+            for order in [[&local, &remote], [&remote, &local]] {
+                let mut info = SshInfo {
+                    client_software: Some("local".into()),
+                    server_software: Some("remote".into()),
+                    ..Default::default()
+                };
+                for packet in order {
+                    merge_ssh_info(&mut info, packet, direction, port, 50100);
+                }
+                assert!(info.negotiated.is_none());
+                assert_eq!(info.local_is_client, expected);
+                let (client, server) = if expected == Some(false) {
+                    ("remote", "local")
+                } else {
+                    ("local", "remote")
+                };
+                assert_eq!(info.client_software.as_deref(), Some(client));
+                assert_eq!(info.server_software.as_deref(), Some(server));
+            }
+        }
+    }
+
+    #[test]
     fn test_merge_ssh_kexinit_resolves_outbound_inbound_and_rejects_incompatible() {
         use crate::network::dpi::is_ssh_terrapin_vulnerable;
         use crate::network::types::SshKexInit;
@@ -1632,6 +1735,8 @@ mod tests {
                 has_strict_kex_c: true,
                 has_strict_kex_s: false,
                 explicit_is_client: Some(true),
+                compression_c2s: vec!["none".into()],
+                compression_s2c: vec!["none".into()],
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
@@ -1647,6 +1752,8 @@ mod tests {
                 has_strict_kex_c: false,
                 has_strict_kex_s: true,
                 explicit_is_client: Some(false),
+                compression_c2s: vec!["none".into()],
+                compression_s2c: vec!["none".into()],
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
@@ -1679,6 +1786,8 @@ mod tests {
                 has_strict_kex_c: false,
                 has_strict_kex_s: false,
                 explicit_is_client: None,
+                compression_c2s: vec!["none".into()],
+                compression_s2c: vec!["none".into()],
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
@@ -1700,6 +1809,8 @@ mod tests {
                 has_strict_kex_c: false,
                 has_strict_kex_s: true,
                 explicit_is_client: Some(false),
+                compression_c2s: vec!["none".into()],
+                compression_s2c: vec!["none".into()],
                 truncated_fields: 0,
             })),
             ..SshInfo::default()
