@@ -44,10 +44,12 @@ target/release/rustnet-opensnitch --input capture.jsonl \
 
 各ルールは無効、優先指定なしで、大文字小文字を区別して `process.path`、`dest.ip`、`dest.port`、`protocol`（tcp/udp または tcp6/udp6）を AND で完全一致させます。[OpenSnitch 1.8.0](https://github.com/evilsocket/opensnitch/blob/v1.8.0/daemon/rule/loader.go) は有効なルールを名前順に調べます。通常の allow は暫定で、最初に一致した優先ルール、deny または reject で探索が止まります。一致しない通信は UI と既定動作に依存します。許可ルールを足しても既定拒否にはならず、既定拒否の下で個別に拒否しても他の宛先は許可されません。
 
-既存ルールをバックアップし、名前の衝突を確認します。[OpenSnitch の手順](https://github.com/evilsocket/opensnitch/wiki/Rules) に従い、個別に確認した無効な JSON だけを設定済みのルールディレクトリに手動で配置します。OpenSnitch で条件を確認して有効にし、対象と対象外の通信を試します。取り消すには取り込んだ名前だけを無効化または削除し、必要ならバックアップを復元します。一時出力を消しても取り込みは取り消されません。
+既存ルールをバックアップし、名前の衝突を確認します。OpenSnitch 1.8.0 のメインメニューの **Import rules** は、選択したディレクトリの全ファイルをルールとして読み込み、接続中の全ノードに取り込みます。対象ノードだけを接続し、全ファイルを確認してから `./review/rules/` を選びます。`manifest.json` はその外に置いてください。手動で配置する場合は [OpenSnitch の手順](https://github.com/evilsocket/opensnitch/wiki/Rules) に従います。
+
+**Rules** で各ルールが無効であることと 4 条件を確認します。起動直後にルールが表示されない場合は、再度取り込む前にデーモンの読み込み完了を待って GUI を再接続します。確認済みのルールを右クリックして **Enable** を選び、対象と対象外の通信を試します。取り消すには取り込んだ名前だけを無効化または削除し、必要ならバックアップを復元します。一時出力を消しても取り込みは取り消されません。
 
 ## 検証
 
 Debian 13 arm64 で [v1.8.0](https://github.com/evilsocket/opensnitch/tree/v1.8.0) を検証しました。`cargo test --locked -p rustnet-opensnitch` を実行します。`cargo test --locked -p rustnet-monitor opensnitch_reviews` で両形式の実際の出力を検証します。上流のビルド環境と Go バインディングを用意し、`RUSTNET_OPENSNITCH` を補助ツールの絶対パスに設定します。上流の `daemon` から `go test -count=1 /absolute/path/to/scripts/opensnitch/upstream_test.go` を実行すると、無効状態、IPv4 TCP、IPv6 UDP、非一致例、優先順をメモリー内で検証できます。
 
-隔離した仮想リンクで RustNet が平文 HTTP 認証を検出しました。クライアント終了後、一般ユーザーが記録から無効なルールを出力しました。実際のデーモンは無効なルールの通信を通しました。拒否ルールのコピーを有効化すると対象プログラムの TCP 8080 だけが止まり、別のプログラムと 8081 は接続できました。IPv6 と UDP の実通信、GUI 取り込み、他の版は未検証です。
+隔離した仮想リンクで RustNet が IPv4 と IPv6 の TCP、UDP 通信を取得しました。クライアント終了後に一般ユーザーがルールを出力しました。OpenSnitch GUI は IPv6 TCP（8080）と IPv4、IPv6 UDP（53）のルールを、4 条件を保持したまま無効な状態で取り込みました。GUI で有効化してデーモンを再起動すると、その 3 件だけが遮断されました。実行ファイル、IP、ポート、プロトコルのいずれかを変えると通信できました。IPv4 TCP は別途、手動で有効化したコピーで検証しました。単一ノードで nftables と `proc` プロセス監視を使用しました。他の版と複数ノードへの取り込みは未検証です。

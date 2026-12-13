@@ -44,10 +44,12 @@ target/release/rustnet-opensnitch --input capture.jsonl \
 
 每条规则默认禁用且无优先权，按 AND 组合区分大小写的精确条件 `process.path`、`dest.ip`、`dest.port` 和 `protocol`（tcp/udp 或 tcp6/udp6）。[OpenSnitch 1.8.0](https://github.com/evilsocket/opensnitch/blob/v1.8.0/daemon/rule/loader.go) 按名称字母顺序检查启用的规则。普通 allow 暂时生效，首个匹配的优先规则、deny 或 reject 终止搜索。未匹配流量取决于界面和默认动作。添加允许规则不会开启默认拒绝，默认拒绝时单条拒绝规则也不会放行其他目标。
 
-先备份规则并检查名称冲突。按 [OpenSnitch 规则指南](https://github.com/evilsocket/opensnitch/wiki/Rules) 仅将逐一审核过的禁用规则手动放入配置的规则目录。在 OpenSnitch 核对后明确启用，并测试匹配与无关流量。回滚时仅禁用或删除已导入的名称，按需恢复备份。清除暂存目录不会撤销导入。
+先备份现有规则并检查名称冲突。OpenSnitch 1.8.0 主菜单中的 **Import rules** 会把所选目录下的所有文件当作规则读取，并将规则导入所有已连接节点。仅连接目标节点，逐一审核文件后选择 `./review/rules/`。请将 `manifest.json` 留在该目录之外。手动放置文件时请遵循 [OpenSnitch 规则指南](https://github.com/evilsocket/opensnitch/wiki/Rules)。
+
+在 **Rules** 中确认每条规则均已禁用，并核对四项条件。如果启动后看不到规则，请先等待守护进程加载完毕并重新连接 GUI，再考虑重新导入。右键点击审核过的规则，选择 **Enable**，测试匹配与无关流量。回滚时仅禁用或删除已导入的名称，按需恢复备份。清除暂存目录不会撤销导入。
 
 ## 验证
 
 在 Debian 13 arm64 上测试了 [v1.8.0](https://github.com/evilsocket/opensnitch/tree/v1.8.0)。运行 `cargo test --locked -p rustnet-opensnitch`。运行 `cargo test --locked -p rustnet-monitor opensnitch_reviews` 验证两种编码器的实际输出。准备好上游构建环境和 Go 绑定后，将 `RUSTNET_OPENSNITCH` 设为辅助程序绝对路径，从上游 `daemon` 目录运行 `go test -count=1 /absolute/path/to/scripts/opensnitch/upstream_test.go`，在内存中验证禁用状态、IPv4 TCP、IPv6 UDP、反例和优先级。
 
-在隔离虚拟链路上，RustNet 检测到明文 HTTP 认证。客户端退出后，普通用户从记录中导出了禁用规则。真实守护进程放行了禁用规则对应的连接。启用拒绝副本后，指定程序的 TCP 8080 被阻断，其他程序及 8081 仍可连接。尚未实测 IPv6、UDP、图形界面导入及其他版本。
+在隔离虚拟链路上，RustNet 采集了 IPv4 和 IPv6 的 TCP、UDP 流量。客户端退出后，普通用户暂存了规则。OpenSnitch GUI 导入了 IPv6 TCP（8080）、IPv4 和 IPv6 UDP（53）的三条规则，均保持禁用且四项条件完整。在 GUI 中启用并重启守护进程后，只有这三个目标被阻断。更换可执行文件、IP、端口或协议后均可通信。IPv4 TCP 另外使用手动启用的规则副本验证。测试使用单节点、nftables 和 `proc` 进程监视器。尚未验证其他版本和多节点导入。
