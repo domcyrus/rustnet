@@ -134,4 +134,6 @@ RustNet 是一个独立的开源项目。作为一项持续的项目承诺（而
 
 RustNet 使用 [ratatui](https://github.com/ratatui-org/ratatui) 构建终端界面，使用 [libpcap](https://www.tcpdump.org/)/[Npcap](https://npcap.com/) 抓包。项目贡献者见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。
 
+感谢 [SignPath.io](https://signpath.io/) 和 [SignPath Foundation](https://signpath.org/projects/rustnet/) 为 RustNet 这样的开源项目免费提供 Windows 代码签名服务。
+
 本项目采用 [Apache License 2.0](LICENSE) 许可证。
