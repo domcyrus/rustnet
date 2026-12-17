@@ -1,0 +1,10 @@
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <msi-file path="Rustnet_Windows_64-bit.msi" subject="Rustnet Network Monitor Installer" author="domcyrus">
+      <authenticode-sign />
+    </msi-file>
+    <msi-file path="Rustnet_Windows_32-bit.msi" subject="Rustnet Network Monitor Installer" author="domcyrus">
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

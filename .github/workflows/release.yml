@@ -56,23 +56,37 @@ env:
 jobs:
   # Build all platforms using shared workflow
   build:
+    if: github.repository == 'domcyrus/rustnet' && github.ref_type == 'tag'
     uses: ./.github/workflows/build-platforms.yml
     with:
       create-archives: true
+      defer-windows-packaging: true
       strip-symbols: true
       version: ${{ github.ref_name }}
+
+  windows:
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/windows-release.yml
+    with:
+      production: true
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
 
   create-release:
     name: create-release
     runs-on: ubuntu-latest
-    needs: build
+    needs: windows
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Download all artifacts
+      - name: Download release archives and signed Windows installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: build-*
           path: artifacts
 
       - name: Extract changelog for release
@@ -132,7 +146,7 @@ jobs:
         uses: ./.github/actions/upload-release-assets
         with:
           tag: ${{ env.RELEASE_TAG }}
-          files: artifacts/build-*/rustnet-*
+          files: artifacts/build-*/rustnet-* artifacts/build-windows-msi/Rustnet_Windows_*.msi
           overwrite: ${{ inputs.overwrite_assets }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -146,7 +160,6 @@ jobs:
       - create-release
       - package-installers
       - package-macos
-      - package-windows
     steps:
       - name: Publish release
         env:
@@ -256,6 +269,7 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: build-*
           path: artifacts
 
       - name: Setup Linux dependencies
@@ -443,114 +457,6 @@ jobs:
         with:
           tag: ${{ env.RELEASE_TAG }}
           files: Rustnet_macOS_${{ matrix.arch }}.dmg
-          overwrite: ${{ inputs.overwrite_assets }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-  package-windows:
-    name: package-windows
-    runs-on: windows-latest
-    needs: create-release
-    strategy:
-      matrix:
-        include:
-          - arch: 32-bit
-            target: i686-pc-windows-msvc
-          - arch: 64-bit
-            target: x86_64-pc-windows-msvc
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install dependencies
-        shell: powershell
-        run: |
-          Write-Host "::group::WiX Toolset"
-          Invoke-WebRequest `
-            -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3112rtm/wix311-binaries.zip" `
-            -OutFile "$env:TEMP\wix-binaries.zip" -Verbose
-          # Verify the toolchain that builds the shipped MSI. Pinned by version +
-          # sha256; bump both together (Dependabot does not track this download).
-          $expected = "2c1888d5d1dba377fc7fa14444cf556963747ff9a0a289a3599cf09da03b9e2e"
-          $actual = (Get-FileHash "$env:TEMP\wix-binaries.zip" -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne $expected) {
-            throw "WiX zip checksum mismatch: expected $expected, got $actual"
-          }
-          Expand-Archive -LiteralPath "$env:TEMP\wix-binaries.zip" -DestinationPath "$env:TEMP\wix" -Verbose
-
-          # Add WiX to PATH for all subsequent steps
-          "$env:TEMP\wix" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-          # Verify WiX installation
-          Write-Host "WiX tools installed:"
-          Get-ChildItem "$env:TEMP\wix\*.exe" | Select-Object Name
-          Write-Host "::endgroup::"
-
-      - name: Install Rust and tools
-        uses: dtolnay/rust-toolchain@stable # unpinned: maintained branch by Rust team member
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Install packaging tools
-        shell: bash
-        run: |
-          cargo install cargo-wix
-          cargo wix --version
-
-      - name: Download build artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: build-${{ matrix.target }}
-          path: artifacts
-
-      - name: Package for Windows
-        shell: powershell
-        run: |
-          # Extract the binary
-          Write-Host "Extracting artifact..."
-          Expand-Archive -LiteralPath "artifacts\rustnet-$env:RELEASE_TAG-${{ matrix.target }}.zip" -DestinationPath . -Force
-
-          # Create target directory structure
-          New-Item -ItemType Directory -Path "target\${{ matrix.target }}\release" -Force
-
-          # Copy binary
-          Copy-Item -Path "rustnet-$env:RELEASE_TAG-${{ matrix.target }}\rustnet.exe" -Destination "target\${{ matrix.target }}\release\" -Force
-          Write-Host "Binary copied to target directory"
-
-          # Setup WiX configuration (cargo-wix expects main.wxs in wix/ directory)
-          Write-Host "Setting up WiX configuration..."
-          New-Item -ItemType Directory -Path "wix" -Force
-          Copy-Item -Path "resources\packaging\windows\wix\main.wxs" -Destination "wix\main.wxs" -Force
-          Write-Host "WiX configuration copied"
-
-          # Verify candle.exe and light.exe are in PATH
-          Write-Host "Checking WiX tools..."
-          Get-Command candle.exe -ErrorAction SilentlyContinue | Select-Object Source
-          Get-Command light.exe -ErrorAction SilentlyContinue | Select-Object Source
-
-          # Create MSI package. `-p rustnet-monitor` is required since the
-          # workspace split: cargo-wix refuses to guess the package in a
-          # workspace ("Workspace detected. Please pass a package name.").
-          Write-Host "Creating MSI package..."
-          cargo wix -p rustnet-monitor --no-build --nocapture --target ${{ matrix.target }}
-
-          # Find and rename the MSI file
-          $msiFiles = Get-ChildItem -Path "target\wix" -Filter "*.msi" -ErrorAction SilentlyContinue
-          if ($msiFiles) {
-            $msiFile = $msiFiles | Select-Object -First 1
-            Move-Item -Path $msiFile.FullName -Destination "Rustnet_Windows_${{ matrix.arch }}.msi" -Force
-            Write-Host "MSI package created: Rustnet_Windows_${{ matrix.arch }}.msi"
-          } else {
-            Write-Error "No MSI file found in target\wix\"
-            Write-Host "Contents of target directory:"
-            Get-ChildItem -Path "target" -Recurse -ErrorAction SilentlyContinue | Select-Object FullName
-            exit 1
-          }
-
-      - name: Upload Windows package
-        uses: ./.github/actions/upload-release-assets
-        with:
-          tag: ${{ env.RELEASE_TAG }}
-          files: Rustnet_Windows_${{ matrix.arch }}.msi
           overwrite: ${{ inputs.overwrite_assets }}
           token: ${{ secrets.GITHUB_TOKEN }}
 

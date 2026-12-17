@@ -10,6 +10,10 @@ on:
         description: 'Create release archives with README/LICENSE (true for release, false for test)'
         type: boolean
         default: false
+      defer-windows-packaging:
+        description: 'Upload raw Windows binaries for signing before packaging'
+        type: boolean
+        default: false
       strip-symbols:
         description: 'Strip debug symbols from binaries'
         type: boolean
@@ -221,9 +225,9 @@ jobs:
           test -n "$test_executable"
           sudo /usr/bin/perl -e 'alarm 15; exec @ARGV or die "exec: $!"' "$test_executable" --ignored
 
-      # For test builds: upload raw binary
+      # Windows releases package the signed binaries in windows-release.yml.
       - name: Upload binary artifact
-        if: ${{ !inputs.create-archives }}
+        if: ${{ !inputs.create-archives || (runner.os == 'Windows' && inputs.defer-windows-packaging) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           retention-days: ${{ inputs.artifact-retention-days }}
@@ -233,7 +237,7 @@ jobs:
 
       # For release builds: create archive with README/LICENSE
       - name: Create release archive
-        if: ${{ inputs.create-archives }}
+        if: inputs.create-archives && (runner.os != 'Windows' || !inputs.defer-windows-packaging)
         id: archive
         uses: ./.github/actions/package-archive
         with:
@@ -243,7 +247,7 @@ jobs:
           format: ${{ contains(matrix.os, 'windows') && 'zip' || 'tar' }}
 
       - name: Upload release archive
-        if: ${{ inputs.create-archives }}
+        if: inputs.create-archives && (runner.os != 'Windows' || !inputs.defer-windows-packaging)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           retention-days: ${{ inputs.artifact-retention-days }}
