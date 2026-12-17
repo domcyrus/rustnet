@@ -79,10 +79,14 @@ Landlock network policy:
 Trade-off of the root uid drop: the procfs fallback for process attribution can
 then only inspect processes owned by the target user, and Kubernetes log
 directories under `/var/log/pods` may become unreadable. On Linux 5.11 and
-newer, the default eBPF path takes a one-shot task-file socket inventory before
-the drop, so pre-existing sockets owned by other users remain attributable. If
-you rely on procfs-only attribution, such as a build without eBPF or an older
-kernel, and need to attribute other users' processes, use `--no-uid-drop`.
+newer, the default eBPF path inventories socket owners before the drop. RustNet
+retains a read-only task-file iterator link that can still enumerate socket owners
+across users. A private, single-entry BPF map selects the socket inode to check.
+The BPF program can only read the filter. Before reusing an otherwise
+unreadable startup path, RustNet uses the link to check current ownership,
+process start time and exec generation. If you rely on procfs-only attribution,
+such as a build without eBPF or an older kernel, and need to attribute other
+users' processes, use `--no-uid-drop`.
 
 ### Graceful Degradation
 
@@ -309,7 +313,7 @@ When using eBPF for enhanced process detection (default on Linux):
 - Requires additional kernel capabilities (`CAP_BPF`, `CAP_PERFMON`)
 - eBPF programs are verified by kernel before loading
 - Limited to read-only operations (no packet modification)
-- On Linux 5.11+, a one-shot task-file iterator inventories pre-existing socket owners
+- On Linux 5.11+, a read-only task-file iterator inventories and rechecks socket owners
 - Automatically falls back to procfs if eBPF fails
 
 ## Threat Model

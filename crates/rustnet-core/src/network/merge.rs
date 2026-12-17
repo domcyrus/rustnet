@@ -437,9 +437,9 @@ fn apply_packet(conn: &mut Connection, parsed: &ParsedPacket, now: SystemTime) -
         }
 
         // A flow first seen mid-capture starts with an unknown direction;
-        // a later echo request still settles who initiated it.
+        // a later client request can still identify the initiator.
         if conn.connection_direction.is_none() {
-            conn.connection_direction = icmp_echo_direction(parsed);
+            conn.connection_direction = request_direction(parsed);
         }
     }
 
@@ -516,16 +516,26 @@ fn adopt_immutable<T: PartialEq + Clone + Debug>(
     }
 }
 
-/// Flow direction from an ICMP echo request: whoever sends the request
-/// initiated the flow. Replies are ignored because loopback captures see
-/// them as outgoing too, which would misread a local ping as inbound.
-fn icmp_echo_direction(parsed: &ParsedPacket) -> Option<bool> {
+/// Only use requests. Loopback replies can also look outgoing. Either peer
+/// can send a QUIC Initial. Only decrypted client Initials yield CRYPTO
+/// frames here, including fragments before a large PQ ClientHello is complete.
+fn request_direction(parsed: &ParsedPacket) -> Option<bool> {
     match parsed.protocol_state {
         ProtocolState::Icmp {
             icmp_type: 8 | 128,
             icmp_id: Some(_),
             ..
         } => Some(parsed.is_outgoing),
+        ProtocolState::Udp => match &parsed.dpi_result.as_ref()?.application {
+            ApplicationProtocol::Dns(dns) if !dns.is_response => Some(parsed.is_outgoing),
+            ApplicationProtocol::Quic(q)
+                if q.packet_type == crate::network::types::QuicPacketType::Initial
+                    && (q.has_crypto_frame || q.tls_info.is_some()) =>
+            {
+                Some(parsed.is_outgoing)
+            }
+            _ => None,
+        },
         _ => None,
     }
 }

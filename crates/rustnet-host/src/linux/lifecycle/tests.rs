@@ -130,7 +130,7 @@ fn protected_socket_present_at_startup_enrolls_without_reading_owner_fds() {
         inode,
         SocketOwner::new(pid, crate::procfs::read_comm(pid).unwrap(), None),
     );
-    let lookup = LinuxProcessLookup::new_with_bpf_startup_owners(owners).unwrap();
+    let lookup = LinuxProcessLookup::new_with_bpf_startup_owners(owners, None).unwrap();
     let mut conn = Connection::new(
         Protocol::Udp,
         SocketAddr::new("::1".parse().unwrap(), addr.port()),

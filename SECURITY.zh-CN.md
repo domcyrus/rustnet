@@ -73,8 +73,11 @@ RustNet 处理不受信任的网络数据，因此纵深防御至关重要。本
 
 root uid 降权的权衡：降权后，procfs 回退路径的进程归属只能检查目标用户拥有的进程，
 `/var/log/pods` 下的 Kubernetes 日志目录也可能不可读。在 Linux 5.11 及更高版本上，
-默认 eBPF 路径会在降权前通过一次性的 task-file 迭代器清点 socket，因此其他用户拥有的
-既有 socket 仍可归属。如果依赖纯 procfs 归属（如未启用 eBPF 的构建或旧版内核）且需要
+默认 eBPF 路径会在降权前清点 socket 所有者。RustNet 保留只读的 task-file 迭代器链接，
+降权后仍可跨用户枚举 socket 所有者。RustNet 使用仅含一个条目的私有 BPF 映射指定要检查的
+socket inode，BPF 程序只能读取该过滤条件。复用启动时记录但当前不可读的路径之前，RustNet 会
+通过该链接重新核对 socket 所有者、进程启动时间和 exec 代次。如果依赖纯 procfs 归属
+（如未启用 eBPF 的构建或旧版内核）且需要
 归属其他用户的进程，请使用 `--no-uid-drop`。
 
 ### 优雅降级
@@ -287,7 +290,7 @@ RustNet 在本地处理网络数据，不包含遥测端点、账号、云服务
 - 现代内核需要额外的 Linux capabilities（`CAP_BPF`、`CAP_PERFMON`）
 - eBPF 程序在加载前由内核验证
 - 仅限只读操作（不修改数据包）
-- 在 Linux 5.11 及更高版本上，一次性的 task-file 迭代器会清点既有 socket 的所有者
+- 在 Linux 5.11 及更高版本上，只读的 task-file 迭代器会清点并复核 socket 所有者
 - 如果 eBPF 失败，自动回退到 procfs
 
 ## 威胁模型<a id="threat-model"></a>
