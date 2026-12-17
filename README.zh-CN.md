@@ -57,7 +57,7 @@ Windows 还需要安装 [Npcap](https://npcap.com)（自 v1.7.0 起支持默认�
 
 [SignPath.io](https://signpath.io/) 提供免费代码签名服务，证书由 [SignPath Foundation](https://signpath.org/) 提供。
 
-本策略适用于从 RustNet 仓库构建的 Windows 可执行文件。代码提交、代码审查和签名审批均由 [Marco Cadetg (@domcyrus)](https://github.com/domcyrus) 一人负责。每个正式发布的签名请求都须由他在 SignPath 中手动批准。
+本策略适用于从 RustNet 仓库构建的 Windows 可执行文件和 MSI 安装包。代码提交、代码审查和签名审批均由 [Marco Cadetg (@domcyrus)](https://github.com/domcyrus) 一人负责。每个正式发布的签名请求都须由他在 SignPath 中手动批准。
 
 **隐私政策。** RustNet 在本地处理捕获的流量，不收集遥测数据。反向 DNS 查找默认开启，可能会将观测到的 IP 地址发送给系统配置的 DNS 解析器。这些查询适用该解析器的隐私政策。使用 `--no-resolve-dns` 可关闭反向查找。详见[网络通信](SECURITY.zh-CN.md#no-external-communication)。
 
