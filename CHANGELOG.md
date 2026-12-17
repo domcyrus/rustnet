@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Sign 32-bit and 64-bit Windows executables and MSI installers with SignPath Foundation. Both ZIP and MSI downloads contain the same signed executable for each architecture.
 - Discard SNMP v1/v2c community strings during inspection and keep them out of protocol labels, filters, Details and headless snapshots.
 - Flag TLS integrity-only suites that provide no confidentiality and grade 49 additional legacy suites. Require a valid server key share before reporting post-quantum key exchange or TLS 1.3 forward secrecy.
 - Replace `libbpf-cargo` with direct Clang and `libbpf-rs` eBPF object compilation and drop the unused `procfs` dependency, removing `chrono` (RUSTSEC-2026-0543) and both `unsafe` eBPF skeleton lifetime transmutes (#797)

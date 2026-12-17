@@ -91,11 +91,13 @@ PR を作成すると、CI パイプラインで次のようなチェックが�
 
 マージ前に、該当する CI チェックの失敗を解消してください。チェックの完了前でも、フィードバックを求めて PR を作成できます。
 
-### 64 ビット Windows 実行ファイルのテスト署名
+### Windows のコード署名をテストする
 
-1. RustNet の SignPath プロジェクトで、信頼済みビルドシステム GitHub.com をこのリポジトリに関連付けます。[この XML ファイル](.github/signpath/windows-x64-exe.xml)を使って `windows-x64-exe` という成果物構成を作成し、自己署名のテスト証明書を使うポリシーに署名を申請する権限を CI ユーザーに付与します。
+1. SignPath の RustNet プロジェクトに信頼済みビルドシステム GitHub.com を関連付けます。[`windows-exe`](.github/signpath/windows-exe.xml) と [`windows-msi`](.github/signpath/windows-msi.xml) の成果物構成を作成し、CI ユーザーに `test-signing` への申請権限を付与します。
 2. GitHub の **Settings > Secrets and variables > Actions** で、CI トークンをシークレット `SIGNPATH_API_TOKEN` に保存します。リポジトリ変数 `SIGNPATH_ORGANIZATION_ID`、`SIGNPATH_PROJECT_SLUG`、`SIGNPATH_TEST_SIGNING_POLICY_SLUG`、`SIGNPATH_TEST_CERT_THUMBPRINT`（テスト証明書の SHA-1 拇印。空白を含まない 40 桁の十六進数）を設定します。
-3. **Actions > Test-sign Windows x64 > Run workflow** で `main` を選びます。テストポリシーで承認が必要な場合は、SignPath で申請を承認します。実行結果から `rustnet-windows-x64-test-signed-<attempt>` をダウンロードすると、署名を検証済みの実行ファイルを取得できます。テスト成果物の保存期間は 7 日です。
+3. **Actions > Test-sign Windows > Run workflow** で対象ブランチを選びます。両アーキテクチャの実行ファイルに自己署名のテスト証明書で署名し、ZIP と MSI を作成してから両方のインストーラーに署名します。7日以内に Windows 用 ZIP 2件と `build-windows-msi` をダウンロードできます。テスト成果物は配布しないでください。
+
+本番では CI ユーザーに `release-signing` への申請権限を付与し、`SIGNPATH_RELEASE_SIGNING_POLICY_SLUG` と `SIGNPATH_RELEASE_CERT_THUMBPRINT` を別途設定します。[リリースワークフロー](RELEASE.md#5-create-and-push-git-tag)では各申請を手動で承認します。
 
 ## 依存関係の方針<a id="dependency-policy"></a>
 

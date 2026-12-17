@@ -122,7 +122,24 @@ git push origin main
 git push origin v1.7.0
 ```
 
-The GitHub Actions workflow will automatically:
+**Windows signing requires two approvals.** Before tagging, check the
+[SignPath settings](CONTRIBUTING.md#test-windows-signing) and rehearse with
+the test certificate. When the production certificate rotates, update the
+release thumbprint from the new leaf certificate before running the workflow.
+
+After pushing the tag, review the repository, tag, commit, workflow run and
+file list in SignPath before approving each request. Each request has a
+two-hour timeout.
+
+1. Approve `windows-exe` for both architectures. The product version must
+   match the tag with a fourth component of zero (e.g. `1.9.0.0` for `v1.9.0`).
+2. Approve `windows-msi` for the two installers built with those signed binaries.
+
+The workflow verifies the signer thumbprint, Authenticode trust and timestamp
+before creating the release. A rejection, timeout or failed check stops the
+release. Inspect the failed job and any pending request before retrying.
+
+The GitHub Actions workflow will:
 - Build binaries for Linux, macOS, and Windows, plus static Linux and Android archives
 - Create installer packages (DEB, RPM, DMG, MSI)
 - Extract release notes from `CHANGELOG.md`, falling back to generated notes if needed
@@ -130,10 +147,9 @@ The GitHub Actions workflow will automatically:
 - Start crates.io, Docker, COPR, PPA, and OBS publishing after the release is published
 - Trigger Homebrew, Chocolatey, WinGet (`microsoft/winget-pkgs` PR via `wingetcreate`, requires classic PAT secret `WINGET_PAT` with `public_repo` scope — plus `workflow` scope if you want automatic fork syncing across upstream workflow changes), FreeBSD, and AUR updates after those publishing jobs succeed
 
-The `publish-release` job requires release creation and all Linux, macOS,
-and Windows installer jobs to succeed. If an installer job fails, the release
-stays in draft. Inspect job results and assets before treating the release
-as complete.
+Windows signing and packaging must succeed before a new draft is created.
+If a Linux or macOS installer job fails, the release stays in draft. Inspect
+job results and assets before treating the release as complete.
 
 ### 6. Verify the Release
 
@@ -141,16 +157,22 @@ Once the GitHub Actions workflow completes:
 
 1. Go to the [GitHub repository releases page](https://github.com/domcyrus/rustnet/releases)
 2. Verify all build and installer jobs succeeded and the published release has all expected assets
-3. Review the automatically extracted release notes
-4. Check downstream package updates completed (Homebrew, Chocolatey, WinGet, Scoop, FreeBSD, AUR, crates.io/docs.rs, Docker, COPR, PPA, and OBS). Note that the PPA, COPR, and OBS workflow jobs only confirm source upload/trigger — verify the remote build status for every series/chroot/architecture on Launchpad, COPR, and OBS.
+3. Check the Windows downloads on a clean Windows machine. For each
+   architecture, extract the ZIP and check both the executable and MSI with
+   `Get-AuthenticodeSignature -FilePath <file>`. Expect `Valid` and the release
+   certificate thumbprint. WinGet uses both MSIs, Chocolatey uses the x64 ZIP
+   and Scoop Main tracks both ZIPs. Check the new versions before announcing
+   package availability.
+4. Review the automatically extracted release notes
+5. Check downstream package updates completed (Homebrew, Chocolatey, WinGet, Scoop, FreeBSD, AUR, crates.io/docs.rs, Docker, COPR, PPA, and OBS). The PPA, COPR, and OBS jobs only confirm submission. Verify the remote build status for every series/chroot/architecture on Launchpad, COPR, and OBS.
 
 ## Automated Release Workflow
 
-The release process is fully automated via [`.github/workflows/release.yml`](.github/workflows/release.yml):
+The release process runs via [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
 **Triggers:**
 - Pushing a tag matching `v[0-9]+.[0-9]+.[0-9]+` (for example, `v1.7.0`)
-- Manual workflow dispatch
+- Manual workflow dispatch on a release tag
 
 **What it does:**
 1. **Builds cross-platform binaries:**
@@ -162,7 +184,7 @@ The release process is fully automated via [`.github/workflows/release.yml`](.gi
 2. **Creates installer packages:**
    - **Linux:** DEB packages (amd64, arm64, armhf) and RPM packages (x86_64, aarch64)
    - **macOS:** DMG installers with app bundles (supports code signing/notarization if secrets configured)
-   - **Windows:** MSI installers (64-bit and 32-bit)
+   - **Windows:** signed MSI installers (64-bit and 32-bit)
 
 3. **Extracts release notes:**
    - Automatically parses `CHANGELOG.md` to extract the version-specific section

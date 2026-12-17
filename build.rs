@@ -12,7 +12,19 @@ fn main() -> Result<()> {
     setup_windows_npcap_delay_load();
 
     #[cfg(target_os = "windows")]
-    download_windows_npcap_sdk()?;
+    {
+        download_windows_npcap_sdk()?;
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            // Match the four-part numeric version in the PE resource for SignPath.
+            let version = format!("{}.0", env!("CARGO_PKG_VERSION"));
+            tauri_winres::WindowsResource::new()
+                .set("ProductName", "RustNet")
+                .set("ProductVersion", &version)
+                .set("FileVersion", &version)
+                .set("OriginalFilename", "rustnet.exe")
+                .compile_for(&["rustnet"])?;
+        }
+    }
 
     embed_windows_manifest();
 
