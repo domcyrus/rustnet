@@ -138,4 +138,6 @@ RustNet は独立したオープンソースプロジェクトです。法的拘
 
 RustNet のターミナル UI には [ratatui](https://github.com/ratatui-org/ratatui)、パケットキャプチャには [libpcap](https://www.tcpdump.org/)/[Npcap](https://npcap.com/) を使用しています。貢献者は [CONTRIBUTORS.md](CONTRIBUTORS.md) を参照してください。
 
+RustNet のようなオープンソースプロジェクトに Windows 向けのコード署名を無償で提供してくださる [SignPath.io](https://signpath.io/) と [SignPath Foundation](https://signpath.org/projects/rustnet/) に感謝します。
+
 ライセンスは [Apache License 2.0](LICENSE) です。

@@ -134,4 +134,6 @@ The `rustnet` binary is the supported product. Workspace crate APIs are internal
 
 RustNet uses [ratatui](https://github.com/ratatui-org/ratatui) for its terminal UI and [libpcap](https://www.tcpdump.org/)/[Npcap](https://npcap.com/) for packet capture. See [CONTRIBUTORS.md](CONTRIBUTORS.md) for project contributors.
 
+Thank you to [SignPath.io](https://signpath.io/) and the [SignPath Foundation](https://signpath.org/projects/rustnet/) for making Windows code signing free for open source projects like RustNet.
+
 Licensed under [Apache License 2.0](LICENSE).
