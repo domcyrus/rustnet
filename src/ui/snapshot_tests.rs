@@ -726,6 +726,53 @@ fn overview_process_aggregate() {
 }
 
 #[test]
+fn expanded_group_summarizes_only_live_connections_and_marks_the_busiest_pid() {
+    use crate::network::types::{ApplicationProtocol, DpiInfo, HttpsInfo};
+
+    let app = test_app();
+    let mut connections = overview_connections();
+    for conn in &mut connections {
+        conn.process_name = Some("browser".into());
+        if conn.protocol == Protocol::Tcp {
+            conn.dpi_info = Some(DpiInfo {
+                application: ApplicationProtocol::Https(HttpsInfo { tls_info: None }),
+            });
+        }
+    }
+    // The closed connection would otherwise win and inflate both counts.
+    connections[3].is_historic = true;
+    connections[3].current_incoming_rate_bps = 20_000_000.0;
+    connections[3]
+        .tcp_analytics
+        .as_mut()
+        .unwrap()
+        .retransmit_count = 10;
+    let mut state = UiState {
+        grouping_enabled: true,
+        show_system_panel: false,
+        show_historic: true,
+        expanded_groups: HashSet::from(["browser".to_owned()]),
+        ..Default::default()
+    };
+    let rows = compute_grouped_rows(&connections, &state.expanded_groups);
+    for width in [80, 140] {
+        let output = render_app(&app, &mut state, &connections, Some(&rows), width, 24);
+        let header = output
+            .lines()
+            .find(|line| line.contains("▾ browser"))
+            .unwrap();
+        assert!(header.contains("browser (3, 1)"), "{output}");
+        assert!(header.contains("* 140.82.121.4:443"), "{output}");
+        assert!(header.contains("HTTPS×2 DNS×1"), "{output}");
+        if width == 140 {
+            assert!(header.contains("!2 "), "{output}");
+        }
+        assert!(output.contains("├─ 2001 *"), "{output}");
+        assert_eq!(output.matches(" *").count(), 2, "{output}");
+    }
+}
+
+#[test]
 fn overview_statistics_count_distinct_active_processes() {
     let app = test_app();
     let mut connections = overview_connections();

@@ -549,13 +549,67 @@ impl SortColumn {
 
 /// Aggregated stats for a process group
 #[derive(Debug, Clone, Default)]
-pub struct ProcessGroupStats {
+pub struct ProcessGroupStats<'a> {
     pub connection_count: usize,
     pub historic_count: usize,
     pub tcp_count: usize,
     pub udp_count: usize,
     pub total_incoming_rate_bps: f64,
     pub total_outgoing_rate_bps: f64,
+    pub busiest: Option<&'a Connection>,
+    pub applications: Vec<(&'static str, usize)>,
+    pub graded: usize,
+    pub affected: usize,
+}
+
+impl<'a> ProcessGroupStats<'a> {
+    fn collect(connections: &[&'a Connection]) -> Self {
+        let mut stats = Self::default();
+        let mut peak = 0.0;
+        for &conn in connections {
+            if conn.is_historic {
+                stats.historic_count += 1;
+                continue;
+            }
+            stats.connection_count += 1;
+            stats.tcp_count += usize::from(conn.protocol == Protocol::Tcp);
+            stats.udp_count += usize::from(conn.protocol == Protocol::Udp);
+            stats.total_incoming_rate_bps += conn.current_incoming_rate_bps;
+            stats.total_outgoing_rate_bps += conn.current_outgoing_rate_bps;
+
+            // Break ties independently of the user's sort, and leave idle groups unmarked.
+            let rate = conn.current_incoming_rate_bps + conn.current_outgoing_rate_bps;
+            let endpoint = |c: &Connection| (c.remote_addr, c.local_addr, c.protocol);
+            if rate > peak
+                || (rate == peak
+                    && stats
+                        .busiest
+                        .is_some_and(|top| endpoint(conn) < endpoint(top)))
+            {
+                peak = rate;
+                stats.busiest = Some(conn);
+            }
+            if let Some(dpi) = &conn.dpi_info {
+                let name = dpi.application.sort_key();
+                if let Some((_, count)) =
+                    stats.applications.iter_mut().find(|(app, _)| *app == name)
+                {
+                    *count += 1;
+                } else {
+                    stats.applications.push((name, 1));
+                }
+            }
+            // Count affected connections once, even when both badge counters are nonzero.
+            if let Some((_, first, second)) = super::connection_table::health_counts(conn) {
+                stats.graded += 1;
+                stats.affected += usize::from(first > 0 || second > 0);
+            }
+        }
+        stats
+            .applications
+            .sort_unstable_by_key(|&(app, count)| (std::cmp::Reverse(count), app));
+        stats
+    }
 }
 
 /// A row in the grouped display (either a group header or a connection)
@@ -564,7 +618,7 @@ pub enum GroupedRow<'a> {
     /// A collapsed or expanded group header
     Group {
         process_name: String,
-        stats: ProcessGroupStats,
+        stats: ProcessGroupStats<'a>,
         expanded: bool,
     },
     /// An individual connection within an expanded group
@@ -572,6 +626,7 @@ pub enum GroupedRow<'a> {
         process_name: String,
         connection: &'a Connection,
         is_last_in_group: bool,
+        is_busiest: bool,
     },
 }
 
@@ -1391,51 +1446,16 @@ pub fn compute_grouped_rows<'a>(
             .push(conn);
     }
 
-    // Build stats for each group in a single pass over each group's connections
-    let mut group_stats: Vec<(&'a str, ProcessGroupStats, Vec<&'a Connection>)> = groups
-        .into_iter()
-        .map(|(name, conns)| {
-            let mut connection_count = 0usize;
-            let mut historic_count = 0usize;
-            let mut tcp_count = 0usize;
-            let mut udp_count = 0usize;
-            let mut total_incoming_rate_bps = 0.0f64;
-            let mut total_outgoing_rate_bps = 0.0f64;
-
-            for c in &conns {
-                if c.is_historic {
-                    historic_count += 1;
-                } else {
-                    connection_count += 1;
-                    if c.protocol == Protocol::Tcp {
-                        tcp_count += 1;
-                    } else if c.protocol == Protocol::Udp {
-                        udp_count += 1;
-                    }
-                    total_incoming_rate_bps += c.current_incoming_rate_bps;
-                    total_outgoing_rate_bps += c.current_outgoing_rate_bps;
-                }
-            }
-
-            let stats = ProcessGroupStats {
-                connection_count,
-                historic_count,
-                tcp_count,
-                udp_count,
-                total_incoming_rate_bps,
-                total_outgoing_rate_bps,
-            };
-            (name, stats, conns)
-        })
-        .collect();
-
+    let mut groups: Vec<_> = groups.into_iter().collect();
     // Sort groups alphabetically by process name for stable ordering
     // (sorting by bandwidth causes constant reordering as rates fluctuate)
-    group_stats.sort_by_key(|a| a.0.to_lowercase());
+    groups.sort_by_key(|a| a.0.to_lowercase());
 
     // Build the flattened row list
     let mut rows = Vec::new();
-    for (name, stats, conns) in group_stats {
+    for (name, conns) in groups {
+        let stats = ProcessGroupStats::collect(&conns);
+        let busiest = stats.busiest;
         let expanded = expanded_groups.contains(name);
         rows.push(GroupedRow::Group {
             process_name: name.to_owned(),
@@ -1450,6 +1470,7 @@ pub fn compute_grouped_rows<'a>(
                     process_name: name.to_owned(),
                     connection: conn,
                     is_last_in_group: idx == conn_count - 1,
+                    is_busiest: busiest.is_some_and(|top| std::ptr::eq(top, conn)),
                 });
             }
         }
@@ -1804,6 +1825,26 @@ mod tests {
 
         assert_eq!(ui.get_selected_index(&connections), Some(0));
         assert_eq!(ui.selected_connection_index_hint.get(), Some(0));
+    }
+
+    #[test]
+    fn busiest_connection_uses_both_directions_and_breaks_ties_across_sorts() {
+        let mut a = local_tcp(1000, "browser");
+        let mut b = local_tcp(1001, "browser");
+        assert!(ProcessGroupStats::collect(&[&a, &b]).busiest.is_none());
+        a.current_incoming_rate_bps = 4.0;
+        b.current_outgoing_rate_bps = 5.0;
+        let top_port = |flows: &[&Connection]| {
+            ProcessGroupStats::collect(flows)
+                .busiest
+                .unwrap()
+                .local_addr
+                .port()
+        };
+        assert_eq!(top_port(&[&a, &b]), 1001);
+        a.current_outgoing_rate_bps = 1.0;
+        assert_eq!(top_port(&[&a, &b]), 1000);
+        assert_eq!(top_port(&[&b, &a]), 1000);
     }
 
     #[test]
