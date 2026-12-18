@@ -1594,7 +1594,7 @@ fn draw_interface_stats_with_graph(
     // Single-row braille waves, same gradient style as the Graph tab.
     let traffic_history = app.get_traffic_history();
     let scroll = braille_graph::WaveScroll::new(
-        traffic_history.scroll_fraction(),
+        state.wave_fraction(traffic_history.scroll_fraction()),
         traffic_history.capacity(),
         traffic_history.sample_count(),
     );

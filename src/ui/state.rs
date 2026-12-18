@@ -730,6 +730,8 @@ pub struct UiState {
     pub graph_compact: Cell<bool>,
     /// A scrolling graph was rendered in the current frame.
     pub graph_animation_visible: Cell<bool>,
+    /// Keep live updates but skip interpolation between measurements.
+    pub(crate) reduced_motion: bool,
     pub(crate) bar_animations: super::widgets::glow_bar::BarAnimations,
     /// Per-connection rate history behind the connection tables' Trend
     /// column, sampled from live counters on the one-second UI timer.
@@ -814,6 +816,7 @@ impl Default for UiState {
             graph_states_scroll: PaneScroll::default(),
             graph_compact: Cell::new(false),
             graph_animation_visible: Cell::new(false),
+            reduced_motion: false,
             bar_animations: Default::default(),
             trend_history: Default::default(),
             dns_questions_scroll: PaneScroll::default(),
@@ -868,6 +871,10 @@ impl UiState {
         }
     }
 
+    pub(super) fn wave_fraction(&self, fraction: f64) -> f64 {
+        if self.reduced_motion { 0.0 } else { fraction }
+    }
+
     pub(crate) fn from_config(config: &crate::config::UserConfig) -> Self {
         let rate_unit = config
             .rate_unit
@@ -880,6 +887,7 @@ impl UiState {
             .and_then(GraphWindow::from_name)
             .unwrap_or_default();
         Self {
+            reduced_motion: config.reduced_motion,
             grouping_enabled: config.group_by_process,
             default_grouping_enabled: config.group_by_process,
             graph_mirrored: config.mirrored_traffic_graph,

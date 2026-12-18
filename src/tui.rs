@@ -15,7 +15,9 @@ use ui::{clear_all_with_confirmation, copy_to_clipboard, sort_connections};
 // Keep the heartbeat running while the Help overlay is open because the modal
 // leaves surrounding graphs visible behind it.
 fn redraw_interval(loading: bool, state: &ui::UiState) -> Duration {
-    if loading {
+    if state.reduced_motion {
+        Duration::from_millis(500)
+    } else if loading {
         Duration::from_millis(100)
     } else if state.graph_animation_visible.get() || state.bar_animations.is_active() {
         Duration::from_millis(50)
@@ -367,6 +369,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_motion_uses_idle_interval_even_for_visible_graphs_and_loading() {
+        let state = ui::UiState::from_config(&crate::config::UserConfig {
+            reduced_motion: true,
+            ..Default::default()
+        });
+        state.graph_animation_visible.set(true);
+        for loading in [true, false] {
+            assert_eq!(redraw_interval(loading, &state), Duration::from_millis(500));
+        }
+    }
 
     #[test]
     fn changing_bars_use_fast_redraws_only_until_they_settle() {

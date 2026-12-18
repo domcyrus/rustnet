@@ -23,7 +23,7 @@ use crate::ui::{
     UiState, draw_placeholder,
     format::{format_rate, truncate_with_ellipsis},
     section_header, section_title,
-    state::{GraphSection, GraphWindow},
+    state::GraphSection,
     theme, try_handle_pane_scroll, try_handle_pane_wheel,
     widgets::{braille_graph, glow_bar},
 };
@@ -170,9 +170,7 @@ fn draw_graph_tab(
                 f,
                 &traffic_history,
                 traffic_scope,
-                ui_state.graph_mirrored,
-                ui_state.graph_window,
-                ui_state.rate_unit,
+                ui_state,
                 inner,
             )),
             GraphSection::Health => {
@@ -200,9 +198,7 @@ fn draw_graph_tab(
         f,
         &traffic_history,
         traffic_scope,
-        ui_state.graph_mirrored,
-        ui_state.graph_window,
-        ui_state.rate_unit,
+        ui_state,
         sections[0],
     ));
     draw_health_panels(f, app, &traffic_history, &analytics, ui_state, sections[1]);
@@ -219,9 +215,7 @@ fn draw_traffic_panels(
     f: &mut Frame,
     history: &TrafficHistory,
     scope: &str,
-    mirrored: bool,
-    graph_window: GraphWindow,
-    rate_unit: RateUnit,
+    state: &UiState,
     area: Rect,
 ) -> bool {
     let narrow = area.width < 100;
@@ -238,16 +232,8 @@ fn draw_traffic_panels(
             [Constraint::Percentage(70), Constraint::Percentage(30)]
         })
         .split(area);
-    draw_traffic_chart(
-        f,
-        history,
-        scope,
-        mirrored,
-        graph_window,
-        rate_unit,
-        panels[0],
-    );
-    draw_connection_lifecycle(f, history, graph_window, panels[1]);
+    draw_traffic_chart(f, history, scope, state, panels[0]);
+    draw_connection_lifecycle(f, history, state, panels[1]);
     history.has_enough_data()
         && panels
             .iter()
@@ -312,11 +298,12 @@ fn draw_traffic_chart(
     f: &mut Frame,
     history: &TrafficHistory,
     scope: &str,
-    mirrored: bool,
-    graph_window: GraphWindow,
-    rate_unit: RateUnit,
+    state: &UiState,
     area: Rect,
 ) {
+    let graph_window = state.graph_window;
+    let mirrored = state.graph_mirrored;
+    let rate_unit = state.rate_unit;
     let inner = section_header(
         f,
         area,
@@ -334,8 +321,11 @@ fn draw_traffic_chart(
 
     let window = graph_window.sample_window(history.capacity());
     let window_seconds = graph_window.seconds();
-    let scroll =
-        braille_graph::WaveScroll::new(history.scroll_fraction(), window, history.sample_count());
+    let scroll = braille_graph::WaveScroll::new(
+        state.wave_fraction(history.scroll_fraction()),
+        window,
+        history.sample_count(),
+    );
     let (rx, tx) = history.get_raw_traffic_data();
     let rx = &rx[rx.len().saturating_sub(window)..];
     let tx = &tx[tx.len().saturating_sub(window)..];
@@ -399,12 +389,8 @@ fn draw_traffic_chart(
     }
 }
 
-fn draw_connection_lifecycle(
-    f: &mut Frame,
-    history: &TrafficHistory,
-    graph_window: GraphWindow,
-    area: Rect,
-) {
+fn draw_connection_lifecycle(f: &mut Frame, history: &TrafficHistory, state: &UiState, area: Rect) {
+    let graph_window = state.graph_window;
     let inner = section_header(f, area, section_title(" Connection Lifecycle"));
 
     if !history.has_enough_data() {
@@ -445,8 +431,11 @@ fn draw_connection_lifecycle(
         ])
         .split(waves_area);
     let window = graph_window.sample_window(history.capacity());
-    let scroll =
-        braille_graph::WaveScroll::new(history.scroll_fraction(), window, history.sample_count());
+    let scroll = braille_graph::WaveScroll::new(
+        state.wave_fraction(history.scroll_fraction()),
+        window,
+        history.sample_count(),
+    );
     let opened = history.get_opened_sparkline_data(window);
     let closed = history.get_closed_sparkline_data(window);
     draw_lifecycle_wave(
@@ -888,6 +877,7 @@ fn draw_tcp_states(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::GraphWindow;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     #[test]

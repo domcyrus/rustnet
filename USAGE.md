@@ -461,6 +461,8 @@ traffic window instead of 60 seconds, set `graph_window = "30s"` under `[view]` 
 `config.toml` (valid values: `"60s"` default, `"30s"`). Pressing `r` in Overview
 restores this setting alongside the other `[view]` defaults.
 
+**Unreleased** — Set `reduced_motion = true` under `[ui]` to keep the loading screen still, update bars immediately and advance graphs only on new samples. Colors, live capture and keyboard controls are unchanged. The default is `false`.
+
 For an optional Help shadow, add `[ui]` with `popup_shadow = true` to the same
 config file (default: `false`). `NO_COLOR` or `--no-color` disables the shadow.
 

@@ -24,6 +24,7 @@ pub(crate) struct BarAnimations {
     entries: RefCell<HashMap<String, BarTransition>>,
     now: Cell<Instant>,
     active: Cell<bool>,
+    reduced_motion: Cell<bool>,
 }
 
 #[derive(Debug)]
@@ -51,11 +52,16 @@ impl Default for BarAnimations {
             entries: RefCell::default(),
             now: Cell::new(Instant::now()),
             active: Cell::new(false),
+            reduced_motion: Cell::new(false),
         }
     }
 }
 
 impl BarAnimations {
+    pub(crate) fn set_reduced_motion(&self, reduced: bool) {
+        self.reduced_motion.set(reduced);
+    }
+
     pub(crate) fn begin_frame(&self, now: Instant) {
         self.now.set(now);
         self.active.set(false);
@@ -78,7 +84,7 @@ impl BarAnimations {
         } else {
             0.0
         };
-        if width == 0 {
+        if width == 0 || self.reduced_motion.get() {
             return target;
         }
         let now = self.now.get();
@@ -220,6 +226,19 @@ mod tests {
     use super::*;
     use crate::ui::test_support::spans_text;
     use ratatui::style::Color;
+
+    #[test]
+    fn reduced_motion_snaps_to_current_observations() {
+        let bars = BarAnimations::default();
+        bars.set_reduced_motion(true);
+        for target in [0.1, 0.9, 0.3] {
+            bars.begin_frame(Instant::now());
+            assert_eq!(bars.fraction("metric".into(), target, 10), target);
+            bars.finish_frame();
+            assert!(!bars.is_active());
+            assert!(bars.entries.borrow().is_empty());
+        }
+    }
 
     #[test]
     fn transitions_retarget_from_the_displayed_value_and_settle() {
