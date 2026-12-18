@@ -270,6 +270,10 @@ const CONNECTION_DISPLAY: &[HelpRow] = &[
 ];
 
 const DETAILS_KEYS: &[HelpRow] = &[
+    (
+        "←/→, p",
+        "Inspect samples or jump to peak RX + TX · Esc for live",
+    ),
     ("↑/k, ↓/j", "Show the previous or next connection"),
     ("g, G", "Show the first or last connection"),
     ("Page Up/Down", "Move through connections by one page"),
@@ -536,6 +540,10 @@ const DNS_CONCEPTS: &[HelpRow] = &[
 ];
 
 const GRAPH_KEYS: &[HelpRow] = &[
+    (
+        "←/→, p",
+        "Inspect samples or jump to peak RX + TX · Esc for live",
+    ),
     (
         "Traffic fill",
         "Sampled rates, preserved peaks, automatic linear scales",

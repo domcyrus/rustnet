@@ -6359,3 +6359,60 @@ fn rate_unit_bits_renders_across_views() {
     assert!(iface_bits.contains("1.00 Mbps"), "{iface_bits}");
     assert!(iface_bits.contains("10.00 Mbps"), "{iface_bits}");
 }
+
+#[test]
+fn inspection_pins_peak_until_escape_and_handles_details() {
+    use crate::network::types::ConnectionLifecycleSample;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let app = test_app();
+    let mut history = TrafficHistory::new(120);
+    for (rx, tx) in [(1, 0), (2, 9), (8, 1)] {
+        history.add_sample(
+            Some((rx, tx)),
+            ConnectionLifecycleSample {
+                active: rx as usize,
+                ..Default::default()
+            },
+            0,
+            0,
+            Some(rx as f64),
+        );
+    }
+    app.set_traffic_history_for_test(history);
+    let mut state = UiState {
+        selected_tab: 3,
+        ..Default::default()
+    };
+    let connections = sample_connections();
+    let regions = ClickableRegions::default();
+    let press = |state: &mut UiState, code| {
+        let mut ctx = test_support::empty_ctx(&app, state, &regions);
+        ctx.connections = &connections;
+        dispatch_key(
+            ctx.ui_state.selected_tab,
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &mut ctx,
+        )
+        .unwrap();
+    };
+    press(&mut state, KeyCode::Char('p'));
+    app.set_traffic_history_for_test(TrafficHistory::new(120));
+    let frame = render_app(&app, &mut state, &connections, None, 100, 20);
+    assert!(
+        frame.contains("2/3") && frame.contains("RTT 2.0ms") && frame.contains("2 active"),
+        "{frame}"
+    );
+    press(&mut state, KeyCode::Right);
+    assert!(render_app(&app, &mut state, &connections, None, 70, 16).contains("3/3"));
+    press(&mut state, KeyCode::Esc);
+    assert!(state.inspection.is_none());
+    assert_eq!(state.selected_tab, 3);
+    state.jump_to_tab(1);
+    state.set_selected_by_index(&connections, 0);
+    app.set_connection_rates_for_test(&connections[0], &[(3, 4), (5, 6)]);
+    press(&mut state, KeyCode::Left);
+    assert!(render_app(&app, &mut state, &connections, None, 80, 16).contains("1/2"));
+    render_app(&app, &mut state, &connections, None, 1, 1);
+    state.next_tab();
+    assert!(state.inspection.is_none());
+}

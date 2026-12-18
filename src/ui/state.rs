@@ -719,6 +719,8 @@ pub struct UiState {
     pub graph_mirrored: bool,
     /// Configured mirrored-graph preference restored by reset view.
     pub default_graph_mirrored: bool,
+    /// Stationary copy of the selected traffic window while inspecting samples.
+    pub(super) inspection: Option<super::inspection::Inspection>,
     /// Active time window (`60s` or `30s`) for the Graph tab's scrolling waves.
     pub graph_window: GraphWindow,
     /// Configured graph-window preference restored by reset view.
@@ -808,6 +810,7 @@ impl Default for UiState {
             graph_section: GraphSection::default(),
             graph_mirrored: true,
             default_graph_mirrored: true,
+            inspection: None,
             graph_window: GraphWindow::default(),
             default_graph_window: GraphWindow::default(),
             rate_unit: RateUnit::default(),
@@ -1137,6 +1140,7 @@ impl UiState {
     }
 
     fn show_tab(&mut self, target: usize) {
+        self.inspection = None;
         self.selected_tab = target;
         self.return_to_finding = false;
         if self.show_help {
