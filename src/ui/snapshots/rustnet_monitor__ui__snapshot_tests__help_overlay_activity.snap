@@ -16,18 +16,18 @@ expression: output
     │   Click / double-click  Select / inspect an application or process                     ▐ │    
     │   Scroll wheel          Navigate the table or scroll the pane under the pointer        ▐ │    
     │   o                     Open scoped Overview connections, including history            ▐ │    
-    │   d                     Toggle Egress (TX) and Ingress (RX)                            ▐ │    
+    │   d                     Choose TX or RX for sorting, shares and peer statistics        ▐ │    
+    │   m                     Toggle both rates in application and PID lists                 ▐ │    
     │   s                     Cycle the traffic sort column                                  ▐ │    
     │   S                     Reverse the sort direction                                     ▐ │    
-    │   Esc                   Back one level; from applications return to Overview           ▐ │    
-    │                                                                                        ▐ │    
+    │   Esc                   Back one level; from applications return to Overview             │    
+    │                                                                                          │    
     │ ▎ Activity Concepts                                                                      │    
+    │   Both rates       RX grows left and TX right on one scale for the full list             │    
     │   2s Avg TX/RX     Sort and show averaged rates with s for steadier ordering             │    
     │   Applications     Traffic grouped by process name; PIDs are inside details              │    
     │   Scope            All captured traffic; Overview filters do not apply                   │    
     │   Attribution      Mapped share of retained traffic, not the 60s window                  │    
     │   Conns            Active connections / retained connections                             │    
     │   Interfaces       Browse counters in Health & Host > Interfaces                         │    
-    │   60s coverage     Captured connection traffic divided by interface traffic              │    
-    │   Retained         Active traffic plus recently closed connections                       │    
     ╰──────────────────────────────────────────────────────────────────────────────────────────╯

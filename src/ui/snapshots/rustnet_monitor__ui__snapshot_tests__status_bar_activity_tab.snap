@@ -1,5 +1,5 @@
 ---
-source: src/ui/mod.rs
-expression: output
+source: src/ui/snapshot_tests.rs
+expression: status_bar_output(&ui_state)
 ---
- d tx/rx  s sort  S order  esc back                                                                      h help  q quit
+ d tx/rx  m both  s sort  S order  esc back                                                              h help  q quit

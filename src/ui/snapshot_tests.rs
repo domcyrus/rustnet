@@ -4262,6 +4262,102 @@ fn activity_tab_process_ingress() {
 }
 
 #[test]
+fn activity_mirrored_rates() {
+    use crossterm::event::KeyCode;
+    let app = seeded_activity_app();
+    let mut state = UiState {
+        selected_tab: 2,
+        ..Default::default()
+    };
+    activity_key(&app, &mut state, KeyCode::Char('m'));
+    let output = render_app(&app, &mut state, &[], None, 80, 14);
+    insta::assert_snapshot!(output);
+}
+
+#[test]
+fn activity_mirrored_rates_keep_pids_and_sort_direction_visible() {
+    use crossterm::event::KeyCode;
+    let (app, mut connections) = many_process_activity();
+    connections.truncate(2);
+    for connection in &mut connections {
+        connection.process_name = Some("chrome-helper".into());
+    }
+    app.observe_process_activity_for_test(
+        &connections,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_004),
+    );
+    let mut state = UiState {
+        selected_tab: 2,
+        activity_mirrored: true,
+        ..Default::default()
+    };
+    for width in [32, 40, 80] {
+        let list = render_app(&app, &mut state, &connections, None, width, 24);
+        assert!(list.contains("Retained TX ↓"), "{list}");
+    }
+    activity_key(&app, &mut state, KeyCode::Char('d'));
+    let list = render_app(&app, &mut state, &connections, None, 32, 24);
+    assert!(list.contains("Retained RX ↓"), "{list}");
+    activity_key(&app, &mut state, KeyCode::Enter);
+    activity_key(&app, &mut state, KeyCode::Enter);
+    for width in [32, 40, 80] {
+        let members = render_app(&app, &mut state, &connections, None, width, 24);
+        assert!(members.contains("Retained RX ↓"), "{members}");
+        assert!(
+            members.contains("(1000)") && members.contains("(1001)"),
+            "{members}"
+        );
+    }
+}
+
+#[test]
+fn activity_mirrored_rates_preserve_selection_and_directional_sorting() {
+    use crossterm::event::KeyCode;
+    let app = seeded_activity_app();
+    let mut state = UiState {
+        selected_tab: 2,
+        ..Default::default()
+    };
+    render_app(&app, &mut state, &[], None, 80, 24);
+    let selected = state.activity_table.borrow().selected.clone();
+    activity_key(&app, &mut state, KeyCode::Char('m'));
+    activity_key(&app, &mut state, KeyCode::Char('d'));
+    for width in [32, 50, 67, 80, 110, 120, 150, 200] {
+        let output = render_app(&app, &mut state, &[], None, width, 40);
+        let row = output.lines().find(|row| row.contains("firefox")).unwrap();
+        assert!(row.contains("1.4Mi") && row.contains("2.4Mi"), "{output}");
+        assert_eq!(row.contains('│'), width != 32, "{output}");
+        assert_eq!(state.activity_table.borrow().selected, selected);
+        if width >= 80 {
+            assert!(output.contains("Retained RX ↓"), "{output}");
+        }
+    }
+    activity_key(&app, &mut state, KeyCode::Enter);
+    activity_key(&app, &mut state, KeyCode::Enter);
+    state.rate_unit = RateUnit::Bits;
+    state.activity_sort = ActivitySort::AverageTx;
+    let output = render_app(&app, &mut state, &[], None, 80, 24);
+    assert!(
+        output.contains("firefox (2001)") && output.contains("RX 2s") && output.contains("TX 2s"),
+        "{output}"
+    );
+    assert!(
+        output.contains("12Mb") && output.contains("20Mb"),
+        "{output}"
+    );
+    activity_key(&app, &mut state, KeyCode::Char('m'));
+    let single = render_app(&app, &mut state, &[], None, 80, 24);
+    assert!(
+        single.contains("2s Avg/s") && !single.contains("TX 2s"),
+        "{single}"
+    );
+    assert_eq!(state.activity_direction, ActivityDirection::Ingress);
+    activity_key(&app, &mut state, KeyCode::Char('m'));
+    state.reset_view();
+    assert!(!state.activity_mirrored);
+}
+
+#[test]
 fn activity_tab_compact_terminal() {
     let app = seeded_activity_app();
     let mut ui_state = UiState {

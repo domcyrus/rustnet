@@ -320,7 +320,11 @@ const ACTIVITY_KEYS: &[HelpRow] = &[
         "Navigate the table or scroll the pane under the pointer",
     ),
     ("o", "Open scoped Overview connections, including history"),
-    ("d", "Toggle Egress (TX) and Ingress (RX)"),
+    (
+        "d",
+        "Choose TX or RX for sorting, shares and peer statistics",
+    ),
+    ("m", "Toggle both rates in application and PID lists"),
     ("s", "Cycle the traffic sort column"),
     ("S", "Reverse the sort direction"),
     (
@@ -330,6 +334,10 @@ const ACTIVITY_KEYS: &[HelpRow] = &[
 ];
 
 const ACTIVITY_CONCEPTS: &[HelpRow] = &[
+    (
+        "Both rates",
+        "RX grows left and TX right on one scale for the full list",
+    ),
     (
         "2s Avg TX/RX",
         "Sort and show averaged rates with s for steadier ordering",
