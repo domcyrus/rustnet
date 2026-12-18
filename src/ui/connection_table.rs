@@ -39,7 +39,7 @@ use crate::ui::{
 
 // Column floors (cells). Flexible columns grow beyond their floor
 // when surplus width is distributed; fixed columns never do.
-/// Process column: a one-cell gutter for the stale stripe plus 21 cells of
+/// Process column: a one-cell gutter for lifecycle cues plus 21 cells of
 /// name and PID at the floor width (the column grows with the terminal).
 const PROCESS_WIDTH: u16 = 22;
 /// Width of the gutter every connection row reserves at the start of its
@@ -529,9 +529,8 @@ pub(in crate::ui) fn connection_row<'a>(
         .iter()
         .map(|col| match col.id {
             ColumnId::Process => {
-                // Every row starts with the stripe gutter so names line up;
-                // only stale rows fill it.
-                let mut spans = vec![stale_stripe(conn)];
+                // Keep process names and tree connectors aligned throughout the lifecycle.
+                let mut spans = vec![lifecycle_marker(conn, SystemTime::now())];
                 if let Some(line) = process_override.take() {
                     spans.extend(line.spans);
                     return Cell::from(Line::from(spans))
@@ -661,12 +660,19 @@ pub(in crate::ui) fn cleanup_remaining(conn: &Connection) -> Duration {
         .saturating_sub(conn.cleanup_age(SystemTime::now()))
 }
 
-/// Gutter span at the start of the Process cell: the ramp-colored stripe
-/// for a stale row, a blank cell otherwise.
-fn stale_stripe(conn: &Connection) -> Span<'static> {
-    match stale_window(conn) {
-        Some(fade) => Span::styled(STALE_STRIPE, theme::countdown_style(fade)),
-        None => Span::raw(" "),
+/// A new observation fades in two steps on normal refreshes. Deriving age
+/// from creation keeps sorting, filtering and group expansion from replaying it.
+fn lifecycle_marker(conn: &Connection, now: SystemTime) -> Span<'static> {
+    if conn.is_historic {
+        return Span::raw(" ");
+    }
+    if let Some(fade) = stale_window(conn) {
+        return Span::styled(STALE_STRIPE, theme::countdown_style(fade));
+    }
+    match now.duration_since(conn.created_at).map(|age| age.as_secs()) {
+        Ok(0..=1) => Span::styled("◆", theme::bold_fg(theme::accent())),
+        Ok(2..=3) => Span::styled("◇", theme::fg(theme::muted())),
+        _ => Span::raw(" "),
     }
 }
 
@@ -1578,24 +1584,40 @@ mod tests {
     }
 
     #[test]
-    fn stale_stripe_marks_only_idle_stale_live_rows() {
-        // Fresh: blank gutter.
+    fn marker_fades_once_and_never_replays_for_history() {
         let mut conn = local_tcp(51234, "firefox");
-        assert_eq!(stale_stripe(&conn), Span::raw(" "));
+        let start = conn.created_at;
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(lifecycle_marker(&conn, start).content, "◆");
+        assert_eq!(lifecycle_marker(&conn, at(2)).content, "◇");
+        assert_eq!(lifecycle_marker(&conn, at(4)).content, " ");
+        assert_eq!(
+            lifecycle_marker(&conn, start - Duration::from_secs(1)).content,
+            " "
+        );
+        conn.is_historic = true;
+        assert_eq!(lifecycle_marker(&conn, start).content, " ");
+    }
+
+    #[test]
+    fn stale_stripe_marks_only_idle_stale_live_rows() {
+        let mut conn = local_tcp(51234, "firefox");
+        let now = conn.created_at + Duration::from_secs(300);
+        assert_eq!(lifecycle_marker(&conn, now), Span::raw(" "));
 
         // Stale and idle: the stripe in the countdown's own color.
         conn.last_activity = SystemTime::now() - std::time::Duration::from_secs(290);
-        let stripe = stale_stripe(&conn);
+        let stripe = lifecycle_marker(&conn, now);
         assert_eq!(stripe.content, STALE_STRIPE);
         let fade = stale_window(&conn).expect("inside the window");
         assert_eq!(stripe.style, theme::countdown_style(fade));
 
         // Traffic, then history, both blank the gutter again.
         conn.current_outgoing_rate_bps = 5.0;
-        assert_eq!(stale_stripe(&conn), Span::raw(" "));
+        assert_eq!(lifecycle_marker(&conn, now), Span::raw(" "));
         conn.current_outgoing_rate_bps = 0.0;
         conn.is_historic = true;
-        assert_eq!(stale_stripe(&conn), Span::raw(" "));
+        assert_eq!(lifecycle_marker(&conn, now), Span::raw(" "));
     }
 
     #[test]
