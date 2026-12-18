@@ -649,6 +649,10 @@ pub struct TlsInfo {
     pub version: Option<TlsVersion>,
     pub sni: Option<String>,
     pub alpn: Vec<String>,
+    /// ALPN selection from a ServerHello takes priority over client offers.
+    pub alpn_from_server: bool,
+    /// A ClientHello version supersedes an initial record-layer hint.
+    pub version_from_client: bool,
     pub cipher_suite: Option<u16>,
     /// Unencrypted TLS alert observed on this connection, if any.
     pub alert: Option<TlsAlert>,
@@ -1607,6 +1611,14 @@ impl CryptoFrameReassembler {
         }
         self.fragments.insert(merged_start, merged);
         Ok(())
+    }
+
+    /// Borrow the contiguous TCP prefix without copying it on every segment.
+    pub(crate) fn contiguous_prefix(&mut self) -> &[u8] {
+        match self.fragments.get_mut(&0) {
+            Some(bytes) => bytes.make_contiguous(),
+            None => &[],
+        }
     }
 
     /// Get all contiguous data from offset zero. Copy once when inspecting,

@@ -66,8 +66,8 @@ pub(super) fn analyze_https(payload: &[u8]) -> Option<HttpsInfo> {
     }
 
     // Calculate available data (handle fragmentation gracefully) and hand
-    // the handshake bytes to the shared parser. A handshake larger than one
-    // record is parsed from the prefix we have.
+    // the handshake bytes to the shared parser. A split hello can yield
+    // provisional metadata before ordered reassembly completes.
     let available_data = (payload.len() - 5).min(record_length);
     tls_common::parse_handshake(
         &payload[5..5 + available_data],
