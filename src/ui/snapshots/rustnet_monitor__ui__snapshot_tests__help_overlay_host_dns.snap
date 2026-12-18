@@ -9,9 +9,11 @@ expression: output
     │ These are passive observations; encrypted DNS and cached answers are not shown.        ▐ │    
     │                                                                                        ▐ │    
     │ ▎ DNS Actions                                                                          ▐ │    
-    │   w    Cycle observation window: 60s / 5m / 1h / since startup                         ▐ │    
-    │   o    Cycle question sort metric                                                      ▐ │    
-    │   Esc  Return to the source finding or Overview                                        ▐ │    
+    │   w      Cycle observation window: 60s / 5m / 1h / since startup                       ▐ │    
+    │   i      Toggle recent issue heatmap / resolver summary                                ▐ │    
+    │   ← / →  Select an older / newer minute in the heatmap                                 ▐ │    
+    │   o      Cycle question sort metric                                                    ▐ │    
+    │   Esc    Return to the source finding or Overview                                      ▐ │    
     │                                                                                        ▐ │    
     │ ▎ DNS Concepts                                                                         ▐ │    
     │   Window         Host uses 60s / 5m / 1h / startup; Overview uses 60s                  ▐ │    
@@ -23,11 +25,9 @@ expression: output
     │   NODATA         The name exists but has no answer of the requested type               ▐ │    
     │   Response time  Outgoing queries paired with replies by transaction ID                ▐ │    
     │   Timeout        An outgoing query had no matching reply within 10 seconds             ▐ │    
-    │                                                                                        ▐ │    
-    │ ▎ Global                                                                               ▐ │    
-    │   Tab, ]        Next tab                                                               ▐ │    
-    │   Shift+Tab, [  Previous tab                                                           ▐ │    
+    │                                                                                          │    
+    │ ▎ Global                                                                                 │    
+    │   Tab, ]        Next tab                                                                 │    
+    │   Shift+Tab, [  Previous tab                                                             │    
     │   1-5           Jump to Overview, Details, Activity, Graph, or Health & Host             │    
-    │   Alt+←, Alt+→  Back or forward through visited tabs                                     │    
-    │   x             Clear all connections (press twice)                                      │    
     ╰──────────────────────────────────────────────────────────────────────────────────────────╯

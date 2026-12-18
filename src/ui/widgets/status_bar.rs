@@ -295,10 +295,14 @@ fn view_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
             if scroll.can_scroll() {
                 hints.push(Hint::action("j/k", "scroll"));
             }
-            if ui_state.host_view != HostView::Sockets {
+            if ui_state.host_view == HostView::Dns && ui_state.dns_minute.is_some() {
+                hints.push(Hint::action("i", "summary"));
+                hints.push(Hint::action("←/→", "minute"));
+            } else if ui_state.host_view != HostView::Sockets {
                 hints.push(Hint::action("w", "window"));
             }
-            if ui_state.host_view == HostView::Dns {
+            if ui_state.host_view == HostView::Dns && ui_state.dns_minute.is_none() {
+                hints.push(Hint::action("i", "issues"));
                 hints.push(Hint::action("o", "sort"));
             }
             hints.push(Hint::action(
