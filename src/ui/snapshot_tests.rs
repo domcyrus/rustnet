@@ -683,6 +683,99 @@ fn render_overview(grouped: bool) -> String {
 }
 
 #[test]
+fn private_view_redacts_every_tab_and_blocks_hidden_actions() {
+    use crate::network::types::{AttributedHostname, AttributionSource};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    let app = test_app();
+    app.set_capture_error_for_test(Some("private-interface"));
+    let mut connections = sample_connections();
+    connections[0].attributed_hostname = Some(AttributedHostname {
+        name: "private.example".into(),
+        source: AttributionSource::CapturedDns,
+        observed_at: SystemTime::now(),
+    });
+    let mut state = UiState {
+        filter_query: "sensitive-filter".into(),
+        show_help: true,
+        ..Default::default()
+    };
+    let regions = ClickableRegions::default();
+    let press = |state: &mut UiState, code| {
+        let mut ctx = test_support::empty_ctx(&app, state, &regions);
+        ctx.connections = &connections;
+        dispatch_key(
+            ctx.ui_state.selected_tab,
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &mut ctx,
+        )
+        .unwrap()
+    };
+    press(&mut state, KeyCode::F(4));
+    let mut first = None;
+    for tab in 0..5 {
+        state.selected_tab = tab;
+        let text = render_app(&app, &mut state, &connections, None, 100, 12);
+        assert!(
+            text.contains("Private view") && text.contains("details hidden"),
+            "{text}"
+        );
+        for secret in [
+            "private-interface",
+            "sensitive-filter",
+            "private.example",
+            "firefox",
+            "140.82.121.4",
+            "192.168.1.10",
+        ] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert_eq!(first.get_or_insert_with(|| text.clone()), &text);
+        let aliases: Vec<_> = text
+            .lines()
+            .skip(2)
+            .take(2)
+            .map(|line| line.split_whitespace().nth(5).unwrap())
+            .collect();
+        assert_eq!(
+            aliases[0], aliases[1],
+            "same local IP should keep its alias"
+        );
+        for code in [
+            KeyCode::Char('c'),
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Char('1'),
+            KeyCode::Char('x'),
+        ] {
+            assert!(press(&mut state, code).is_empty());
+        }
+        assert_eq!(state.selected_tab, tab);
+        assert!(state.private_view.enabled);
+    }
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 3,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(
+        dispatch_mouse(
+            4,
+            click,
+            &mut test_support::empty_ctx(&app, &mut state, &regions)
+        )
+        .unwrap()
+        .is_empty()
+    );
+    render_app(&app, &mut state, &connections, None, 1, 1);
+    press(&mut state, KeyCode::F(4));
+    assert!(!state.private_view.enabled);
+    assert_eq!(state.filter_query, "sensitive-filter");
+}
+
+#[test]
 fn overview_live_connections() {
     insta::assert_snapshot!(render_overview(false));
 }

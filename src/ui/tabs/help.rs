@@ -207,6 +207,7 @@ const OVERVIEW_KEYS: &[HelpRow] = &[
     ("c", "Copy the selected remote address"),
     ("p", "Toggle service names and port numbers"),
     ("d", "Toggle hostnames and IP addresses"),
+    ("F4", "Toggle private connection view for sharing the TUI"),
     ("s, S", "Change sort column or direction"),
     ("a", "Toggle process grouping"),
     ("Space", "Expand or collapse the selected group"),
