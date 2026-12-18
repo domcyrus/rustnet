@@ -17,7 +17,7 @@ BuildRequires: cargo-packaging
 %else
 BuildRequires: cargo
 %endif
-BuildRequires: rust >= 1.88.0
+BuildRequires: rust >= 1.89.0
 BuildRequires: libpcap-devel
 %if 0%{?suse_version}
 BuildRequires: libelf-devel

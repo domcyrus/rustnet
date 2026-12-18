@@ -120,7 +120,7 @@ jobs:
         run: |
           # Each Ubuntu release ships a different set of versioned rustc/cargo
           # packages. We pin to the lowest version available on the target
-          # release that still satisfies our >= 1.88 floor (let-chains).
+          # release that still satisfies our >= 1.89 floor (libbpf dependencies).
           case "${{ matrix.ubuntu_release }}" in
             jammy) RUST_VERSION=1.89 ;;
             noble) RUST_VERSION=1.89 ;;

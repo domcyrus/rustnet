@@ -154,7 +154,7 @@ sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' /usr/bin/rustnet
 rustnet
 ```
 
-**重要：** 该 PPA 仅支持上述三个系列，因为构建需要 Rust 1.88+（项目中使用了 let-chains）。其他 Ubuntu 系列的仓库中没有足够新的 `rustc`。对于这些版本，请使用 GitHub releases 中的 [.deb 包](#debianubuntu-deb-packages)或[从源码构建](#building-from-source)。
+**重要：** 该 PPA 仅支持上述三个系列，因为构建需要 Rust 1.89+（libbpf 依赖的要求）。其他 Ubuntu 系列的仓库中没有足够新的 `rustc`。对于这些版本，请使用 GitHub releases 中的 [.deb 包](#debianubuntu-deb-packages)或[从源码构建](#building-from-source)。
 
 #### Debian/Ubuntu（.deb 包）<a id="debianubuntu-deb-packages"></a>
 
@@ -312,7 +312,7 @@ sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' /usr/bin/rustnet
 rustnet
 ```
 
-**重要：** 由于 Rust 1.88+ 的要求，COPR 仅支持 Fedora 43 及以上版本（包含 Rawhide）。CentOS 和 RHEL 的仓库中没有足够新的 Rust 编译器。对于这些发行版，请使用 GitHub releases 中的 [.rpm 包](#redhatfedoracentos-rpm-packages)或[从源码构建](#building-from-source)。
+**重要：** 由于 Rust 1.89+ 的要求，COPR 仅支持 Fedora 43 及以上版本（包含 Rawhide）。CentOS 和 RHEL 的仓库中没有足够新的 Rust 编译器。对于这些发行版，请使用 GitHub releases 中的 [.rpm 包](#redhatfedoracentos-rpm-packages)或[从源码构建](#building-from-source)。
 
 #### openSUSE Tumbleweed（OBS）<a id="opensuse-tumbleweed-obs"></a>
 
@@ -529,7 +529,7 @@ GNU/Linux 预编译程序可能需要 libpcap 和 libelf 运行库。Windows 抓
 
 ### 前置要求<a id="prerequisites"></a>
 
-- Rust 2024 edition 或更高版本（从 [rustup.rs](https://rustup.rs/) 安装）
+- Rust 1.89 或更高版本（从 [rustup.rs](https://rustup.rs/) 安装）
 - 平台特定依赖：
   - **Linux（Debian/Ubuntu）**：
     ```bash

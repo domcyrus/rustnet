@@ -154,7 +154,7 @@ sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' /usr/bin/rustnet
 rustnet
 ```
 
-**Important:** The PPA supports only the three series listed above because the build requires Rust 1.88+ (used for let-chains in the project). Other Ubuntu series don't ship a recent enough `rustc` in their repositories. For those, use the [.deb packages](#debianubuntu-deb-packages) from GitHub releases or [build from source](#building-from-source).
+**Important:** The PPA supports only the three series listed above because the libbpf dependencies require Rust 1.89+. Other Ubuntu series don't ship a recent enough `rustc` in their repositories. For those, use the [.deb packages](#debianubuntu-deb-packages) from GitHub releases or [build from source](#building-from-source).
 
 #### Debian/Ubuntu (.deb packages)
 
@@ -313,7 +313,7 @@ sudo setcap 'cap_net_raw,cap_bpf,cap_perfmon+eip' /usr/bin/rustnet
 rustnet
 ```
 
-**Important:** The COPR supports Fedora 43+ (including Rawhide) due to the Rust 1.88+ requirement. CentOS and RHEL don't have recent enough Rust compilers in their repositories. For those distributions, use the [.rpm packages](#redhatfedoracentos-rpm-packages) from GitHub releases or [build from source](#building-from-source).
+**Important:** The COPR supports Fedora 43+ (including Rawhide) due to the Rust 1.89+ requirement. CentOS and RHEL don't have recent enough Rust compilers in their repositories. For those distributions, use the [.rpm packages](#redhatfedoracentos-rpm-packages) from GitHub releases or [build from source](#building-from-source).
 
 #### openSUSE Tumbleweed (OBS)
 
@@ -530,7 +530,7 @@ To build the crate locally, install the [build prerequisites](#prerequisites) an
 
 ### Prerequisites
 
-- Rust 2024 edition or later (install from [rustup.rs](https://rustup.rs/))
+- Rust 1.89 or later (install from [rustup.rs](https://rustup.rs/))
 - Platform-specific dependencies:
   - **Linux (Debian/Ubuntu)**:
     ```bash

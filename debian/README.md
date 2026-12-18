@@ -14,7 +14,7 @@ The workflow builds and uploads source packages for these Ubuntu series:
 - Ubuntu 24.04 LTS (Noble Numbat)
 - Ubuntu 26.04 LTS (Resolute Raccoon)
 
-Each series ships versioned `rustc`/`cargo` packages satisfying the Rust 1.88 minimum required for the let-chains feature used by the project (see `rust-version` in `Cargo.toml`). The workflow pins the toolchain per series (Jammy: 1.89, Noble: 1.89, Resolute: 1.91).
+Each series ships versioned `rustc`/`cargo` packages satisfying the Rust 1.89 minimum required by the libbpf dependencies (see `rust-version` in `Cargo.toml`). The workflow pins the toolchain per series (Jammy: 1.89, Noble: 1.89, Resolute: 1.91).
 
 ## GitHub Secrets Setup
 

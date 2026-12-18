@@ -3,8 +3,8 @@ Section: net
 Priority: optional
 Maintainer: Marco Cadetg <domcyrus@example.com>
 Build-Depends: debhelper-compat (= 13),
-               cargo-1.88,
-               rustc-1.88,
+               cargo-1.89,
+               rustc-1.89,
                libpcap-dev,
                libelf-dev,
                zlib1g-dev,
