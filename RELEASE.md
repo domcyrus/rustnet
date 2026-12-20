@@ -237,6 +237,18 @@ Chocolatey, Scoop, and the AUR binary package pin checksums of the published
 files. Set `overwrite_assets=true` only when the existing files are known to be
 broken and the downstream packages will be updated afterwards.
 
+For signed Windows releases, the upload first checks that the ZIP and MSI
+which will remain on the release contain byte-identical executables for each
+architecture. A partial backfill may fail this check because signing again
+changes the executable bytes. If it fails, recover the original missing asset
+from the signing run's artifacts (retained for seven days), or package the
+missing asset using the existing verified signed executable without signing
+that executable again. Verify the signature, version, architecture and matching
+executable hash before manually uploading the missing asset without clobbering.
+Do not overwrite published Windows assets just to make the check pass; their
+checksums are pinned by WinGet, Chocolatey and Scoop. Do not run manual asset
+uploads concurrently with the release workflow.
+
 ## Release Checklist
 
 Before pushing the tag, ensure:

@@ -43,6 +43,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
   packages: write
@@ -142,11 +146,17 @@ jobs:
             fi
           fi
 
+      - name: Install MSI extraction tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y msitools
+
       - name: Upload build artifacts
         uses: ./.github/actions/upload-release-assets
         with:
           tag: ${{ env.RELEASE_TAG }}
           files: artifacts/build-*/rustnet-* artifacts/build-windows-msi/Rustnet_Windows_*.msi
+          validate-windows: 'true'
           overwrite: ${{ inputs.overwrite_assets }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
