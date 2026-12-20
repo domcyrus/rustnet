@@ -1,0 +1,253 @@
+name: Sign and package Windows
+
+on:
+  workflow_call:
+    inputs:
+      production:
+        required: true
+        type: boolean
+    secrets:
+      SIGNPATH_API_TOKEN:
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  # Select by name so a missing production setting can never select a test value.
+  POLICY: ${{ vars[inputs.production && 'SIGNPATH_RELEASE_SIGNING_POLICY_SLUG' || 'SIGNPATH_TEST_SIGNING_POLICY_SLUG'] }}
+  PIN: ${{ vars[inputs.production && 'SIGNPATH_RELEASE_CERT_THUMBPRINT' || 'SIGNPATH_TEST_CERT_THUMBPRINT'] }}
+
+jobs:
+  sign-exe:
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustnet-windows-x64-msvc
+          path: unsigned/x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustnet-windows-x86-msvc
+          path: unsigned/x86
+
+      - name: Check signing policy, release tag and executable metadata
+        id: check
+        shell: pwsh
+        run: |
+          $version = (Get-Item unsigned/x64/rustnet.exe).VersionInfo.ProductVersion
+          if ($version -notmatch '^(\d+\.\d+\.\d+)\.0$') { throw "Invalid PE version $version" }
+          $tag = "v$($Matches[1])"
+          if ($${{ inputs.production }}) {
+            if ($env:GITHUB_REPOSITORY -cne 'domcyrus/rustnet' -or $env:GITHUB_REF -cne "refs/tags/$tag") {
+              throw "Production signing requires the RustNet release tag $tag"
+            }
+            if ($env:POLICY -cne 'release-signing') { throw 'Expected release-signing policy' }
+          } elseif ($env:POLICY -cne 'test-signing') { throw 'Expected test-signing policy' }
+          if ($env:PIN -notmatch '^[0-9A-F]{40}$') { throw 'Missing or invalid certificate pin' }
+          foreach ($arch in 'x64', 'x86') {
+            $info = (Get-Item "unsigned/$arch/rustnet.exe").VersionInfo
+            if ($info.ProductName -cne 'RustNet' -or $info.ProductVersion -cne $version) {
+              throw "Incorrect $arch product name or version"
+            }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Bundle both executables
+        id: bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-exe-${{ github.run_attempt }}
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Sign both executables
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: windows-exe
+          github-artifact-id: ${{ steps.bundle.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.check.outputs.version }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+
+      - name: Verify both executables
+        shell: pwsh
+        run: |
+          ./.github/signpath/verify.ps1 -Paths 'signed/x64/rustnet.exe','signed/x86/rustnet.exe' -Thumbprint $env:PIN -Production $${{ inputs.production }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-exe
+          path: signed/
+          if-no-files-found: error
+          retention-days: 7
+
+  package-windows:
+    runs-on: windows-latest
+    needs: sign-exe
+    strategy:
+      matrix:
+        include:
+          - arch: 32-bit
+            dir: x86
+            target: i686-pc-windows-msvc
+          - arch: 64-bit
+            dir: x64
+            target: x86_64-pc-windows-msvc
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        shell: powershell
+        run: |
+          Write-Host "::group::WiX Toolset"
+          Invoke-WebRequest `
+            -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3112rtm/wix311-binaries.zip" `
+            -OutFile "$env:TEMP\wix-binaries.zip" -Verbose
+          # Verify the toolchain that builds the shipped MSI. Pinned by version +
+          # sha256; bump both together (Dependabot does not track this download).
+          $expected = "2c1888d5d1dba377fc7fa14444cf556963747ff9a0a289a3599cf09da03b9e2e"
+          $actual = (Get-FileHash "$env:TEMP\wix-binaries.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) {
+            throw "WiX zip checksum mismatch: expected $expected, got $actual"
+          }
+          Expand-Archive -LiteralPath "$env:TEMP\wix-binaries.zip" -DestinationPath "$env:TEMP\wix" -Verbose
+
+          # Add WiX to PATH for all subsequent steps
+          "$env:TEMP\wix" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          # Verify WiX installation
+          Write-Host "WiX tools installed:"
+          Get-ChildItem "$env:TEMP\wix\*.exe" | Select-Object Name
+          Write-Host "::endgroup::"
+
+      - name: Install Rust and tools
+        uses: dtolnay/rust-toolchain@stable # unpinned: maintained branch by Rust team member
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install packaging tools
+        shell: bash
+        run: |
+          cargo install cargo-wix
+          cargo wix --version
+
+      - name: Download verified executables
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-exe
+          path: signed
+
+      - name: Create signed binary ZIP
+        id: archive
+        uses: ./.github/actions/package-archive
+        with:
+          binary: signed/${{ matrix.dir }}/rustnet.exe
+          target: ${{ matrix.target }}
+          version: ${{ needs.sign-exe.outputs.tag }}
+          format: zip
+
+      - name: Package the same executable in the MSI
+        shell: pwsh
+        run: |
+          $dest = 'target/${{ matrix.target }}/release'
+          New-Item -ItemType Directory -Path $dest -Force
+          Copy-Item 'signed/${{ matrix.dir }}/rustnet.exe' $dest
+
+          # Setup WiX configuration (cargo-wix expects main.wxs in wix/ directory)
+          Write-Host "Setting up WiX configuration..."
+          New-Item -ItemType Directory -Path "wix" -Force
+          Copy-Item -Path "resources\packaging\windows\wix\main.wxs" -Destination "wix\main.wxs" -Force
+          Write-Host "WiX configuration copied"
+
+          # Verify candle.exe and light.exe are in PATH
+          Write-Host "Checking WiX tools..."
+          Get-Command candle.exe -ErrorAction SilentlyContinue | Select-Object Source
+          Get-Command light.exe -ErrorAction SilentlyContinue | Select-Object Source
+
+          # Create MSI package. `-p rustnet-monitor` is required since the
+          # workspace split: cargo-wix refuses to guess the package in a
+          # workspace ("Workspace detected. Please pass a package name.").
+          Write-Host "Creating MSI package..."
+          cargo wix -p rustnet-monitor --no-build --nocapture --target ${{ matrix.target }}
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item 'target/wix/*.msi' 'Rustnet_Windows_${{ matrix.arch }}.msi'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: build-${{ matrix.target }}
+          path: ${{ steps.archive.outputs.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-${{ matrix.arch }}
+          path: Rustnet_Windows_${{ matrix.arch }}.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-msi:
+    runs-on: windows-latest
+    needs: package-windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: unsigned
+
+      - name: Bundle both installers
+        id: bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-msi-${{ github.run_attempt }}
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Sign both installers
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.POLICY }}
+          artifact-configuration-slug: windows-msi
+          github-artifact-id: ${{ steps.bundle.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+
+      - name: Verify both installers
+        shell: pwsh
+        run: |
+          ./.github/signpath/verify.ps1 -Paths 'signed/Rustnet_Windows_64-bit.msi','signed/Rustnet_Windows_32-bit.msi' -Thumbprint $env:PIN -Production $${{ inputs.production }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: build-windows-msi
+          path: signed/Rustnet_Windows_*.msi
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,13 @@
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="x64/rustnet.exe" product-name="RustNet" product-version="${version}" original-filename="rustnet.exe">
+      <authenticode-sign />
+    </pe-file>
+    <pe-file path="x86/rustnet.exe" product-name="RustNet" product-version="${version}" original-filename="rustnet.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

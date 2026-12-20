@@ -125,6 +125,7 @@ clap_complete = "4.6"
 clap_mangen = "0.3"
 
 [target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3.6"
 http_req = "0.14"
 # The pinned Npcap SDK contains only unencrypted Stored/Deflate entries.
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }

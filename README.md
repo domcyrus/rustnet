@@ -57,7 +57,7 @@ Windows also requires [Npcap](https://npcap.com) (default settings are supported
 
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
-This policy covers Windows executables built from the RustNet repository. [Marco Cadetg (@domcyrus)](https://github.com/domcyrus) is the sole committer, reviewer, and signing approver. Each production signing request requires his manual approval in SignPath.
+This policy covers Windows executables and MSI installers built from the RustNet repository. [Marco Cadetg (@domcyrus)](https://github.com/domcyrus) is the sole committer, reviewer, and signing approver. Each production signing request requires his manual approval in SignPath.
 
 **Privacy policy.** RustNet processes captured traffic locally and has no telemetry. Reverse DNS is enabled by default and can send observed IP addresses to your configured DNS resolver, whose privacy policy applies to those queries. Use `--no-resolve-dns` to disable them. See [Network Communication](SECURITY.md#no-external-communication).
 

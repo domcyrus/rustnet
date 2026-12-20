@@ -18,6 +18,10 @@ inputs:
     description: 'Replace assets that already exist on the release'
     required: false
     default: 'false'
+  validate-windows:
+    description: 'Validate the effective signed Windows ZIP/MSI pairs before any upload (requires msiextract)'
+    required: false
+    default: 'false'
   token:
     description: 'GitHub token with contents: write'
     required: true
@@ -32,14 +36,5 @@ runs:
         TAG: ${{ inputs.tag }}
         FILES: ${{ inputs.files }}
         OVERWRITE: ${{ inputs.overwrite }}
-      run: |
-        existing="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-        # shellcheck disable=SC2086
-        for file in $FILES; do
-          name="$(basename "$file")"
-          if [ "$OVERWRITE" != "true" ] && grep -qxF -- "$name" <<< "$existing"; then
-            echo "Skipping $name: already on release $TAG (set overwrite_assets to replace it)"
-            continue
-          fi
-          gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY" --clobber
-        done
+        VALIDATE_WINDOWS: ${{ inputs.validate-windows }}
+      run: bash "$GITHUB_ACTION_PATH/upload.sh"

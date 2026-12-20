@@ -1,0 +1,33 @@
+name: Release asset validation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/actions/upload-release-assets/**'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-asset-validation.yml'
+  pull_request:
+    paths:
+      - '.github/actions/upload-release-assets/**'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-asset-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install MSI fixture and extraction tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wixl msitools
+      - name: Test Windows release backfills
+        run: python3 .github/actions/upload-release-assets/test-upload.py -v
