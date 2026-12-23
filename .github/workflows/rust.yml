@@ -43,6 +43,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Setup Linux dependencies
+      uses: ./.github/actions/setup-linux-deps
+    - name: Check workspace at the minimum supported Rust version
+      run: |
+        version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')
+        rustup toolchain install "$version" --profile minimal
+        cargo "+$version" check --locked --workspace --all-targets --all-features
+
   parser-32bit:
     runs-on: ubuntu-latest
     timeout-minutes: 20
