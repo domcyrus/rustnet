@@ -192,6 +192,8 @@ rustnet --headless --filter 'process:curl app:https'
 终态记录也不例外，因此目录服务不会延迟关闭。后续快照可用解析出的名称替换这些 ID。
 查询队列和账户缓存均有容量上限。
 
+开发版在两种格式的完整模式中为每条连接增加 `security` 对象。`findings` 包含检测项 ID，不受摘要样本数限制。可选的 `tls` 通过 `version_from_server` 和 `group_from_server` 区分客户端提议与服务器选择。可选的 `ssh` 包含 `negotiated` 和 `kex_kind`。列表为空并不能证明安全。DNS 查询和解密的 QUIC 客户端 Initial（包括分片的 ClientHello）可以确定 UDP 方向。
+
 无界面模式的参数如下：
 
 - **`--headless`**：不设置终端，并确保 stdout 仅包含机器可读记录。诊断信息会写入 stderr 或已配置的日志文件。
@@ -211,9 +213,13 @@ EOF 或读取失败会请求正常关闭并输出终态记录。`--include-histo
 
 完整元数据和抓包统计支持 `jsonl`、`json` 与 `jsonl-delta`。增量记录替换完整
 连接对象，包括延迟元数据和变化的生命周期倒计时。未变化的历史连接在现有缓存
-限制内复用编码 JSON。在 Linux 上，后续 procfs 访问被拒绝时，可复用启动时记录的
-可执行文件路径。复用前必须核验 PID、进程启动时间和套接字身份；无法验证或已变化
-的身份不会采用。
+限制内复用编码 JSON。
+
+在 Linux 上，挂载 eBPF 程序之前打开的套接字仍可能匹配为 `procfs-exact`。
+如果降权后无法读取可执行文件路径，对于 `procfs-exact` 或 `startup-snapshot` 匹配，
+RustNet 会核对 PID、进程名和启动时间，并通过 eBPF 的 task-file 迭代器重新检查该套接字的所有持有者。
+只有原进程仍独占该套接字，且自 RustNet 启动以来未通过 `exec()` 切换程序（包括同名程序），
+才会复用启动时记录的路径。无法验证时，即使已知 PID，`process.executable` 也会保持为 null。
 
 #### Schema 约定
 

@@ -292,7 +292,7 @@ The same backend publishes a socket snapshot every 5 seconds for the Host tab. T
 **eBPF Mode (Default on Linux):**
 - Uses kernel eBPF programs attached to socket syscalls
 - Captures socket creation events with process context
-- On Linux 5.11+, runs a one-shot task-file iterator after attaching the live probes to capture owners of sockets that predate RustNet, including other users' sockets in file-capability mode
+- On Linux 5.11+, runs a task-file iterator after attaching the live probes to capture owners of sockets that predate RustNet, including other users' sockets in file-capability mode
 - Provides lower overhead than procfs scanning
 - Records the group leader's TGID, the acting TID, credentials, and process name
 - Since v1.7.0, also snapshots the executable and immediate parent (PID, name, executable, and birth time) at socket observation, retaining them after exit or exec. Procfs extends the parent chain only while task birth times still match.
@@ -304,6 +304,7 @@ The same backend publishes a socket snapshot every 5 seconds for the Host tab. T
   - Note: CAP_NET_ADMIN is NOT required (uses read-only, non-promiscuous packet capture)
 
 **Fallback Behavior:**
+- Reusing an unreadable startup path requires a fresh task-file scan per lookup to check the socket inode, TGID, start time and exec generation. The kernel walks the full descriptor table but returns only holders of that inode. RustNet serializes filter changes and scans on the same iterator link so a second owner cannot be hidden by another lookup. Procfs results bypass the event cache. Exact UDP paths also require a unique current tuple in the UDP table.
 - If the task-file iterator is unavailable, keeps the live eBPF tracker and uses the procfs startup inventory
 - If the live eBPF tracker fails to load, automatically falls back to procfs mode
 - TUI Statistics panel shows active detection method

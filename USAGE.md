@@ -197,6 +197,8 @@ capacity-limited lookups use numeric IDs, including in terminal records, so
 directory services cannot delay shutdown. Later snapshots can replace those IDs
 with resolved names. The lookup queue and account cache are bounded.
 
+Development builds add a per-connection `security` object to full details in both schemas. `findings` contains detector IDs without the summary's sample limit. Optional `tls` metadata distinguishes offers from server selections with `version_from_server` and `group_from_server`. Optional `ssh` includes `negotiated` and `kex_kind`. An empty list cannot establish safety. UDP direction can be inferred from DNS queries and decrypted QUIC client Initials, including fragmented ClientHellos.
+
 The headless controls are:
 
 - **`--headless`**: disables terminal setup and reserves stdout for machine-readable records only. Diagnostics go to stderr or configured log files.
@@ -218,9 +220,16 @@ retention limits. Both flags require `--headless`.
 Full metadata and capture accounting work with `jsonl`, `json`, and `jsonl-delta`.
 Deltas replace complete connection records, including late metadata and changing
 lifecycle countdowns. Unchanged historic records reuse encoded JSON within the
-existing cache limits. Linux process details retain executable paths observed at
-startup when later procfs access is denied. Reuse requires matching PID, process start time, and
-socket identity; unverifiable or changed identities stay unresolved.
+existing cache limits.
+
+On Linux, sockets opened before eBPF attaches can still produce a `procfs-exact`
+match. If RustNet can no longer read the executable after dropping privileges,
+it can reuse the startup path for an exact match or a `startup-snapshot` match.
+RustNet checks the PID, process name and start time. A fresh eBPF task-file scan
+checks every holder of that socket. The original process must still own it
+exclusively and must not have called `exec()` since startup, even if the new
+program has the same name. If verification fails or is unavailable,
+`process.executable` stays null even when a PID is known.
 
 #### Schema contract
 

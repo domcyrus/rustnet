@@ -440,18 +440,27 @@ pub fn evaluate_extended_findings(
             &mut loss_flows,
             &mut low_mss_flows,
         );
-        let tls_info = conn
-            .dpi_info
-            .as_ref()
-            .and_then(|d| d.application.tls_info());
-        let quic_obsolete = match conn.dpi_info.as_ref().map(|d| &d.application) {
-            Some(ApplicationProtocol::Quic(q)) if q.is_obsolete_draft() => {
-                q.version_string.as_deref()
-            }
-            _ => None,
-        };
-        if tls_info.is_some() || quic_obsolete.is_some() {
-            inspect_tls(conn, tls_info, quic_obsolete, &mut tls, &mut tls_counts);
+        inspect_tls(conn, Some(&mut tls), &mut tls_counts, |_| {});
+        if let Some((_, detail)) = cleartext_finding(conn) {
+            cleartext.record_connection(FindingSeverity::Warning, conn, || {
+                if let Some(ApplicationProtocol::Http(h)) =
+                    conn.dpi_info.as_ref().map(|d| &d.application)
+                {
+                    let mut kinds = Vec::new();
+                    if h.has_basic_auth {
+                        kinds.push("Basic");
+                    }
+                    if h.has_bearer_auth {
+                        kinds.push("Bearer");
+                    }
+                    if h.has_proxy_auth {
+                        kinds.push("Proxy-Authorization");
+                    }
+                    format!("HTTP {} authorization over plaintext", kinds.join(" / "))
+                } else {
+                    detail.to_owned()
+                }
+            });
         }
         let Some(app) = conn.dpi_info.as_ref().map(|d| &d.application) else {
             continue;
@@ -473,21 +482,6 @@ pub fn evaluate_extended_findings(
                         }
                         (Some(m), None) => format!("HTTP {code} ({m})"),
                         _ => format!("HTTP {code}"),
-                    });
-                }
-                if h.has_basic_auth || h.has_bearer_auth || h.has_proxy_auth {
-                    cleartext.record_connection(FindingSeverity::Warning, conn, || {
-                        let mut kinds = Vec::new();
-                        if h.has_basic_auth {
-                            kinds.push("Basic");
-                        }
-                        if h.has_bearer_auth {
-                            kinds.push("Bearer");
-                        }
-                        if h.has_proxy_auth {
-                            kinds.push("Proxy-Authorization");
-                        }
-                        format!("HTTP {} authorization over plaintext", kinds.join(" / "))
                     });
                 }
             }
@@ -535,81 +529,8 @@ pub fn evaluate_extended_findings(
                     });
                 }
             }
-            ApplicationProtocol::Ftp(f)
-                if f.username.is_some() || f.command.as_deref() == Some("PASS") =>
-            {
-                cleartext.record_connection(
-                    FindingSeverity::Warning,
-                    conn,
-                    || "FTP cleartext login sequence",
-                );
-            }
-            ApplicationProtocol::Snmp(s) => match s.version {
-                SnmpVersion::V1 | SnmpVersion::V2c => {
-                    cleartext.record_connection(
-                        FindingSeverity::Warning,
-                        conn,
-                        || "SNMP v1/v2c plaintext community protocol",
-                    );
-                }
-                SnmpVersion::V3 => match s.v3_security_level {
-                    Some(SnmpV3SecurityLevel::AuthNoPriv) => {
-                        cleartext.record_connection(
-                            FindingSeverity::Warning,
-                            conn,
-                            || "SNMPv3 unencrypted (authNoPriv)",
-                        );
-                    }
-                    Some(SnmpV3SecurityLevel::NoAuthNoPriv) if !s.v3_discovery => {
-                        cleartext.record_connection(
-                            FindingSeverity::Warning,
-                            conn,
-                            || "SNMPv3 unencrypted (noAuthNoPriv)",
-                        );
-                    }
-                    _ => {}
-                },
-            },
-            ApplicationProtocol::Redis(r) if r.has_cleartext_auth => {
-                cleartext.record_connection(
-                    FindingSeverity::Warning,
-                    conn,
-                    || "Redis AUTH over plaintext",
-                );
-            }
-            ApplicationProtocol::Mqtt(m) if m.has_credentials => {
-                cleartext.record_connection(
-                    FindingSeverity::Warning,
-                    conn,
-                    || "MQTT CONNECT with plaintext credentials",
-                );
-            }
-            ApplicationProtocol::MySql(m)
-                if !is_loopback_conn(conn)
-                    && m.tls_supported == Some(false)
-                    && m.tls_info.is_none() =>
-            {
-                cleartext.record_connection(
-                    FindingSeverity::Warning,
-                    conn,
-                    || "MySQL server does not advertise TLS",
-                );
-            }
-            ApplicationProtocol::PostgreSql(p)
-                if !is_loopback_conn(conn)
-                    && p.protocol_minor.is_some()
-                    && p.tls_info.is_none() =>
-            {
-                cleartext.record_connection(FindingSeverity::Warning, conn, || {
-                    if p.tls_requested || p.gss_encryption_requested {
-                        "PostgreSQL plaintext startup after rejected TLS/GSSAPI upgrade"
-                    } else {
-                        "PostgreSQL plaintext startup without TLS/GSSAPI"
-                    }
-                });
-            }
             ApplicationProtocol::Ssh(s) => {
-                inspect_ssh(conn, s, &mut ssh_sec, &mut ssh_counts);
+                inspect_ssh(conn, s, Some(&mut ssh_sec), &mut ssh_counts, |_| {});
             }
             _ => {}
         }
@@ -700,6 +621,85 @@ fn is_loopback_conn(conn: &Connection) -> bool {
     conn.local_addr.ip().is_loopback() && conn.remote_addr.ip().is_loopback()
 }
 
+fn cleartext_finding(conn: &Connection) -> Option<(&'static str, &'static str)> {
+    let (id, detail) = match &conn.dpi_info.as_ref()?.application {
+        ApplicationProtocol::Http(h)
+            if h.has_basic_auth || h.has_bearer_auth || h.has_proxy_auth =>
+        {
+            ("http_cleartext_auth", "HTTP authorization over plaintext")
+        }
+        ApplicationProtocol::Ftp(f)
+            if f.username.is_some() || f.command.as_deref() == Some("PASS") =>
+        {
+            ("ftp_cleartext_login", "FTP cleartext login sequence")
+        }
+        ApplicationProtocol::Snmp(s) => match s.version {
+            SnmpVersion::V1 | SnmpVersion::V2c => {
+                ("snmp_community", "SNMP v1/v2c plaintext community protocol")
+            }
+            SnmpVersion::V3 => match s.v3_security_level {
+                Some(SnmpV3SecurityLevel::AuthNoPriv) => {
+                    ("snmp_auth_no_priv", "SNMPv3 unencrypted (authNoPriv)")
+                }
+                Some(SnmpV3SecurityLevel::NoAuthNoPriv) if !s.v3_discovery => {
+                    ("snmp_no_auth_no_priv", "SNMPv3 unencrypted (noAuthNoPriv)")
+                }
+                _ => return None,
+            },
+        },
+        ApplicationProtocol::Redis(r) if r.has_cleartext_auth => {
+            ("redis_cleartext_auth", "Redis AUTH over plaintext")
+        }
+        ApplicationProtocol::Mqtt(m) if m.has_credentials => (
+            "mqtt_cleartext_credentials",
+            "MQTT CONNECT with plaintext credentials",
+        ),
+        ApplicationProtocol::MySql(m)
+            if !is_loopback_conn(conn)
+                && m.tls_supported == Some(false)
+                && m.tls_info.is_none() =>
+        {
+            ("mysql_no_tls", "MySQL server does not advertise TLS")
+        }
+        ApplicationProtocol::PostgreSql(p)
+            if !is_loopback_conn(conn) && p.protocol_minor.is_some() && p.tls_info.is_none() =>
+        {
+            if p.tls_requested || p.gss_encryption_requested {
+                (
+                    "postgresql_upgrade_rejected",
+                    "PostgreSQL plaintext startup after rejected TLS/GSSAPI upgrade",
+                )
+            } else {
+                (
+                    "postgresql_plaintext",
+                    "PostgreSQL plaintext startup without TLS/GSSAPI",
+                )
+            }
+        }
+        _ => return None,
+    };
+    Some((id, detail))
+}
+
+/// Stable, payload-free codes for one flow, independent of the report's example limit.
+pub fn security_finding_ids(conn: &Connection) -> Vec<&'static str> {
+    let mut ids = Vec::new();
+    if let Some((id, _)) = cleartext_finding(conn) {
+        ids.push(id);
+    }
+    inspect_tls(conn, None, &mut TlsFindingCounts::default(), |id| {
+        ids.push(id)
+    });
+    if let Some(ApplicationProtocol::Ssh(ssh)) = conn.dpi_info.as_ref().map(|d| &d.application) {
+        inspect_ssh(conn, ssh, None, &mut SshFindingCounts::default(), |id| {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        });
+    }
+    ids
+}
+
 #[derive(Default)]
 struct SshFindingCounts {
     ssh1: usize,
@@ -707,111 +707,100 @@ struct SshFindingCounts {
     terrapin: usize,
 }
 
+fn distinct_pair<'a>(
+    first: &'a Option<String>,
+    second: &'a Option<String>,
+) -> impl Iterator<Item = &'a str> {
+    first
+        .iter()
+        .chain(second.iter().filter(move |_| second != first))
+        .map(String::as_str)
+}
+
 fn inspect_ssh(
     conn: &Connection,
     ssh: &SshInfo,
-    acc: &mut FindingAcc,
+    acc: Option<&mut FindingAcc>,
     counts: &mut SshFindingCounts,
+    mut flag: impl FnMut(&'static str),
 ) {
     let mut sev = FindingSeverity::Muted;
-    let mut reasons: Vec<String> = Vec::new();
+    let mut reasons = Vec::new();
+    let describe = acc
+        .as_ref()
+        .is_some_and(|a| a.observations.len() < MAX_OBSERVATIONS);
 
     if ssh.version == Some(SshVersion::V1) {
         counts.ssh1 += 1;
+        flag("ssh_1");
         sev.escalate(FindingSeverity::Error);
-        reasons.push("SSH-1 broken legacy protocol".to_string());
+        if describe {
+            reasons.push("SSH-1 broken legacy protocol".to_string());
+        }
     }
 
     if let Some(neg) = &ssh.negotiated {
         let mut had_weak_algo = false;
+        let mut algorithm =
+            |name: &str, label: &str, grade: CryptoGrade, reason: Option<&str>, weak, broken| {
+                let severity = match grade {
+                    CryptoGrade::Broken => {
+                        flag(broken);
+                        FindingSeverity::Error
+                    }
+                    CryptoGrade::Weak => {
+                        flag(weak);
+                        FindingSeverity::Warning
+                    }
+                    _ => return,
+                };
+                had_weak_algo = true;
+                sev.escalate(severity);
+                if describe {
+                    let level = if grade == CryptoGrade::Broken {
+                        "broken"
+                    } else {
+                        "weak"
+                    };
+                    let suffix = reason.map(|r| format!(" ({r})")).unwrap_or_default();
+                    reasons.push(format!("{level} {label} {name}{suffix}"));
+                }
+            };
 
         if let Some(kex) = &neg.kex {
             let (kind, reason) = classify_ssh_kex(kex);
-            match kind {
-                SshKexKind::Broken => {
-                    had_weak_algo = true;
-                    sev.escalate(FindingSeverity::Error);
-                    let suffix = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-                    reasons.push(format!("broken KEX {kex}{suffix}"));
-                }
-                SshKexKind::Weak => {
-                    had_weak_algo = true;
-                    sev.escalate(FindingSeverity::Warning);
-                    let suffix = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-                    reasons.push(format!("weak KEX {kex}{suffix}"));
-                }
-                _ => {}
-            }
+            let grade = match kind {
+                SshKexKind::Broken => CryptoGrade::Broken,
+                SshKexKind::Weak => CryptoGrade::Weak,
+                _ => CryptoGrade::Unknown,
+            };
+            algorithm(kex, "KEX", grade, reason, "ssh_weak_kex", "ssh_broken_kex");
         }
-
         if let Some(host_key) = &neg.host_key {
             let (grade, reason) = classify_ssh_host_key(host_key);
-            if matches!(grade, CryptoGrade::Broken | CryptoGrade::Weak) {
-                had_weak_algo = true;
-                sev.escalate(FindingSeverity::observed(
-                    grade == CryptoGrade::Broken,
-                    true,
-                ));
-                let label = if grade == CryptoGrade::Broken {
-                    "broken host key"
-                } else {
-                    "weak host key"
-                };
-                let suffix = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-                reasons.push(format!("{label} {host_key}{suffix}"));
-            }
+            algorithm(
+                host_key,
+                "host key",
+                grade,
+                reason,
+                "ssh_weak_host_key",
+                "ssh_broken_host_key",
+            );
         }
-
-        let mut seen_ciphers = Vec::new();
-        for cipher in [neg.cipher_c2s.as_deref(), neg.cipher_s2c.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            if seen_ciphers.contains(&cipher) {
-                continue;
-            }
-            seen_ciphers.push(cipher);
+        for cipher in distinct_pair(&neg.cipher_c2s, &neg.cipher_s2c) {
             let (grade, _, _, reason) = classify_ssh_cipher(cipher);
-            if matches!(grade, CryptoGrade::Broken | CryptoGrade::Weak) {
-                had_weak_algo = true;
-                sev.escalate(FindingSeverity::observed(
-                    grade == CryptoGrade::Broken,
-                    true,
-                ));
-                let label = if grade == CryptoGrade::Broken {
-                    "broken cipher"
-                } else {
-                    "weak cipher"
-                };
-                let suffix = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-                reasons.push(format!("{label} {cipher}{suffix}"));
-            }
+            algorithm(
+                cipher,
+                "cipher",
+                grade,
+                reason,
+                "ssh_weak_cipher",
+                "ssh_broken_cipher",
+            );
         }
-
-        let mut seen_macs = Vec::new();
-        for mac in [neg.mac_c2s.as_deref(), neg.mac_s2c.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            if seen_macs.contains(&mac) {
-                continue;
-            }
-            seen_macs.push(mac);
+        for mac in distinct_pair(&neg.mac_c2s, &neg.mac_s2c) {
             let (grade, _, reason) = classify_ssh_mac(mac);
-            if matches!(grade, CryptoGrade::Broken | CryptoGrade::Weak) {
-                had_weak_algo = true;
-                sev.escalate(FindingSeverity::observed(
-                    grade == CryptoGrade::Broken,
-                    true,
-                ));
-                let label = if grade == CryptoGrade::Broken {
-                    "broken MAC"
-                } else {
-                    "weak MAC"
-                };
-                let suffix = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-                reasons.push(format!("{label} {mac}{suffix}"));
-            }
+            algorithm(mac, "MAC", grade, reason, "ssh_weak_mac", "ssh_broken_mac");
         }
 
         if had_weak_algo {
@@ -820,12 +809,17 @@ fn inspect_ssh(
 
         if is_ssh_terrapin_vulnerable(neg) {
             counts.terrapin += 1;
+            flag("ssh_terrapin");
             sev.escalate(FindingSeverity::Warning);
-            reasons.push("Potential Terrapin exposure inferred from KEXINIT (CVE-2023-48795: missing kex-strict)".to_string());
+            if describe {
+                reasons.push("Potential Terrapin exposure inferred from KEXINIT (CVE-2023-48795: missing kex-strict)".to_string());
+            }
         }
     }
 
-    if sev.is_attention() {
+    if let Some(acc) = acc
+        && sev.is_attention()
+    {
         acc.record_connection(sev, conn, || reasons.join(" · "));
     }
 }
@@ -923,11 +917,21 @@ struct TlsFindingCounts {
 
 fn inspect_tls(
     conn: &Connection,
-    tls: Option<&TlsInfo>,
-    quic_obsolete_draft: Option<&str>,
-    acc: &mut FindingAcc,
+    acc: Option<&mut FindingAcc>,
     counts: &mut TlsFindingCounts,
+    mut flag: impl FnMut(&'static str),
 ) {
+    let tls = conn
+        .dpi_info
+        .as_ref()
+        .and_then(|d| d.application.tls_info());
+    let quic_obsolete_draft = match conn.dpi_info.as_ref().map(|d| &d.application) {
+        Some(ApplicationProtocol::Quic(q)) if q.is_obsolete_draft() => q.version_string.as_deref(),
+        _ => None,
+    };
+    if tls.is_none() && quic_obsolete_draft.is_none() {
+        return;
+    }
     let mut sev = FindingSeverity::Muted;
 
     let alert = tls.and_then(|t| t.alert).filter(|a| a.description != 0);
@@ -951,6 +955,7 @@ fn inspect_tls(
         .and_then(TlsInfo::key_exchange_info);
 
     if let Some(alert) = alert {
+        flag("tls_alert");
         counts.alerts += 1;
         sev.escalate(FindingSeverity::observed(
             alert.level == TlsAlertLevel::Fatal,
@@ -958,6 +963,7 @@ fn inspect_tls(
         ));
     }
     if let Some(version) = legacy_version {
+        flag("tls_deprecated_version");
         counts.legacy += 1;
         sev.escalate(FindingSeverity::observed(
             version == TlsVersion::Ssl30,
@@ -965,6 +971,11 @@ fn inspect_tls(
         ));
     }
     if let Some(c) = cipher {
+        flag(if c.grade == CryptoGrade::Broken {
+            "tls_broken_cipher"
+        } else {
+            "tls_weak_cipher"
+        });
         counts.weak_ciphers += 1;
         sev.escalate(FindingSeverity::observed(
             c.grade == CryptoGrade::Broken,
@@ -972,15 +983,34 @@ fn inspect_tls(
         ));
     }
     if downgrade || compression || missing_ems || weak_kex.is_some() {
+        if downgrade {
+            flag("tls_downgrade");
+        }
+        if compression {
+            flag("tls_compression");
+        }
+        if missing_ems {
+            flag("tls_missing_ems");
+        }
+        if let Some(group) = weak_kex {
+            flag(if group.kind == NamedGroupKind::ObsoletePqDraft {
+                "tls_obsolete_pq_draft"
+            } else {
+                "tls_legacy_group"
+            });
+        }
         counts.hardening += 1;
         sev.escalate(FindingSeverity::observed(downgrade || compression, true));
     }
     if quic_obsolete_draft.is_some() {
+        flag("quic_obsolete_draft");
         counts.quic_drafts += 1;
         sev.escalate(FindingSeverity::Warning);
     }
 
-    if sev.is_attention() {
+    if let Some(acc) = acc
+        && sev.is_attention()
+    {
         acc.record_connection(sev, conn, || {
             let mut reasons = Vec::new();
             if let Some(alert) = alert {
@@ -1682,6 +1712,15 @@ mod tests {
             }),
         });
 
+        assert!(security_finding_ids(&rc4).contains(&"tls_broken_cipher"));
+        assert!(security_finding_ids(&weak_tls12).contains(&"tls_missing_ems"));
+        assert!(security_finding_ids(&downgraded).contains(&"tls_downgrade"));
+        assert!(security_finding_ids(&downgraded).contains(&"tls_compression"));
+        assert!(security_finding_ids(&obsolete_pq).contains(&"tls_obsolete_pq_draft"));
+        assert!(security_finding_ids(&modern_pq).is_empty());
+        assert!(security_finding_ids(&modern_classical).is_empty());
+        assert_eq!(security_finding_ids(&quic_draft), ["quic_obsolete_draft"]);
+        assert_eq!(security_finding_ids(&ssh1), ["ssh_1"]);
         let conns = vec![
             rc4,
             weak_tls12,
@@ -1957,6 +1996,20 @@ mod tests {
             }),
         });
 
+        assert_eq!(
+            security_finding_ids(&ssh_broken),
+            ["ssh_broken_kex", "ssh_broken_host_key", "ssh_terrapin"]
+        );
+        assert!(security_finding_ids(&ssh_half).is_empty());
+        assert!(security_finding_ids(&ssh_modern).is_empty());
+        assert_eq!(security_finding_ids(&redis), ["redis_cleartext_auth"]);
+        assert_eq!(security_finding_ids(&mqtt), ["mqtt_cleartext_credentials"]);
+        assert_eq!(security_finding_ids(&mysql_no_tls), ["mysql_no_tls"]);
+        assert_eq!(security_finding_ids(&pg_plain), ["postgresql_plaintext"]);
+        assert_eq!(
+            security_finding_ids(&pg_rejected_upgrade),
+            ["postgresql_upgrade_rejected"]
+        );
         let conns = vec![
             ssh_broken,
             ssh_modern,

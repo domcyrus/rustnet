@@ -52,9 +52,10 @@ resolved.
 wildcard/listener guess is never mistaken for a proven 4-tuple hit; use
 `quality.is_exact()` to tell them apart. Linux resolves PPID from procfs for
 both socket-table and eBPF matches. The eBPF backends also fill in the
-effective UID/GID. The executable path is resolved once from
-`/proc/<tgid>/exe`; an unreadable link yields `executable: None` and never
-fails the attribution.
+effective UID/GID. For procfs matches, an unreadable `/proc/<tgid>/exe`
+yields `executable: None` unless a fresh eBPF task-file scan confirms that the
+startup socket still belongs to the same process and exec generation. A missing
+path never fails the attribution.
 
 Every platform also resolves up to four parent processes, ordered from the
 oldest retained ancestor to the direct parent. Each entry includes its PID,
@@ -85,7 +86,7 @@ flag. The macOS and FreeBSD fallbacks use it to terminate and reap an in-flight
 
 All Linux BPF objects use CO-RE for safe kernel field access and therefore
 require usable target BTF. A compatible target-BTF kernel tries fentry/fexit
-first and legacy kprobes second. On Linux 5.11 and newer, a separate one-shot
+first and legacy kprobes second. On Linux 5.11 and newer, a separate read-only
 task-file iterator captures socket owners that predate the live probes. Its
 failure leaves the selected live tracker running and falls back to the procfs
 startup inventory. A kernel without usable target BTF falls directly to procfs
@@ -97,7 +98,8 @@ The ignored root test covers outbound TCP, accepted TCP, connected UDP, and
 unconnected UDP for IPv4 and IPv6. It also verifies TGID/TID, UID/GID, `comm`,
 monotonic timestamps, match quality, `/proc/<tgid>/exe` resolution, and that a
 socket opened by a worker thread is attributed to that thread rather than to the
-group leader.
+group leader. The task-file test checks the full startup inventory, subsequent
+inode filtering, a second process inheriting a socket, and closing the last fd.
 
 ```bash
 sudo -E cargo test -p rustnet-host --features ebpf -- \

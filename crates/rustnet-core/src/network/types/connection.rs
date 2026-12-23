@@ -241,7 +241,7 @@ pub struct Connection {
     pub k8s_info: Option<K8sInfo>,
 
     // Connection direction: true = outgoing (local initiated), false = incoming (remote initiated)
-    // Only set for TCP when we observe the handshake (SYN/SYN+ACK), None otherwise
+    // Requires a TCP handshake, echo request, DNS query or QUIC client Initial.
     pub connection_direction: Option<bool>,
 
     // Traffic statistics
