@@ -744,6 +744,8 @@ pub struct UiState {
     pub host_window: TimeWindow,
     /// Process traffic direction emphasized by Activity.
     pub activity_direction: ActivityDirection,
+    /// Show both rates without changing the direction used for sorting and shares.
+    pub activity_mirrored: bool,
     pub activity_section: ActivitySection,
     pub activity_table: RefCell<ActivityTableState>,
     pub activity_view: ActivityView,
@@ -821,6 +823,7 @@ impl Default for UiState {
             dns_sort: DnsSort::default(),
             host_window: TimeWindow::default(),
             activity_direction: ActivityDirection::default(),
+            activity_mirrored: false,
             activity_section: ActivitySection::default(),
             activity_table: RefCell::default(),
             activity_view: ActivityView::default(),
@@ -1216,6 +1219,7 @@ impl UiState {
         self.activity_sort = ActivitySort::default();
         self.activity_sort_ascending = false;
         self.activity_direction = ActivityDirection::default();
+        self.activity_mirrored = false;
         self.dns_sort = DnsSort::default();
         self.host_window = TimeWindow::default();
         self.reset_findings();
