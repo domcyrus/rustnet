@@ -15,7 +15,7 @@ resolver = "3"
 version = "0.7.0"
 authors = ["domcyrus"]
 edition = "2024"
-rust-version = "1.88.0" # Let-chains require Rust 1.88.0+
+rust-version = "1.89.0"
 repository = "https://github.com/domcyrus/rustnet"
 license = "Apache-2.0"
 

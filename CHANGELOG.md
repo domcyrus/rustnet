@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `--doctor` (with `--doctor-format text|json`) to perform a read-only check of packet capture privileges, interface selection, process attribution (`eBPF`/`PKTAP`/`ETW`/`sockstat`), platform sandboxing, `config.toml`, and optional GeoIP/Kubernetes setup without opening a live capture
 - Add a `w` shortcut on the Graph and Details tabs to toggle scrolling traffic and lifecycle waves between `60s` (default) and zoomed `30s` windows with independent per-window vertical scaling, plus `[view] graph_window` (`"60s"` or `"30s"`) in `config.toml` (#776)
 
+### Changed
+- Raise the minimum supported Rust version to 1.89.0, in preparation for the libbpf 1.8.0 update (#812).
+
 ### Fixed
 - Distinguish provisional TLS versions from negotiated versions in Health and Details.
 - Detect Redis authentication in pipelined RESP commands without storing credentials.
