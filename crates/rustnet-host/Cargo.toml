@@ -29,7 +29,7 @@ bitflags = { version = "2", optional = true }
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libbpf-rs = { version = "0.27", optional = true }
+libbpf-rs = { version = "0.28", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 ferrisetw = "1.2"
@@ -45,4 +45,4 @@ windows = { workspace = true, features = [
 anyhow.workspace = true
 
 [target.'cfg(target_os = "linux")'.build-dependencies]
-libbpf-rs = { version = "0.27", optional = true }
+libbpf-rs = { version = "0.28", optional = true }
