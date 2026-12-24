@@ -1023,7 +1023,7 @@ RustNet can also read the free [IP2Location LITE](https://lite.ip2location.com) 
 
 Download the MMDB archives from <https://download.ip2location.com/lite/> and extract them. Registering at <https://www.ip2location.com/register?id=lite> is optional and gives you a download token for scripted updates. The databases are updated on the 1st and 15th of each month.
 
-If you keep the extracted file names and put the files in one of the auto-discovery directories, RustNet picks them up without any flags. GeoLite2 files take precedence: an IP2Location LITE file is only used for a database type that has no GeoLite2 file in any search directory. You can also point to the files directly:
+If you keep the extracted file names and put the files in one of the auto-discovery directories, RustNet picks them up without any flags. GeoLite2 files take precedence: an IP2Location LITE file is only used for a database type that has no GeoLite2 file in any search directory. GeoLite2-City also provides country data, so `IP2LOCATION-LITE-DB1.MMDB` is not used for country lookups when a GeoLite2-City file is found, even if GeoLite2-Country is not installed. You can also point to the files directly:
 
 ```bash
 # Country + ASN:

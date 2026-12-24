@@ -151,6 +151,8 @@ impl GeoIpResolver {
     ///
     /// GeoLite2 files take precedence: the IP2Location LITE MMDB files are only
     /// used for a database type that has no GeoLite2 file in any search path.
+    /// GeoLite2-City also answers country lookups, so IP2Location LITE DB1 is
+    /// not used for country when a GeoLite2-City file is found.
     /// IP2Location LITE DB1, DB11 and ASN MMDB files use the GeoLite2-Country,
     /// GeoLite2-City and GeoLite2-ASN layouts, so they are read the same way.
     fn discover_in(search_paths: &[PathBuf]) -> GeoIpConfig {
@@ -170,16 +172,25 @@ impl GeoIpResolver {
             ],
         ];
 
-        for [country, asn, city] in candidates {
+        for (index, [country, asn, city]) in candidates.into_iter().enumerate() {
+            // GeoLite2-City includes country data, so when it was found, leave the
+            // country slot empty and let lookups fall back to it instead of DB1.
+            let country = if index == 1 && config.city_db_path.is_some() {
+                None
+            } else {
+                Some(country)
+            };
             let mut slots = [
                 (country, &mut config.country_db_path),
-                (asn, &mut config.asn_db_path),
-                (city, &mut config.city_db_path),
+                (Some(asn), &mut config.asn_db_path),
+                (Some(city), &mut config.city_db_path),
             ];
 
             for base_path in search_paths {
                 for (file_name, slot) in slots.iter_mut() {
-                    if slot.is_none() {
+                    if let Some(file_name) = file_name
+                        && slot.is_none()
+                    {
                         let path = base_path.join(file_name);
                         if path.exists() {
                             **slot = Some(path);
@@ -442,18 +453,49 @@ mod tests {
         )); // Google DNS
     }
 
-    /// Create an empty scratch directory under the system temp dir
-    fn scratch_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("rustnet-geoip-test-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir).unwrap();
-        dir
+    /// Per-test scratch directory under the system temp dir, removed on drop.
+    /// Same approach as `ScratchDir` in the rustnet crate's test support.
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(tag: &str) -> Self {
+            static NEXT_SCRATCH: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            loop {
+                let sequence = NEXT_SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "rustnet-geoip-test-{}-{tag}-{sequence}",
+                    std::process::id(),
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("create scratch directory {}: {error}", path.display()),
+                }
+            }
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
     }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Small synthetic GeoLite2-City database: 8.8.8.0/24 is US (Mountain View).
+    const TEST_GEOLITE2_CITY: &[u8] = include_bytes!("testdata/GeoLite2-City-Test.mmdb.bin");
+    /// Small synthetic country database in the GeoLite2-Country layout, standing in
+    /// for IP2Location LITE DB1: 8.8.8.0/24 is ZZ (Test DB1).
+    const TEST_IP2LOCATION_DB1: &[u8] =
+        include_bytes!("testdata/IP2Location-LITE-DB1-Test.mmdb.bin");
 
     #[test]
     fn test_discover_ip2location_lite_files() {
-        let dir = scratch_dir("lite");
+        let dir = ScratchDir::new("lite");
         for name in [
             "IP2LOCATION-LITE-DB1.MMDB",
             "IP2LOCATION-LITE-ASN.MMDB",
@@ -462,7 +504,7 @@ mod tests {
             std::fs::write(dir.join(name), b"").unwrap();
         }
 
-        let config = GeoIpResolver::discover_in(std::slice::from_ref(&dir));
+        let config = GeoIpResolver::discover_in(std::slice::from_ref(&dir.0));
         assert_eq!(
             config.country_db_path,
             Some(dir.join("IP2LOCATION-LITE-DB1.MMDB"))
@@ -475,20 +517,18 @@ mod tests {
             config.city_db_path,
             Some(dir.join("IP2LOCATION-LITE-DB11.MMDB"))
         );
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn test_discover_prefers_geolite2_over_ip2location_lite() {
-        let first = scratch_dir("prefer-first");
-        let second = scratch_dir("prefer-second");
+        let first = ScratchDir::new("prefer-first");
+        let second = ScratchDir::new("prefer-second");
         // IP2Location LITE files in the earlier directory, GeoLite2 in the later one
         std::fs::write(first.join("IP2LOCATION-LITE-DB1.MMDB"), b"").unwrap();
         std::fs::write(first.join("IP2LOCATION-LITE-ASN.MMDB"), b"").unwrap();
         std::fs::write(second.join("GeoLite2-Country.mmdb"), b"").unwrap();
 
-        let config = GeoIpResolver::discover_in(&[first.clone(), second.clone()]);
+        let config = GeoIpResolver::discover_in(&[first.0.clone(), second.0.clone()]);
         assert_eq!(
             config.country_db_path,
             Some(second.join("GeoLite2-Country.mmdb"))
@@ -499,9 +539,41 @@ mod tests {
             Some(first.join("IP2LOCATION-LITE-ASN.MMDB"))
         );
         assert_eq!(config.city_db_path, None);
+    }
 
-        std::fs::remove_dir_all(&first).unwrap();
-        std::fs::remove_dir_all(&second).unwrap();
+    #[test]
+    fn test_geolite2_city_without_country_keeps_country_lookup() {
+        let dir = ScratchDir::new("city-without-country");
+        // GeoLite2-City installed without GeoLite2-Country, next to IP2Location LITE DB1
+        std::fs::write(dir.join("GeoLite2-City.mmdb"), TEST_GEOLITE2_CITY).unwrap();
+        std::fs::write(dir.join("IP2LOCATION-LITE-DB1.MMDB"), TEST_IP2LOCATION_DB1).unwrap();
+
+        let config = GeoIpResolver::discover_in(std::slice::from_ref(&dir.0));
+        assert_eq!(config.country_db_path, None);
+        assert_eq!(config.city_db_path, Some(dir.join("GeoLite2-City.mmdb")));
+
+        // Country comes from GeoLite2-City, as it did before IP2Location support
+        let resolver = GeoIpResolver::new(config);
+        let info = resolver.lookup("8.8.8.8".parse().unwrap());
+        assert_eq!(info.country_code.as_deref(), Some("US"));
+        assert_eq!(info.country_name.as_deref(), Some("United States"));
+        assert_eq!(info.city.as_deref(), Some("Mountain View"));
+    }
+
+    #[test]
+    fn test_ip2location_db1_fills_country_without_geolite2_city() {
+        let dir = ScratchDir::new("db1-country");
+        std::fs::write(dir.join("IP2LOCATION-LITE-DB1.MMDB"), TEST_IP2LOCATION_DB1).unwrap();
+
+        let config = GeoIpResolver::discover_in(std::slice::from_ref(&dir.0));
+        assert_eq!(
+            config.country_db_path,
+            Some(dir.join("IP2LOCATION-LITE-DB1.MMDB"))
+        );
+
+        let resolver = GeoIpResolver::new(config);
+        let info = resolver.lookup("8.8.8.8".parse().unwrap());
+        assert_eq!(info.country_code.as_deref(), Some("ZZ"));
     }
 
     #[test]
