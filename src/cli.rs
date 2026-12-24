@@ -237,7 +237,8 @@ pub fn build_cli() -> Command {
                     "Path to GeoLite2-Country.mmdb database. \
                      Auto-discovered from: ./resources/geoip2, $XDG_DATA_HOME/rustnet/geoip, \
                      ~/.local/share/rustnet/geoip, /usr/share/GeoIP, /usr/local/share/GeoIP, \
-                     /opt/homebrew/share/GeoIP, /var/lib/GeoIP",
+                     /opt/homebrew/share/GeoIP, /var/lib/GeoIP. \
+                     IP2Location LITE DB1 MMDB files work too",
                 )
                 .required(false),
         )
@@ -245,7 +246,10 @@ pub fn build_cli() -> Command {
             Arg::new("geoip-asn")
                 .long("geoip-asn")
                 .value_name("PATH")
-                .help("Path to GeoLite2-ASN.mmdb database (same search paths as --geoip-country)")
+                .help(
+                    "Path to GeoLite2-ASN.mmdb database (same search paths as --geoip-country; \
+                     IP2Location LITE ASN MMDB files work too)",
+                )
                 .required(false),
         )
         .arg(
@@ -254,7 +258,8 @@ pub fn build_cli() -> Command {
                 .value_name("PATH")
                 .help(
                     "Path to GeoLite2-City.mmdb database (same search paths as --geoip-country; \
-                     superset of Country: provides city name and postal code in addition to country)",
+                     superset of Country: provides city name and postal code in addition to country; \
+                     IP2Location LITE DB11 MMDB files work too)",
                 )
                 .required(false),
         )

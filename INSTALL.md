@@ -1011,6 +1011,30 @@ rustnet --geoip-city /path/to/GeoLite2-City.mmdb --geoip-asn /path/to/GeoLite2-A
 
 RustNet auto-discovers databases from standard locations. Run `rustnet --help` to see the full search path list.
 
+### IP2Location LITE databases
+
+RustNet can also read the free [IP2Location LITE](https://lite.ip2location.com) databases in MMDB format. They use the same layouts as the GeoLite2 databases:
+
+| IP2Location LITE file | Same layout as | Use with |
+|---|---|---|
+| `IP2LOCATION-LITE-DB1.MMDB` | `GeoLite2-Country.mmdb` | `--geoip-country` |
+| `IP2LOCATION-LITE-DB11.MMDB` | `GeoLite2-City.mmdb` | `--geoip-city` |
+| `IP2LOCATION-LITE-ASN.MMDB` | `GeoLite2-ASN.mmdb` | `--geoip-asn` |
+
+Download the MMDB archives from <https://download.ip2location.com/lite/> and extract them. Registering at <https://www.ip2location.com/register?id=lite> is optional and gives you a download token for scripted updates. The databases are updated on the 1st and 15th of each month.
+
+If you keep the extracted file names and put the files in one of the auto-discovery directories, RustNet picks them up without any flags. GeoLite2 files take precedence: an IP2Location LITE file is only used for a database type that has no GeoLite2 file in any search directory. You can also point to the files directly:
+
+```bash
+# Country + ASN:
+rustnet --geoip-country /path/to/IP2LOCATION-LITE-DB1.MMDB --geoip-asn /path/to/IP2LOCATION-LITE-ASN.MMDB
+
+# City + ASN (DB11 includes country data):
+rustnet --geoip-city /path/to/IP2LOCATION-LITE-DB11.MMDB --geoip-asn /path/to/IP2LOCATION-LITE-ASN.MMDB
+```
+
+IP2Location LITE is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), which asks for attribution: "This site or product includes IP2Location LITE data available from <https://www.ip2location.com>."
+
 ## Troubleshooting
 
 ### Common Installation Issues

@@ -144,27 +144,53 @@ impl GeoIpResolver {
 
     /// Select the first existing candidate for each database, in runtime search order.
     fn discover_config() -> GeoIpConfig {
+        Self::discover_in(&Self::get_search_paths())
+    }
+
+    /// Discover databases in `search_paths`.
+    ///
+    /// GeoLite2 files take precedence: the IP2Location LITE MMDB files are only
+    /// used for a database type that has no GeoLite2 file in any search path.
+    /// IP2Location LITE DB1, DB11 and ASN MMDB files use the GeoLite2-Country,
+    /// GeoLite2-City and GeoLite2-ASN layouts, so they are read the same way.
+    fn discover_in(search_paths: &[PathBuf]) -> GeoIpConfig {
         let mut config = GeoIpConfig::default();
 
-        for base_path in Self::get_search_paths() {
+        // (country, ASN, city) file names, GeoLite2 first
+        let candidates = [
+            [
+                "GeoLite2-Country.mmdb",
+                "GeoLite2-ASN.mmdb",
+                "GeoLite2-City.mmdb",
+            ],
+            [
+                "IP2LOCATION-LITE-DB1.MMDB",
+                "IP2LOCATION-LITE-ASN.MMDB",
+                "IP2LOCATION-LITE-DB11.MMDB",
+            ],
+        ];
+
+        for [country, asn, city] in candidates {
             let mut slots = [
-                ("GeoLite2-Country.mmdb", &mut config.country_db_path),
-                ("GeoLite2-ASN.mmdb", &mut config.asn_db_path),
-                ("GeoLite2-City.mmdb", &mut config.city_db_path),
+                (country, &mut config.country_db_path),
+                (asn, &mut config.asn_db_path),
+                (city, &mut config.city_db_path),
             ];
 
-            for (file_name, slot) in slots.iter_mut() {
-                if slot.is_none() {
-                    let path = base_path.join(file_name);
-                    if path.exists() {
-                        **slot = Some(path);
+            for base_path in search_paths {
+                for (file_name, slot) in slots.iter_mut() {
+                    if slot.is_none() {
+                        let path = base_path.join(file_name);
+                        if path.exists() {
+                            **slot = Some(path);
+                        }
                     }
                 }
-            }
 
-            // Stop if all three found
-            if slots.iter().all(|(_, slot)| slot.is_some()) {
-                break;
+                // Stop if all three found
+                if slots.iter().all(|(_, slot)| slot.is_some()) {
+                    break;
+                }
             }
         }
 
@@ -414,6 +440,68 @@ mod tests {
         assert!(!is_private_or_local(
             &"2001:4860:4860::8888".parse().unwrap()
         )); // Google DNS
+    }
+
+    /// Create an empty scratch directory under the system temp dir
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rustnet-geoip-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_discover_ip2location_lite_files() {
+        let dir = scratch_dir("lite");
+        for name in [
+            "IP2LOCATION-LITE-DB1.MMDB",
+            "IP2LOCATION-LITE-ASN.MMDB",
+            "IP2LOCATION-LITE-DB11.MMDB",
+        ] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+
+        let config = GeoIpResolver::discover_in(std::slice::from_ref(&dir));
+        assert_eq!(
+            config.country_db_path,
+            Some(dir.join("IP2LOCATION-LITE-DB1.MMDB"))
+        );
+        assert_eq!(
+            config.asn_db_path,
+            Some(dir.join("IP2LOCATION-LITE-ASN.MMDB"))
+        );
+        assert_eq!(
+            config.city_db_path,
+            Some(dir.join("IP2LOCATION-LITE-DB11.MMDB"))
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_discover_prefers_geolite2_over_ip2location_lite() {
+        let first = scratch_dir("prefer-first");
+        let second = scratch_dir("prefer-second");
+        // IP2Location LITE files in the earlier directory, GeoLite2 in the later one
+        std::fs::write(first.join("IP2LOCATION-LITE-DB1.MMDB"), b"").unwrap();
+        std::fs::write(first.join("IP2LOCATION-LITE-ASN.MMDB"), b"").unwrap();
+        std::fs::write(second.join("GeoLite2-Country.mmdb"), b"").unwrap();
+
+        let config = GeoIpResolver::discover_in(&[first.clone(), second.clone()]);
+        assert_eq!(
+            config.country_db_path,
+            Some(second.join("GeoLite2-Country.mmdb"))
+        );
+        // No GeoLite2 ASN file anywhere, so the IP2Location LITE ASN file is used
+        assert_eq!(
+            config.asn_db_path,
+            Some(first.join("IP2LOCATION-LITE-ASN.MMDB"))
+        );
+        assert_eq!(config.city_db_path, None);
+
+        std::fs::remove_dir_all(&first).unwrap();
+        std::fs::remove_dir_all(&second).unwrap();
     }
 
     #[test]

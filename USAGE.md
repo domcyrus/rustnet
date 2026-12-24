@@ -127,9 +127,9 @@ Options:
       --rate-unit <UNIT>                 Traffic rate display units: bytes (default: B/s, KiB/s, MiB/s)
                                          or bits (SI: bps, kbps, Mbps, Gbps). Overrides [view]
                                          rate_unit in the config file (~/.config/rustnet/config.toml)
-      --geoip-country <PATH>             Path to GeoLite2-Country.mmdb (auto-discovered if not specified)
-      --geoip-asn <PATH>                 Path to GeoLite2-ASN.mmdb (auto-discovered if not specified)
-      --geoip-city <PATH>                Path to GeoLite2-City.mmdb (auto-discovered if not specified)
+      --geoip-country <PATH>             Path to GeoLite2-Country.mmdb or IP2Location LITE DB1 MMDB (auto-discovered if not specified)
+      --geoip-asn <PATH>                 Path to GeoLite2-ASN.mmdb or IP2Location ASN LITE MMDB (auto-discovered if not specified)
+      --geoip-city <PATH>                Path to GeoLite2-City.mmdb or IP2Location LITE DB11 MMDB (auto-discovered if not specified)
       --no-geoip                         Disable GeoIP lookups entirely
   -f, --bpf-filter <FILTER>              BPF filter expression for packet capture
       --no-sandbox                       Disable platform sandboxing
