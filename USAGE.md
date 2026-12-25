@@ -1477,6 +1477,7 @@ later than halfway through the timeout:
 
 | Look | Meaning | Condition |
 |------|---------|-----------|
+| **◆ → ◇** (unreleased) | Newly observed connection in the Process gutter | Solid for the first two seconds, hollow for two more. The cleanup stripe takes priority. |
 | **Full color** | Live rates and connection details remain visible | Before halfway through the timeout, or while either displayed rate is nonzero |
 | **Stripe + countdown** | A `▎` stripe and time left in ↓/↑, e.g. `45s left`, run yellow through orange to red | At least halfway through the timeout, with both displayed rates at zero |
 | **Gray** | Historic, archived connection; `closed` in State, `n/a` in ↓/↑ | After cleanup or replacement by a new connection generation (toggle `t`) |
