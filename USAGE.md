@@ -1581,6 +1581,8 @@ In process grouping mode (`a`), group headers show the historic connection count
 
 **Graph tab:**
 
+**Unreleased** — Press ← or → in Graph or Details to inspect the current 30s or 60s window. The view holds a copy of the available samples while capture continues. Move one sample at a time or use `p` for the latest peak of combined RX and TX. Times are relative to the last sample in the copy. Graph includes connection activity and RTT when available. Details uses the selected live connection. Press Esc to return to live data.
+
 The graph tab always shows only active connections, even when historic mode is on.
 
 Observed Network Health, Observed TCP States, and Application Distribution use the same bar style as Activity: theme-derived shading, fractional tips, and dotted tracks, with textured blocks for ANSI themes. Health bars match their numeric value's healthy, warning, or error colour; missing RTT uses an empty dotted track and `--`. Distribution bars match their state or protocol label colour. TCP bars are scaled to the largest state count, with counts aligned on the right; application bars show each protocol's percentage of active connections.

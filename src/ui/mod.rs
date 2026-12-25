@@ -18,6 +18,7 @@ use ratatui::{
 use crate::app::{App, AppStats};
 use crate::network::types::{Connection, ProtocolState, TcpState};
 
+mod inspection;
 mod terminal;
 pub use terminal::{SynchronizedBackend, Terminal, restore_terminal, setup_terminal};
 
@@ -82,6 +83,9 @@ pub fn dispatch_key(
     if ctx.ui_state.filter_mode {
         return OverviewTab.handle_key(key, ctx);
     }
+    if inspection::handle(tab, key, ctx) {
+        return Some(Vec::new());
+    }
     if key.code == KeyCode::Esc && ctx.ui_state.return_to_finding {
         ctx.ui_state.jump_to_tab(4);
         ctx.ui_state.host_view = HostView::Findings;
@@ -110,6 +114,9 @@ pub fn dispatch_mouse(
 ) -> Option<Vec<Effect>> {
     if ctx.ui_state.show_help {
         return HelpOverlay.handle_mouse(mouse, ctx);
+    }
+    if ctx.ui_state.inspection.is_some() {
+        return Some(Vec::new());
     }
     match tab {
         0 => OverviewTab.handle_mouse(mouse, ctx),
@@ -472,7 +479,12 @@ pub fn draw(
         4 => true,
         _ => false,
     };
-    let content_area = sections::draw_selector(f, chunks[1], ui_state, click_regions);
+    let content_area = if let Some(view) = &ui_state.inspection {
+        view.draw(f, chunks[1], ui_state.rate_unit);
+        chunks[1]
+    } else {
+        sections::draw_selector(f, chunks[1], ui_state, click_regions)
+    };
     let (filter_area, status_area) = if ui_state.filter_row_visible() {
         (Some(chunks[2]), chunks[3])
     } else {
@@ -496,6 +508,7 @@ pub fn draw(
         health: &health,
     };
     match ui_state.selected_tab {
+        _ if ui_state.inspection.is_some() => {}
         0 => OverviewTab.draw(f, content_area, &comp_ctx, click_regions)?,
         1 => DetailsTab.draw(f, content_area, &comp_ctx, click_regions)?,
         2 => ActivityTab.draw(f, content_area, &comp_ctx, click_regions)?,
