@@ -1108,11 +1108,24 @@ fn append_finding_details(
                 let color = HealthLevel::from(obs.severity).color();
                 // Both free-form fields can include hostnames or addresses.
                 let mut spans = if privacy.active() {
-                    let subject = obs
-                        .remote_addr
-                        .map(|addr| privacy.endpoint(addr))
-                        .unwrap_or_else(|| "Hidden".into());
-                    vec![Span::styled(subject, theme::fg(color))]
+                    let subject = match (id, obs.remote_addr) {
+                        (_, Some(addr)) => privacy.endpoint(addr),
+                        (FindingId::DnsNxdomainBurst, None) => privacy.hostname(&obs.subject),
+                        _ => "Hidden".into(),
+                    };
+                    let mut masked = vec![Span::styled(subject, theme::fg(color))];
+                    // Keep counters and fixed diagnostic messages. Other
+                    // findings can embed packet data such as paths or DHCP names.
+                    if matches!(
+                        id,
+                        FindingId::TcpFlowQuality
+                            | FindingId::DnsNxdomainBurst
+                            | FindingId::TunnelHealth
+                            | FindingId::CleartextProtocols
+                    ) {
+                        masked.push(Span::raw(format!("  {}", obs.detail)));
+                    }
+                    masked
                 } else {
                     vec![
                         Span::styled(obs.subject.clone(), theme::fg(color)),

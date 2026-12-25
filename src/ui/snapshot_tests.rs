@@ -552,6 +552,32 @@ fn privacy_redacts_rendered_frames_without_changing_capture_data() {
 }
 
 #[test]
+fn privacy_hides_expanded_dns_evidence_errors_and_filter_input() {
+    let app = seeded_dns_app();
+    app.set_capture_error_for_test(Some("Capture stopped: secret-device disappeared"));
+    let mut state = UiState {
+        selected_tab: 4,
+        privacy: PrivacyMode::Private,
+        filter_mode: true,
+        filter_query: "private-query".into(),
+        ..Default::default()
+    };
+    state.expanded_findings.insert(HealthFinding::Dns);
+    state.expanded_findings.insert(HealthFinding::Capture);
+    let frame = render_app(&app, &mut state, &[], None, 100, 60);
+    assert!(frame.contains("dns-"), "{frame}");
+    assert!(frame.contains("Capture failed"), "{frame}");
+    for raw in [
+        "registry.example.com",
+        "1.1.1.1",
+        "secret-device",
+        "private-query",
+    ] {
+        assert!(!frame.contains(raw), "{raw} leaked");
+    }
+}
+
+#[test]
 fn private_socket_inventory_masks_both_layouts() {
     let app = test_app();
     app.set_socket_snapshot_for_test(SocketSnapshot::new(vec![HostSocket {

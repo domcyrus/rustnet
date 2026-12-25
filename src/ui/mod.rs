@@ -434,7 +434,9 @@ pub fn draw(
     let capture_interface = app.get_current_interface();
     let (link_type, _is_tunnel) = app.get_link_layer_info();
     let capture = CaptureCluster {
-        interface: capture_interface.as_deref().filter(|_| !ui_state.privacy.extra()),
+        interface: capture_interface
+            .as_deref()
+            .filter(|_| !ui_state.privacy.extra()),
         link_type: Some(link_type.as_str()).filter(|link| *link != "Unknown"),
         failed: capture_error.is_some(),
     };

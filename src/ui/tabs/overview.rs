@@ -1153,6 +1153,8 @@ fn draw_stats_panel(
                 "Running as root (UID 0)",
                 theme::fg(theme::warn()),
             ))]
+        } else if state.privacy.extra() {
+            vec![Line::styled("Running unprivileged", theme::fg(theme::ok()))]
         } else {
             vec![Line::from(Span::styled(
                 format!("Running as UID {uid}"),

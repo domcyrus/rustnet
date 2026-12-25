@@ -857,6 +857,7 @@ fn detail_section<'a>(
         lines: details.lines[range.clone()].to_vec(),
         fields: details.fields[range].to_vec(),
         label_style: details.label_style,
+        hide_values: details.hide_values,
     };
     while section.lines.last().is_some_and(line_is_blank) {
         section.lines.pop();
@@ -1326,7 +1327,9 @@ pub(in crate::ui) fn draw_connection_details(
     crate::connection_details::visit_application_fields(conn, |field| {
         // Packet-supplied strings can contain identifiers even outside the
         // hostname fields. Only expose known protocol metadata in private views.
-        if privacy.active() && !crate::ui::privacy::safe_metadata(field.label) {
+        if privacy.active()
+            && !crate::ui::privacy::safe_metadata(field.label, field.value.as_deref())
+        {
             details.field_opt(field.label, None);
         } else if field.value.is_some() {
             if field.warning {

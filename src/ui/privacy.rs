@@ -84,7 +84,11 @@ impl PrivacyMode {
     }
 }
 
-pub(super) fn safe_metadata(label: &str) -> bool {
+pub(super) fn safe_metadata(label: &str, value: Option<&str>) -> bool {
+    // Malformed status tokens are normally displayed verbatim.
+    if label == "HTTP Status" {
+        return value.is_some_and(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()));
+    }
     matches!(
         label,
         "TLS Version"
@@ -92,7 +96,9 @@ pub(super) fn safe_metadata(label: &str) -> bool {
             | "TLS Security"
             | "SSH Security"
             | "TLS Alert"
-            | "HTTP Status"
+            | "HTTP Version"
+            | "SSH Version"
+            | "DNS Answer"
             | "DNS Type"
             | "Query Type"
             | "QUIC Version"

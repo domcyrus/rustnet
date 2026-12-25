@@ -542,7 +542,9 @@ pub(in crate::ui) fn connection_row<'a>(
                         .style(theme::stale_fade(Style::default(), paint.fade));
                 }
                 let full = if privacy.extra() {
-                    privacy.process(crate::ui::process_group_label(conn)).into_owned()
+                    privacy
+                        .process(crate::ui::process_group_label(conn))
+                        .into_owned()
                 } else {
                     process_text(conn)
                 };
@@ -709,7 +711,12 @@ fn process_style(conn: &Connection, paint: CellPaint) -> Style {
 
 /// Merged transport, detected application, and optional DNS-inferred name.
 /// Compact columns omit metadata, including inferred names.
-fn application_cell<'a>(conn: &Connection, width: u16, paint: CellPaint, private: bool) -> Cell<'a> {
+fn application_cell<'a>(
+    conn: &Connection,
+    width: u16,
+    paint: CellPaint,
+    private: bool,
+) -> Cell<'a> {
     let proto = conn.protocol.as_str();
     let mut spans = vec![Span::styled(proto, paint.style(theme::muted()))];
     let mut used = crate::ui::format::cell_width(proto);
