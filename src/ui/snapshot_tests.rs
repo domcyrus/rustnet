@@ -3453,12 +3453,32 @@ fn details_network_events() {
     let mut conn = local_tcp(1000, "client");
     let events = conn.network_events.get_or_insert_with(Default::default);
     events.tcp_resets.record(false);
-    events.record_icmp(observed_icmp_error(), false, SystemTime::now());
+    let error = observed_icmp_error();
+    let reporter = error.reporter;
+    events.record_icmp(error, false, SystemTime::now());
     let connections = [conn];
     let output = render_details(&app, &connections, 0);
     assert_app_snapshot!(output);
     assert!(output.contains("Advertised MTU"));
     assert!(output.contains("Traffic Statistics"));
+    assert!(output.contains(&reporter.to_string()));
+
+    for privacy in [PrivacyMode::Private, PrivacyMode::ExtraPrivate] {
+        for (width, height) in [(140, 50), (80, 40)] {
+            let mut state = UiState {
+                selected_tab: 1,
+                details_section: DetailsSection::Health,
+                privacy,
+                ..Default::default()
+            };
+            let frame = render_app(&app, &mut state, &connections, None, width, height);
+            assert!(!frame.contains(&reporter.to_string()), "{frame}");
+            assert!(frame.lines().any(|line| {
+                line.contains("Reported By") && line.contains(&privacy.ip(reporter))
+            }));
+        }
+    }
+
     for (width, height) in [(50, 12), (80, 24), (140, 24)] {
         let mut state = UiState {
             selected_tab: 1,

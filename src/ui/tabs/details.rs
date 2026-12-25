@@ -338,7 +338,11 @@ fn request_health_fields(details: &mut DetailsBuilder<'_>, conn: &Connection) {
     );
 }
 
-fn network_event_fields(details: &mut DetailsBuilder<'_>, conn: &Connection) {
+fn network_event_fields(
+    details: &mut DetailsBuilder<'_>,
+    conn: &Connection,
+    privacy: crate::ui::PrivacyMode,
+) {
     if let Some(events) = &conn.network_events {
         details.section("Observed Network Events");
         if events.tcp_resets.sent != 0 || events.tcp_resets.received != 0 {
@@ -375,7 +379,7 @@ fn network_event_fields(details: &mut DetailsBuilder<'_>, conn: &Connection) {
                     last.error.code
                 ),
             );
-            details.field("Reported By", last.error.reporter.to_string());
+            details.field("Reported By", privacy.ip(last.error.reporter));
             details.field(
                 "Observed",
                 format!(
@@ -1561,7 +1565,7 @@ pub(in crate::ui) fn draw_connection_details(
         details.field("Window Size", format_window_sizes(counters));
     }
     details.pad_section(metrics_start, TRANSPORT_CARD_ROWS);
-    network_event_fields(&mut details, conn);
+    network_event_fields(&mut details, conn, privacy);
     right_ranges.push(metrics_start..details.rows());
 
     // Continuity: the header band echoes the selected row so users feel

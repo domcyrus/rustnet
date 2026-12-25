@@ -1,7 +1,7 @@
 //! Presentation only. Keep real identities for selection, grouping and filtering.
 use std::borrow::Cow;
 use std::hash::{BuildHasher, Hash, RandomState};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::LazyLock;
 
 use crate::network::types::{Connection, ProtocolState};
@@ -39,9 +39,17 @@ impl PrivacyMode {
         self == Self::ExtraPrivate
     }
 
+    pub(super) fn ip(self, addr: IpAddr) -> String {
+        if self.active() {
+            alias("ip", addr)
+        } else {
+            addr.to_string()
+        }
+    }
+
     pub(super) fn endpoint(self, addr: SocketAddr) -> String {
         if self.active() {
-            format!("{}:{}", alias("ip", addr.ip()), addr.port())
+            format!("{}:{}", self.ip(addr.ip()), addr.port())
         } else {
             addr.to_string()
         }
@@ -126,6 +134,7 @@ mod tests {
             let host = Private.endpoint(a);
             let host = host.strip_suffix(":443").unwrap();
             assert!(host.starts_with("ip-"));
+            assert_eq!(host, Private.ip(a.ip()));
             assert_eq!(ExtraPrivate.endpoint(b), format!("{host}:80"));
         }
     }
