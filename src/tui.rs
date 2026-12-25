@@ -29,6 +29,7 @@ pub(crate) fn run<B: ratatui::prelude::Backend>(
     app: &app::App,
     shutdown_requested: &AtomicBool,
     user_config: &crate::config::UserConfig,
+    private_view: bool,
 ) -> Result<()>
 where
     <B as ratatui::prelude::Backend>::Error: Send + Sync + 'static,
@@ -38,6 +39,7 @@ where
     let mut last_draw = Instant::now();
     let mut needs_redraw = true; // first frame
     let mut ui_state = ui::UiState::from_config(user_config);
+    ui_state.private_view.enabled = private_view;
     let (has_country_db, _, _) = app.get_geoip_status();
     ui_state.has_geoip = has_country_db;
     let mut click_regions = ui::ClickableRegions::default();

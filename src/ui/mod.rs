@@ -51,6 +51,18 @@ pub fn dispatch_key(
     key: crossterm::event::KeyEvent,
     ctx: &mut HandlerContext<'_>,
 ) -> Option<Vec<Effect>> {
+    // Guard the underlying view before any tab, Help or filter shortcuts.
+    if key.code == crossterm::event::KeyCode::F(4) && key.modifiers.is_empty() {
+        let state = &mut ctx.ui_state;
+        state.private_view.enabled = !state.private_view.enabled;
+        state.clipboard_message = None;
+        state.last_click = None;
+        return Some(Vec::new());
+    }
+    if ctx.ui_state.private_view.enabled {
+        return ctx.ui_state.private_view.handle(key);
+    }
+
     use crossterm::event::{KeyCode, KeyModifiers};
     if !ctx.ui_state.filter_mode || ctx.ui_state.show_help {
         match (key.code, key.modifiers) {
@@ -101,6 +113,11 @@ pub fn dispatch_mouse(
     mouse: crossterm::event::MouseEvent,
     ctx: &mut HandlerContext<'_>,
 ) -> Option<Vec<Effect>> {
+    if ctx.ui_state.private_view.enabled {
+        return Some(
+            try_handle_pane_wheel(mouse, &mut ctx.ui_state.private_view.scroll).unwrap_or_default(),
+        );
+    }
     if ctx.ui_state.show_help {
         return HelpOverlay.handle_mouse(mouse, ctx);
     }
@@ -149,6 +166,7 @@ mod sorting;
 pub use sorting::sort_connections;
 
 mod clipboard;
+mod private;
 pub use clipboard::{clipboard_available, copy_to_clipboard};
 
 mod sections;
@@ -366,6 +384,13 @@ pub fn draw(
     ui_state
         .bar_animations
         .begin_frame(std::time::Instant::now());
+
+    // Render from an allowlist before the normal chrome, overlays and diagnostics.
+    if ui_state.private_view.enabled {
+        private::draw(f, app, ui_state, connections);
+        ui_state.bar_animations.finish_frame();
+        return Ok(());
+    }
 
     // If still loading, show loading screen. The splash clock starts on
     // the first frame and is quantized to whole animation frames, so

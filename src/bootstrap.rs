@@ -504,7 +504,13 @@ pub fn run() -> Result<()> {
     let mut terminal = ui::setup_terminal(backend)?;
     info!("Terminal UI initialized");
 
-    let res = crate::tui::run(&mut terminal, &app, &SHUTDOWN_REQUESTED, &user_config);
+    let res = crate::tui::run(
+        &mut terminal,
+        &app,
+        &SHUTDOWN_REQUESTED,
+        &user_config,
+        matches.get_flag("private-view"),
+    );
 
     let stop_report = app.stop();
     ui::restore_terminal(&mut terminal)?;
