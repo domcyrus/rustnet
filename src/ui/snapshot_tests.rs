@@ -471,6 +471,138 @@ fn render_app(
 }
 
 #[test]
+fn privacy_shortcut_is_global_but_filter_input_owns_typed_characters() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let app = test_app();
+    let regions = ClickableRegions::default();
+    let key = KeyEvent::new(KeyCode::Char('P'), KeyModifiers::SHIFT);
+    for selected_tab in 0..TAB_COUNT {
+        let mut state = UiState {
+            selected_tab,
+            ..Default::default()
+        };
+        let mut ctx = test_support::empty_ctx(&app, &mut state, &regions);
+        for expected in [
+            PrivacyMode::Private,
+            PrivacyMode::ExtraPrivate,
+            PrivacyMode::Normal,
+        ] {
+            assert!(dispatch_key(selected_tab, key, &mut ctx).is_some());
+            assert_eq!(ctx.ui_state.privacy, expected);
+        }
+        ctx.ui_state.filter_mode = true;
+        assert!(dispatch_key(selected_tab, key, &mut ctx).is_some());
+        assert_eq!(ctx.ui_state.filter_query, "P");
+        assert_eq!(ctx.ui_state.privacy, PrivacyMode::Normal);
+    }
+}
+
+#[test]
+fn privacy_redacts_rendered_frames_without_changing_capture_data() {
+    use crate::network::types::{DpiInfo, HttpsInfo, TlsInfo};
+
+    let app = seeded_activity_app();
+    let mut connections = sample_connections();
+    connections[0].current_incoming_rate_bps = 5000.0;
+    connections[0].dpi_info = Some(DpiInfo {
+        application: ApplicationProtocol::Https(HttpsInfo {
+            tls_info: Some(TlsInfo {
+                sni: Some("secret.example".into()),
+                ..TlsInfo::new()
+            }),
+        }),
+    });
+    seed_dns_lookup(
+        &app,
+        42,
+        "secret.example",
+        DnsQueryType::A,
+        3,
+        SystemTime::now() - Duration::from_secs(1),
+        Duration::from_millis(10),
+    );
+    let mut state = UiState {
+        host_view: HostView::Dns,
+        filter_query: "secret.example".into(),
+        ..Default::default()
+    };
+    for tab in 0..TAB_COUNT {
+        state.selected_tab = tab;
+        for privacy in [PrivacyMode::Private, PrivacyMode::ExtraPrivate] {
+            state.privacy = privacy;
+            let frame = render_app(&app, &mut state, &connections, None, 180, 60);
+            assert!(frame.contains("Private"), "{frame}");
+            for raw in ["192.168.1.", "140.82.", "1.1.1.1", "secret.example"] {
+                assert!(!frame.contains(raw), "{raw} leaked on tab {tab}");
+            }
+            if tab < 4 {
+                assert_eq!(frame.contains("firefox"), !privacy.extra(), "{frame}");
+            } else {
+                assert!(frame.contains("dns-"), "{frame}");
+            }
+        }
+    }
+    state.selected_tab = 0;
+    state.privacy = PrivacyMode::Normal;
+    let normal = render_app(&app, &mut state, &connections, None, 180, 60);
+    assert!(normal.contains("140.82.121.4"));
+    assert!(normal.contains("firefox"));
+    assert!(normal.contains("secret.example"));
+}
+
+#[test]
+fn privacy_hides_expanded_dns_evidence_errors_and_filter_input() {
+    let app = seeded_dns_app();
+    app.set_capture_error_for_test(Some("Capture stopped: secret-device disappeared"));
+    let mut state = UiState {
+        selected_tab: 4,
+        privacy: PrivacyMode::Private,
+        filter_mode: true,
+        filter_query: "private-query".into(),
+        ..Default::default()
+    };
+    state.expanded_findings.insert(HealthFinding::Dns);
+    state.expanded_findings.insert(HealthFinding::Capture);
+    let frame = render_app(&app, &mut state, &[], None, 100, 60);
+    assert!(frame.contains("dns-"), "{frame}");
+    assert!(frame.contains("Capture failed"), "{frame}");
+    for raw in [
+        "registry.example.com",
+        "1.1.1.1",
+        "secret-device",
+        "private-query",
+    ] {
+        assert!(!frame.contains(raw), "{raw} leaked");
+    }
+}
+
+#[test]
+fn private_socket_inventory_masks_both_layouts() {
+    let app = test_app();
+    app.set_socket_snapshot_for_test(SocketSnapshot::new(vec![HostSocket {
+        protocol: Protocol::Tcp,
+        local_addr: "192.0.2.7:8080".parse().unwrap(),
+        remote_addr: None,
+        state: HostSocketState::Tcp(HostTcpState::Listen),
+        owner: Some(SocketOwner::new(4242, "secret-server", Some(1000))),
+        native_id: None,
+    }]));
+    for width in [70, 180] {
+        let mut state = UiState {
+            selected_tab: 4,
+            host_view: HostView::Sockets,
+            privacy: PrivacyMode::ExtraPrivate,
+            ..Default::default()
+        };
+        let frame = render_app(&app, &mut state, &[], None, width, 40);
+        assert!(frame.contains("ip-") && frame.contains(":8080"), "{frame}");
+        assert!(frame.contains("proc-"), "{frame}");
+        assert!(!frame.contains("192.0.2.") && !frame.contains("secret-server"));
+    }
+}
+
+#[test]
 fn full_page_shows_capture_error() {
     let app = test_app();
     app.set_capture_error_for_test(Some("Capture stopped: The interface disappeared."));
@@ -3321,12 +3453,32 @@ fn details_network_events() {
     let mut conn = local_tcp(1000, "client");
     let events = conn.network_events.get_or_insert_with(Default::default);
     events.tcp_resets.record(false);
-    events.record_icmp(observed_icmp_error(), false, SystemTime::now());
+    let error = observed_icmp_error();
+    let reporter = error.reporter;
+    events.record_icmp(error, false, SystemTime::now());
     let connections = [conn];
     let output = render_details(&app, &connections, 0);
     assert_app_snapshot!(output);
     assert!(output.contains("Advertised MTU"));
     assert!(output.contains("Traffic Statistics"));
+    assert!(output.contains(&reporter.to_string()));
+
+    for privacy in [PrivacyMode::Private, PrivacyMode::ExtraPrivate] {
+        for (width, height) in [(140, 50), (80, 40)] {
+            let mut state = UiState {
+                selected_tab: 1,
+                details_section: DetailsSection::Health,
+                privacy,
+                ..Default::default()
+            };
+            let frame = render_app(&app, &mut state, &connections, None, width, height);
+            assert!(!frame.contains(&reporter.to_string()), "{frame}");
+            assert!(frame.lines().any(|line| {
+                line.contains("Reported By") && line.contains(&privacy.ip(reporter))
+            }));
+        }
+    }
+
     for (width, height) in [(50, 12), (80, 24), (140, 24)] {
         let mut state = UiState {
             selected_tab: 1,

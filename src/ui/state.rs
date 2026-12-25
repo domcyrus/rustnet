@@ -645,6 +645,7 @@ pub struct UiState {
     /// Interface and link-layer fields actually visible in the current header.
     pub capture_header_visibility: Cell<(bool, bool)>,
     pub selected_tab: usize,
+    pub privacy: super::PrivacyMode,
     pub selected_connection_key: Option<String>,
     /// Cached positions for the selected key. Each lookup validates the hint
     /// against the current row before using it, so sorting and filtering keep
@@ -763,6 +764,7 @@ impl Default for UiState {
         Self {
             capture_header_visibility: Cell::new((false, false)),
             selected_tab: 0,
+            privacy: super::PrivacyMode::Normal,
             selected_connection_key: None,
             selected_connection_index_hint: Cell::new(None),
             selected_grouped_index_hint: Cell::new(None),

@@ -581,6 +581,24 @@ rustnet --kubernetes on
 - `PageUp` or `Ctrl+B` - Move up by one page
 - `PageDown` or `Ctrl+F` - Move down by one page
 
+### Screenshot privacy
+
+Press `Shift+P` on any tab to cycle through the following modes. The top left
+shows the active privacy mode. In the filter editor, `P` still types a letter.
+
+- **Normal** (default) shows the original values.
+- **Private** replaces IPs and DNS questions with aliases and hides hostnames,
+  MAC addresses and free-form protocol data that could contain addresses.
+  Processes, PIDs, ports and rates remain visible.
+- **Extra Private** also aliases processes and interfaces and hides PIDs,
+  executable paths, users, container and pod identities, VLANs and GeoIP details.
+
+Aliases stay consistent during a run and can collide. Both private modes
+mask filter text and disable RustNet's copy actions. Filtering and sorting still
+use the original data. This only changes the TUI. Capture, DNS lookups, logs,
+exports, existing clipboard contents and terminal history are unchanged.
+Check the screen before sharing, especially if process names contain hostnames.
+
 ### Views and Tabs
 
 - `Tab` - Next tab

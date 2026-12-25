@@ -23,6 +23,12 @@ pub(in crate::ui) fn draw_filter_input(f: &mut Frame, ui_state: &UiState, area: 
     if ui_state.filter_cursor_position <= query.len() {
         query.insert(ui_state.filter_cursor_position, '|');
     }
+    if ui_state.privacy.active() {
+        query = query
+            .chars()
+            .map(|c| if c == '|' { c } else { '*' })
+            .collect();
+    }
     let hint = "↑↓ navigate · Enter confirm · Esc cancel ";
 
     let line = Line::from(vec![

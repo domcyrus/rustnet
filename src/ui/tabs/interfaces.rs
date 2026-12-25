@@ -66,6 +66,7 @@ pub(in crate::ui) fn draw_interface_stats(
                 rates.get(&stat.interface_name),
                 errors.get(&stat.interface_name),
                 ui_state.rate_unit,
+                ui_state.privacy,
             )
         })
         .collect();
@@ -218,6 +219,7 @@ impl InterfaceRow {
         rate: Option<&InterfaceRates>,
         selected: Option<&InterfaceErrorCounts>,
         rate_unit: RateUnit,
+        privacy: crate::ui::PrivacyMode,
     ) -> Self {
         let pair = |value: Option<u64>, total: u64, color: Color| {
             Line::from(vec![
@@ -233,7 +235,7 @@ impl InterfaceRow {
         };
         Self {
             values: [
-                Line::from(stat.interface_name.clone()),
+                Line::from(privacy.interface(&stat.interface_name).into_owned()),
                 format_rate_cell(rate.map(|r| r.rx_bytes_per_sec)),
                 format_rate_cell(rate.map(|r| r.tx_bytes_per_sec)),
                 Line::from(stat.rx_packets.to_string()),

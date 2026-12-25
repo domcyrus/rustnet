@@ -655,6 +655,7 @@ impl Component for HealthTab {
         let compact = area.width < 100;
         let content_width = usize::from(area.width.saturating_sub(2)).max(1);
         let mut rows = FindingRows {
+            privacy: state.privacy,
             window_label: window.label_since_clear(data.evidence.events.since_clear),
             badge: data.badge(),
             ..Default::default()
@@ -933,6 +934,7 @@ fn append_finding_details(
     compact: bool,
     rows: &mut FindingRows,
 ) {
+    let privacy = rows.privacy;
     match finding {
         Finding::Tcp => tcp_attempt_lines(&data.evidence.tcp, compact, rows),
         Finding::Events => network_event_lines(&data.evidence.events, window, compact, rows),
@@ -950,6 +952,7 @@ fn append_finding_details(
                         resolver,
                         failed,
                         data.evidence.dns.approximate_latency,
+                        privacy,
                     ),
                 );
             }
@@ -979,7 +982,7 @@ fn append_finding_details(
                         HealthTarget::DnsIssue(issue.clone(), duplicate),
                         outer_rail,
                         i == last_issue,
-                        super::host::dns_issue_line(issue, None),
+                        super::host::dns_issue_line(issue, None, privacy),
                     );
                 }
                 if data.evidence.dns.truncated {
@@ -1019,9 +1022,10 @@ fn append_finding_details(
             let last_idx = interfaces.len().saturating_sub(1);
             for (idx, (name, c)) in interfaces.into_iter().enumerate() {
                 let is_last = idx == last_idx;
+                let label = privacy.interface(name);
                 let line = if compact {
                     Line::from(vec![
-                        Span::styled(name.clone(), theme::bold_fg(theme::heading())),
+                        Span::styled(label.into_owned(), theme::bold_fg(theme::heading())),
                         Span::styled("  RX drops ", theme::fg(theme::muted())),
                         count_span(c.rx_dropped, theme::warn()),
                         Span::styled(" · TX drops ", theme::fg(theme::muted())),
@@ -1035,7 +1039,7 @@ fn append_finding_details(
                     const NAME_COL: usize = 16;
                     const NUM_COL: usize = 11;
                     let mut spans = vec![Span::styled(
-                        format!("{:<NAME_COL$}", name),
+                        format!("{label:<NAME_COL$}"),
                         theme::bold_fg(theme::heading()),
                     )];
                     for (val, color) in [
@@ -1059,10 +1063,15 @@ fn append_finding_details(
         }
         Finding::Capture => {
             if let Some(error) = &data.evidence.capture_error {
+                let message = if privacy.active() {
+                    "Capture failed (details hidden)".to_owned()
+                } else {
+                    error.clone()
+                };
                 rows.child(
                     HealthTarget::Capture("Capture failed"),
                     false,
-                    Line::styled(error.clone(), theme::fg(theme::err())),
+                    Line::styled(message, theme::fg(theme::err())),
                 );
             }
             let metrics = [
@@ -1097,12 +1106,35 @@ fn append_finding_details(
             rows.body(Line::styled(entry.id.hint(), theme::fg(theme::muted())));
             for (index, obs) in entry.observations.iter().enumerate() {
                 let color = HealthLevel::from(obs.severity).color();
-                let mut spans = vec![
-                    Span::styled(obs.subject.clone(), theme::fg(color)),
-                    Span::raw(format!("  {}", obs.detail)),
-                ];
-                if let Some(proc_name) = &obs.process_name {
-                    let proc_label = match obs.pid {
+                // Both free-form fields can include hostnames or addresses.
+                let mut spans = if privacy.active() {
+                    let subject = match (id, obs.remote_addr) {
+                        (_, Some(addr)) => privacy.endpoint(addr),
+                        (FindingId::DnsNxdomainBurst, None) => privacy.hostname(&obs.subject),
+                        _ => "Hidden".into(),
+                    };
+                    let mut masked = vec![Span::styled(subject, theme::fg(color))];
+                    // Keep counters and fixed diagnostic messages. Other
+                    // findings can embed packet data such as paths or DHCP names.
+                    if matches!(
+                        id,
+                        FindingId::TcpFlowQuality
+                            | FindingId::DnsNxdomainBurst
+                            | FindingId::TunnelHealth
+                            | FindingId::CleartextProtocols
+                    ) {
+                        masked.push(Span::raw(format!("  {}", obs.detail)));
+                    }
+                    masked
+                } else {
+                    vec![
+                        Span::styled(obs.subject.clone(), theme::fg(color)),
+                        Span::raw(format!("  {}", obs.detail)),
+                    ]
+                };
+                if let Some(name) = &obs.process_name {
+                    let proc_name = privacy.process(name);
+                    let proc_label = match obs.pid.filter(|_| !privacy.extra()) {
                         Some(pid) => format!(" · {proc_name} ({pid})"),
                         None => format!(" · {proc_name}"),
                     };
@@ -1177,6 +1209,7 @@ impl RowKind {
 
 #[derive(Default)]
 struct FindingRows {
+    privacy: crate::ui::PrivacyMode,
     lines: Vec<(RowKind, Line<'static>)>,
     targets: Vec<(usize, HealthTarget)>,
     window_label: &'static str,
@@ -1274,7 +1307,7 @@ impl FindingRows {
             cursor.sibling + following
         );
         let title = if let HealthTarget::Attempt { key, .. } = target {
-            format!("{pos} · {}", key.remote_addr)
+            format!("{pos} · {}", self.privacy.endpoint(key.remote_addr))
         } else {
             pos
         };
@@ -1293,7 +1326,7 @@ impl FindingRows {
         let selected = cursor.resolve(&self.targets);
         let target = &self.targets[selected].1;
         cursor.link = target.link(ctx.connections);
-        cursor.copyable = target.copy_value().is_some();
+        cursor.copyable = !state.privacy.active() && target.copy_value().is_some();
         let inner = section_header(f, area, self.header_line(&cursor, selected));
         let width = inner.width.saturating_sub(2).max(1);
         let mut positions = Vec::with_capacity(self.targets.len());
@@ -1625,7 +1658,10 @@ fn tcp_attempt_lines(snapshot: &TcpAttemptSnapshot, compact: bool, rows: &mut Fi
         };
 
         let mut dest_spans = vec![
-            Span::styled(address.to_string(), theme::bold_fg(theme::heading())),
+            Span::styled(
+                rows.privacy.endpoint(*address),
+                theme::bold_fg(theme::heading()),
+            ),
             Span::raw("  "),
         ];
         if fail_count > 0 {
@@ -1707,7 +1743,7 @@ fn tcp_attempt_lines(snapshot: &TcpAttemptSnapshot, compact: bool, rows: &mut Fi
             let remaining =
                 format_remaining_compact(expires_at.duration_since(now).unwrap_or_default());
             let time_str = crate::timestamps::local_clock(issue.finished_at);
-            let local_str = issue.key.local_addr.to_string();
+            let local_str = rows.privacy.endpoint(issue.key.local_addr);
             let anomalies = compact_anomaly_parts(issue);
 
             let mut spans = vec![

@@ -94,10 +94,17 @@ pub(in crate::ui) fn draw_tabs(
     area: Rect,
     click_regions: &mut ClickableRegions,
 ) {
-    let mut strip = super::tab_strip::TabStrip::new(Span::styled(
-        if area.width < 24 { "" } else { BRAND },
-        theme::primary(),
-    ));
+    use crate::ui::PrivacyMode;
+    let brand = match (ui_state.privacy, area.width) {
+        (PrivacyMode::Normal, 0..24) => "",
+        (PrivacyMode::Normal, _) => BRAND,
+        (PrivacyMode::Private, 0..48) => "P ",
+        (PrivacyMode::Private, _) => " Private ",
+        (PrivacyMode::ExtraPrivate, 0..48) => "P+ ",
+        (PrivacyMode::ExtraPrivate, 48..84) => " Private+ ",
+        (PrivacyMode::ExtraPrivate, _) => " Extra Private ",
+    };
+    let mut strip = super::tab_strip::TabStrip::new(Span::styled(brand, theme::primary()));
 
     // Keep every view reachable when the terminal is narrow. Preserve the
     // numbered shortcuts while reducing gaps, then labels to their shortcut numbers.

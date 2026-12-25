@@ -11,7 +11,9 @@ use ratatui::{
 };
 
 use crate::app::App;
-use crate::network::process_activity::{ProcessActivity, ProcessActivitySnapshot};
+use crate::network::process_activity::{
+    DestinationActivity, ProcessActivity, ProcessActivitySnapshot, ProcessIdentity,
+};
 use crate::ui::{
     ActivityDirection, ActivitySection, ActivitySort, ActivityView, ClickAction, ClickableRegions,
     Component, ComponentContext, Effect, HandlerContext, RateUnit, UiState, draw_placeholder,
@@ -230,7 +232,10 @@ fn draw_activity(
     regions: &mut ClickableRegions,
 ) {
     let snapshot = app.get_process_activity_snapshot();
-    let basis = interface_basis(app);
+    let mut basis = interface_basis(app);
+    if basis.exact && state.privacy.extra() {
+        basis.label = state.privacy.interface(&basis.label).into_owned();
+    }
     state.activity_capture_area.set(Rect::default());
     if capture_only(state) {
         draw_capture(f, &snapshot, &basis, state, area);
@@ -256,6 +261,7 @@ fn draw_activity(
             state.activity_direction,
             summaries[0],
             &state.bar_animations,
+            state.privacy,
         );
         draw_interface_share(
             f,
@@ -264,6 +270,7 @@ fn draw_activity(
             state.rate_unit,
             summaries[1],
             &state.bar_animations,
+            state.privacy,
         );
     }
     let main = Layout::vertical([
@@ -304,6 +311,7 @@ fn draw_application_share(
     direction: ActivityDirection,
     area: Rect,
     animation: &glow_bar::BarAnimations,
+    privacy: crate::ui::PrivacyMode,
 ) {
     let inner = section_header(
         f,
@@ -342,7 +350,7 @@ fn draw_application_share(
             let share = window_share(application, direction);
             Row::new(vec![
                 Cell::from(truncate_with_ellipsis(
-                    &application.identity.name,
+                    &privacy.process(&application.identity.name),
                     usize::from(name_width),
                 ))
                 .style(theme::fg(if application.identity.attributed {
@@ -380,6 +388,7 @@ fn draw_interface_share(
     rate_unit: RateUnit,
     area: Rect,
     animation: &glow_bar::BarAnimations,
+    privacy: crate::ui::PrivacyMode,
 ) {
     let inner = section_header(
         f,
@@ -420,7 +429,10 @@ fn draw_interface_share(
                 bytes(&name) as f64 / total
             };
             Row::new(vec![
-                Cell::from(truncate_with_ellipsis(&name, usize::from(name_width))),
+                Cell::from(truncate_with_ellipsis(
+                    &privacy.interface(&name),
+                    usize::from(name_width),
+                )),
                 Cell::from(Line::from(animation.spans(
                     format!("activity/interface/{direction:?}/{name}"),
                     fraction,
@@ -617,6 +629,22 @@ fn draw_capture(
     );
 }
 
+fn identity_label(id: &ProcessIdentity, state: &UiState) -> String {
+    if state.privacy.extra() {
+        state.privacy.process(&id.name).into_owned()
+    } else {
+        id.display_name()
+    }
+}
+
+fn peer_label(peer: &DestinationActivity, state: &UiState) -> String {
+    if state.privacy.active() {
+        state.privacy.endpoint(peer.remote_addr)
+    } else {
+        peer.display_name()
+    }
+}
+
 fn draw_process_details(
     f: &mut Frame,
     snapshot: &ProcessActivitySnapshot,
@@ -646,7 +674,7 @@ fn draw_process_details(
             format!(
                 " {} · {}",
                 if individual { "Process" } else { "Application" },
-                id.display_name()
+                identity_label(id, state)
             )
         },
     );
@@ -693,7 +721,7 @@ fn draw_process_details(
     let mut lines = vec![
         field(
             if individual { "Process" } else { "Application" },
-            &process.identity.name,
+            state.privacy.process(&process.identity.name),
         ),
         field("Interface basis", &basis.label),
         field("Attribution", attribution),
@@ -725,6 +753,7 @@ fn draw_process_details(
                 process
                     .identity
                     .pid
+                    .filter(|_| !state.privacy.extra())
                     .map_or_else(|| "-".into(), |pid| pid.to_string()),
             ),
         );
@@ -764,8 +793,8 @@ fn draw_process_details(
             ),
         ));
         if let Some(peer) = top_destination(process, direction) {
-            lines.push(field("Top remote peer", peer.display_name()));
-            if peer.label.is_some() {
+            lines.push(field("Top remote peer", peer_label(peer, state)));
+            if !state.privacy.active() && peer.label.is_some() {
                 lines.push(field("Remote address", peer.remote_addr));
             }
         } else {
@@ -823,7 +852,7 @@ fn interface_window_bytes(basis: &InterfaceBasis, direction: ActivityDirection) 
 fn top_destination(
     process: &ProcessActivity,
     direction: ActivityDirection,
-) -> Option<&crate::network::process_activity::DestinationActivity> {
+) -> Option<&DestinationActivity> {
     match direction {
         ActivityDirection::Egress => process.top_tx_destination.as_ref(),
         ActivityDirection::Ingress => process.top_rx_destination.as_ref(),
@@ -921,7 +950,7 @@ fn draw_process_table(
     let label = if members {
         application.as_ref().map_or_else(
             || "Processes".to_string(),
-            |id| format!("{} · Processes", id.name),
+            |id| format!("{} · Processes", state.privacy.process(&id.name)),
         )
     } else {
         "Applications".to_string()
@@ -1013,7 +1042,7 @@ fn draw_process_table(
         .map(|(index, process)| {
             let mut cells = vec![
                 Cell::from(truncate_with_ellipsis(
-                    &process.identity.display_name(),
+                    &identity_label(&process.identity, state),
                     usize::from(name_width),
                 ))
                 .style(if process.identity.attributed {
@@ -1054,7 +1083,7 @@ fn draw_process_table(
                 ))));
                 cells.push(Cell::from(
                     top_destination(process, direction)
-                        .map(|peer| peer.display_name())
+                        .map(|peer| peer_label(peer, state))
                         .unwrap_or_else(|| "-".into()),
                 ));
             }
@@ -1232,6 +1261,7 @@ mod tests {
                     RateUnit::Bytes,
                     f.area(),
                     &glow_bar::BarAnimations::default(),
+                    Default::default(),
                 )
             });
             app.set_interface_rates_for_test(
@@ -1249,6 +1279,7 @@ mod tests {
                     RateUnit::Bytes,
                     f.area(),
                     &glow_bar::BarAnimations::default(),
+                    Default::default(),
                 )
             });
             assert_eq!(after[(2, 1)].symbol(), "接");
@@ -1272,6 +1303,7 @@ mod tests {
                     RateUnit::Bytes,
                     f.area(),
                     &glow_bar::BarAnimations::default(),
+                    Default::default(),
                 )
             });
             assert_eq!(ingress[(2, 1)].symbol(), "e");
