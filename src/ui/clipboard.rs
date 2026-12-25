@@ -34,6 +34,11 @@ pub fn clipboard_available(app: &App) -> bool {
 /// banner instead. `display_msg` is what's shown to the user
 /// (typically "label: value"), while `text` is the literal payload.
 pub fn copy_to_clipboard(text: &str, display_msg: &str, ui_state: &mut UiState, app: &App) {
+    // Covers both keyboard actions and mouse hits from the previous frame.
+    if ui_state.privacy.active() {
+        ui_state.clipboard_message = Some(("Copy disabled in privacy mode".into(), Instant::now()));
+        return;
+    }
     // Only the Linux/FreeBSD error path reads `app`.
     let _ = app;
     let result = Clipboard::new().and_then(|mut cb| cb.set_text(text));

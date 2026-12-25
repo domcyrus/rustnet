@@ -190,6 +190,7 @@ const GLOBAL_KEYS: &[HelpRow] = &[
     ("h, Esc", "Close this help overlay"),
     ("q", "Quit application (press twice to confirm)"),
     ("Ctrl+C", "Quit immediately"),
+    ("Shift+P", "Cycle privacy: Normal, Private, Extra Private"),
 ];
 
 const CONNECTION_NAV_KEYS: &[HelpRow] = &[

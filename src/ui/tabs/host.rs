@@ -129,7 +129,13 @@ fn draw_dns_analytics(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) -> 
             ctx.app.capture_error().is_some(),
         );
     }
-    draw_dns_evidence(f, chunks[1], &snapshot, ctx.app.capture_error().is_some());
+    draw_dns_evidence(
+        f,
+        chunks[1],
+        &snapshot,
+        ctx.app.capture_error().is_some(),
+        ctx.ui_state.privacy,
+    );
     draw_dns_questions(f, chunks[2], ctx, &snapshot);
     Ok(())
 }
@@ -183,6 +189,7 @@ fn draw_dns_evidence(
     area: Rect,
     snapshot: &DnsAnalyticsSnapshot,
     capture_failed: bool,
+    privacy: crate::ui::PrivacyMode,
 ) {
     if area.height == 0 {
         return;
@@ -192,7 +199,7 @@ fn draw_dns_evidence(
         area,
         section_title(format!(" Resolver Evidence ({})", snapshot.window_label())),
     );
-    let lines = dns_evidence_lines(snapshot, capture_failed, usize::from(inner.height));
+    let lines = dns_evidence_lines(snapshot, capture_failed, usize::from(inner.height), privacy);
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -201,6 +208,7 @@ fn dns_evidence_lines(
     snapshot: &DnsAnalyticsSnapshot,
     capture_failed: bool,
     height: usize,
+    privacy: crate::ui::PrivacyMode,
 ) -> Vec<Line<'static>> {
     let resolver_limit = if height < 7 { 2 } else { 3 };
     let mut lines = vec![Line::styled(
@@ -214,6 +222,7 @@ fn dns_evidence_lines(
             resolver,
             capture_failed,
             snapshot.approximate_latency,
+            privacy,
         ));
     }
     if snapshot.resolvers.len() > resolver_limit {
@@ -243,12 +252,16 @@ fn dns_evidence_lines(
         ));
     }
     for (issue, count) in groups.into_iter().take(available) {
-        lines.push(dns_issue_line(issue, Some(count)));
+        lines.push(dns_issue_line(issue, Some(count), privacy));
     }
     lines
 }
 
-pub(super) fn dns_issue_line(issue: &DnsIssue, count: Option<usize>) -> Line<'static> {
+pub(super) fn dns_issue_line(
+    issue: &DnsIssue,
+    count: Option<usize>,
+    privacy: crate::ui::PrivacyMode,
+) -> Line<'static> {
     let age = SystemTime::now()
         .duration_since(issue.at)
         .unwrap_or_default()
@@ -263,15 +276,20 @@ pub(super) fn dns_issue_line(issue: &DnsIssue, count: Option<usize>) -> Line<'st
     } else {
         theme::err()
     };
+    let resolver = privacy.endpoint(issue.resolver);
     let head = match count {
-        Some(n) => format!("{} {} x{n}", issue.resolver, issue.kind.label()),
-        None => format!("{} {}", issue.resolver, issue.kind.label()),
+        Some(n) => format!("{} {} x{n}", resolver, issue.kind.label()),
+        None => format!("{} {}", resolver, issue.kind.label()),
     };
     Line::from(vec![
         Span::styled(head, theme::fg(color)),
         label(format!(
             "  {age} ago  {}",
-            issue.query_name.as_deref().unwrap_or("unknown question")
+            issue
+                .query_name
+                .as_deref()
+                .map(|name| privacy.hostname(name))
+                .unwrap_or_else(|| "unknown question".into())
         )),
     ])
 }
@@ -280,6 +298,7 @@ pub(super) fn resolver_line(
     resolver: &crate::network::dns_analytics::DnsResolverStats,
     capture_failed: bool,
     approximate_latency: bool,
+    privacy: crate::ui::PrivacyMode,
 ) -> Line<'static> {
     let (health, level) = if capture_failed {
         ("unknown", super::HealthLevel::Warning)
@@ -303,7 +322,10 @@ pub(super) fn resolver_line(
         )
     };
     Line::from(vec![
-        Span::styled(format!("{} ", resolver.address), theme::fg(theme::text())),
+        Span::styled(
+            format!("{} ", privacy.endpoint(resolver.address)),
+            theme::fg(theme::text()),
+        ),
         Span::styled(health, theme::fg(level.color())),
         label(format!(
             "  fail {}/{}  wait {}  retry {}  {}",
@@ -567,7 +589,7 @@ fn draw_dns_questions(
             Line::from(super::count_span(question.failures as u64, theme::err())).right_aligned();
         if show_full {
             Row::new(vec![
-                Cell::from(question.name.clone()),
+                Cell::from(ctx.ui_state.privacy.hostname(&question.name)),
                 Cell::from(query_type),
                 Cell::from(Line::from(question.lookups.to_string()).right_aligned()),
                 Cell::from(nxdomain),
@@ -576,7 +598,7 @@ fn draw_dns_questions(
             ])
         } else {
             Row::new(vec![
-                Cell::from(question.name.clone()),
+                Cell::from(ctx.ui_state.privacy.hostname(&question.name)),
                 Cell::from(Line::from(question.lookups.to_string()).right_aligned()),
                 Cell::from(nxdomain),
                 Cell::from(failures),
@@ -633,6 +655,7 @@ fn draw_dns_questions(
 }
 
 fn draw_sockets(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) -> Result<()> {
+    let privacy = ctx.ui_state.privacy;
     let snapshot = ctx.app.get_socket_snapshot();
     let mut endpoints: Vec<&HostSocket> = snapshot
         .sockets
@@ -648,21 +671,21 @@ fn draw_sockets(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) -> Result
 
     let endpoint_width = endpoints
         .iter()
-        .map(|s| s.local_addr.to_string().len())
+        .map(|s| privacy.endpoint(s.local_addr).len())
         .max()
         .unwrap_or(0)
         .max(22);
     let peer_width = endpoints
         .iter()
         .filter_map(|s| s.remote_addr)
-        .map(|a| a.to_string().len())
+        .map(|a| privacy.endpoint(a).len())
         .max()
         .unwrap_or(0)
         .max(18);
     let process_width = endpoints
         .iter()
         .filter_map(|s| s.owner.as_ref())
-        .map(|o| crate::ui::format::cell_width(&o.name))
+        .map(|o| crate::ui::format::cell_width(&privacy.process(&o.name)))
         .max()
         .unwrap_or(0)
         .max(20);
@@ -703,12 +726,15 @@ fn draw_sockets(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) -> Result
                 "{} {state}",
                 socket.protocol
             ))));
-            lines.push(Line::from(format!("Local: {}", socket.local_addr)));
+            lines.push(Line::from(format!(
+                "Local: {}",
+                privacy.endpoint(socket.local_addr)
+            )));
             lines.push(Line::from(format!(
                 "Peer: {}",
                 socket
                     .remote_addr
-                    .map_or_else(|| "-".to_string(), |a| a.to_string())
+                    .map_or_else(|| "-".to_string(), |a| privacy.endpoint(a))
             )));
             lines.push(Line::from(format!(
                 "Service: {}",
@@ -718,7 +744,13 @@ fn draw_sockets(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) -> Result
             )));
             lines.push(Line::from(socket.owner.as_ref().map_or_else(
                 || "Process: -".to_string(),
-                |o| format!("Process: {} (PID {})", o.name, o.pid),
+                |o| {
+                    if privacy.extra() {
+                        format!("Process: {}", privacy.process(&o.name))
+                    } else {
+                        format!("Process: {} (PID {})", o.name, o.pid)
+                    }
+                },
             )));
             lines.push(Line::default());
         }
@@ -853,6 +885,7 @@ fn draw_endpoint_table(
     endpoints: &[&HostSocket],
     widths: &[Constraint; 7],
 ) {
+    let privacy = ctx.ui_state.privacy;
     let total = endpoints.len();
     let visible = usize::from(area.height.saturating_sub(2));
     let count = if total > visible && visible > 0 {
@@ -886,16 +919,22 @@ fn draw_endpoint_table(
                 .unwrap_or("-");
             let (pid, process) = socket.owner.as_ref().map_or_else(
                 || ("-".to_string(), "-".to_string()),
-                |owner| (owner.pid.to_string(), owner.name.clone()),
+                |owner| {
+                    if privacy.extra() {
+                        ("-".into(), privacy.process(&owner.name).into_owned())
+                    } else {
+                        (owner.pid.to_string(), owner.name.clone())
+                    }
+                },
             );
             Row::new(vec![
                 Cell::from(socket.protocol.to_string()),
                 Cell::from(state),
-                Cell::from(socket.local_addr.to_string()),
+                Cell::from(privacy.endpoint(socket.local_addr)),
                 Cell::from(
                     socket
                         .remote_addr
-                        .map_or_else(|| "-".to_string(), |peer| peer.to_string()),
+                        .map_or_else(|| "-".to_string(), |peer| privacy.endpoint(peer)),
                 ),
                 Cell::from(service.to_string()),
                 Cell::from(Line::from(pid).right_aligned()),

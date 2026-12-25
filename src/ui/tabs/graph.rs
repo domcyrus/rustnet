@@ -160,7 +160,10 @@ fn draw_graph_tab(
     ui_state.graph_compact.set(compact);
     let traffic_history = app.get_traffic_history();
     let traffic_interface = app.get_traffic_interface();
-    let traffic_scope = traffic_interface.as_deref().unwrap_or("all interfaces");
+    let traffic_scope = traffic_interface
+        .as_deref()
+        .map(|name| ui_state.privacy.interface(name));
+    let traffic_scope = traffic_scope.as_deref().unwrap_or("all interfaces");
     let analytics = GraphAnalytics::from_connections(connections);
 
     if compact {
@@ -178,13 +181,7 @@ fn draw_graph_tab(
             GraphSection::Health => {
                 draw_health_panels(f, app, &traffic_history, &analytics, ui_state, inner)
             }
-            GraphSection::Distribution => draw_distribution_panels(
-                f,
-                &analytics,
-                inner,
-                &ui_state.bar_animations,
-                ui_state.rate_unit,
-            ),
+            GraphSection::Distribution => draw_distribution_panels(f, &analytics, inner, ui_state),
         }
         return;
     }
@@ -206,13 +203,7 @@ fn draw_graph_tab(
         sections[0],
     ));
     draw_health_panels(f, app, &traffic_history, &analytics, ui_state, sections[1]);
-    draw_distribution_panels(
-        f,
-        &analytics,
-        sections[2],
-        &ui_state.bar_animations,
-        ui_state.rate_unit,
-    );
+    draw_distribution_panels(f, &analytics, sections[2], ui_state);
 }
 
 fn draw_traffic_panels(
@@ -295,14 +286,24 @@ fn draw_distribution_panels(
     f: &mut Frame,
     analytics: &GraphAnalytics<'_>,
     area: Rect,
-    animation: &glow_bar::BarAnimations,
-    rate_unit: RateUnit,
+    state: &UiState,
 ) {
     let panels = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
         .spacing(2)
         .split(area);
-    draw_app_distribution(f, &analytics.app_distribution, panels[0], animation);
-    draw_top_processes(f, &analytics.process_traffic, panels[1], rate_unit);
+    draw_app_distribution(
+        f,
+        &analytics.app_distribution,
+        panels[0],
+        &state.bar_animations,
+    );
+    draw_top_processes(
+        f,
+        &analytics.process_traffic,
+        panels[1],
+        state.rate_unit,
+        state.privacy,
+    );
 }
 
 /// Draw the RX/TX traffic waves: mirrored around a shared center time axis
@@ -610,6 +611,7 @@ fn draw_top_processes(
     process_traffic: &HashMap<&str, f64>,
     area: Rect,
     rate_unit: RateUnit,
+    privacy: crate::ui::PrivacyMode,
 ) {
     let inner = section_header(f, area, section_title(" Top Processes · smoothed 10s avg"));
 
@@ -623,7 +625,7 @@ fn draw_top_processes(
     let rows: Vec<Row> = top_processes
         .into_iter()
         .map(|(name, rate)| {
-            let display_name = truncate_with_ellipsis(name, name_width);
+            let display_name = truncate_with_ellipsis(&privacy.process(name), name_width);
             Row::new(vec![
                 Cell::from(display_name),
                 Cell::from(Line::from(format_rate(rate, rate_unit)).right_aligned())
@@ -946,7 +948,13 @@ mod tests {
         }
         for width in [28, 80, 160] {
             let output = crate::ui::test_support::render(width, 10, |f| {
-                draw_top_processes(f, &traffic, Rect::new(0, 0, width, 10), RateUnit::Bytes);
+                draw_top_processes(
+                    f,
+                    &traffic,
+                    Rect::new(0, 0, width, 10),
+                    RateUnit::Bytes,
+                    Default::default(),
+                );
             });
             assert!(
                 output.contains("p06"),
@@ -955,7 +963,13 @@ mod tests {
             assert!(!output.contains("p07"));
             let expected = truncate_with_ellipsis(name, usize::from(width - 13));
             let buffer = crate::ui::test_support::render_buffer(width, 10, |f| {
-                draw_top_processes(f, &traffic, Rect::new(0, 0, width, 10), RateUnit::Bytes);
+                draw_top_processes(
+                    f,
+                    &traffic,
+                    Rect::new(0, 0, width, 10),
+                    RateUnit::Bytes,
+                    Default::default(),
+                );
             });
             // Compare rendered graphemes, omitting the continuation cells of wide glyphs.
             let mut rendered = String::new();

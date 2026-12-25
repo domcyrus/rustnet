@@ -139,6 +139,7 @@ struct DetailsBuilder<'a> {
     lines: Vec<Line<'a>>,
     fields: Vec<Option<(String, String)>>,
     label_style: Style,
+    hide_values: bool,
 }
 
 impl<'a> DetailsBuilder<'a> {
@@ -147,6 +148,7 @@ impl<'a> DetailsBuilder<'a> {
             lines: Vec::new(),
             fields: Vec::new(),
             label_style,
+            hide_values: false,
         }
     }
 
@@ -211,6 +213,11 @@ impl<'a> DetailsBuilder<'a> {
     /// Push a label-value line whose rendered value differs from what
     /// click-to-copy yields (a shortened path, say).
     fn field_with_copy(&mut self, label: &str, display: String, copy: String, value_style: Style) {
+        let (display, copy) = if self.hide_values {
+            (NONE_PLACEHOLDER.to_owned(), None)
+        } else {
+            (display, Some((label.to_owned(), copy)))
+        };
         self.lines.push(Line::from(vec![
             Span::styled(
                 format!("{:<width$}", label, width = DETAIL_LABEL_WIDTH),
@@ -218,7 +225,7 @@ impl<'a> DetailsBuilder<'a> {
             ),
             Span::styled(display, value_style),
         ]));
-        self.fields.push(Some((label.to_string(), copy)));
+        self.fields.push(copy);
     }
 
     /// Push an RTT field with the value colored by latency
@@ -920,6 +927,7 @@ pub(in crate::ui) fn draw_connection_details(
 
     let conn_idx = ui_state.get_selected_index(connections).unwrap_or(0);
     let conn = &connections[conn_idx];
+    let privacy = ui_state.privacy;
 
     // Keep the continuity strip and information cards at the top, with a
     // bounded Traffic section anchored above the footer on the dashboard.
@@ -1015,16 +1023,24 @@ pub(in crate::ui) fn draw_connection_details(
     }
     details.field_styled(
         "Local Address",
-        annotated_addr(conn.local_addr, conn.local_addr_kind),
+        if privacy.active() {
+            privacy.endpoint(conn.local_addr)
+        } else {
+            annotated_addr(conn.local_addr, conn.local_addr_kind)
+        },
         theme::fg(theme::field_local_addr()),
     );
     details.field_styled(
         "Remote Address",
-        annotated_remote_addr(
-            conn.remote_addr,
-            conn.remote_addr_kind,
-            conn.remote_is_gateway,
-        ),
+        if privacy.active() {
+            privacy.endpoint(conn.remote_addr)
+        } else {
+            annotated_remote_addr(
+                conn.remote_addr,
+                conn.remote_addr_kind,
+                conn.remote_is_gateway,
+            )
+        },
         theme::fg(theme::field_remote_addr()),
     );
     details.field_styled(
@@ -1034,15 +1050,20 @@ pub(in crate::ui) fn draw_connection_details(
     );
     details.field_styled(
         "State",
-        conn.state().into_owned(),
+        privacy.state(conn).into_owned(),
         theme::fg(state_color(conn)),
     );
     details.field_styled_opt(
         "Process",
-        conn.process_name.clone(),
+        conn.process_name
+            .as_deref()
+            .map(|name| privacy.process(name).into_owned()),
         theme::fg(theme::field_process()),
     );
-    details.field_opt("PID", conn.pid.map(|p| p.to_string()));
+    details.field_opt(
+        "PID",
+        conn.pid.filter(|_| !privacy.extra()).map(|p| p.to_string()),
+    );
     details.field_styled_opt(
         "Service",
         conn.service_name.clone(),
@@ -1050,7 +1071,7 @@ pub(in crate::ui) fn draw_connection_details(
     );
     details.field_opt(
         "Observed VLANs",
-        (!conn.observed_vlan_ids.is_empty()).then(|| {
+        (!privacy.extra() && !conn.observed_vlan_ids.is_empty()).then(|| {
             conn.observed_vlan_ids
                 .iter()
                 .map(u16::to_string)
@@ -1065,7 +1086,7 @@ pub(in crate::ui) fn draw_connection_details(
     // Skip ARP (DNS lookups generate ARP traffic) and broadcast/multicast
     // endpoints (including subnet-directed broadcasts).
     let (local_hostname, remote_hostname) = dns_resolver
-        .filter(|_| conn.protocol != Protocol::Arp)
+        .filter(|_| !privacy.active() && conn.protocol != Protocol::Arp)
         .map(|resolver| {
             (
                 (conn.local_addr_kind == AddrKind::Unicast)
@@ -1081,10 +1102,14 @@ pub(in crate::ui) fn draw_connection_details(
     // MAC + vendor from the neighbor cache (learned from ARP and NDP).
     // Present only for on-link addresses that appeared in such an exchange,
     // so a public remote can never show the router's identity.
-    let (local_mac, remote_mac) = (
-        ctx.app.lookup_neighbor(conn.local_addr.ip()),
-        ctx.app.lookup_neighbor(conn.remote_addr.ip()),
-    );
+    let (local_mac, remote_mac) = if privacy.active() {
+        (None, None)
+    } else {
+        (
+            ctx.app.lookup_neighbor(conn.local_addr.ip()),
+            ctx.app.lookup_neighbor(conn.remote_addr.ip()),
+        )
+    };
     let format_mac = |entry: crate::network::neighbors::NeighborEntry| {
         if let Some(vendor) = entry.vendor {
             format!("{} ({})", entry.mac, vendor)
@@ -1153,9 +1178,21 @@ pub(in crate::ui) fn draw_connection_details(
         theme::fg(theme::field_remote_addr()),
     );
     let location_value_style = theme::fg(theme::field_location());
-    details.field_styled_opt("Country", country, location_value_style);
-    details.field_styled_opt("City", city, location_value_style);
-    details.field_styled_opt("ASN", asn, location_value_style);
+    details.field_styled_opt(
+        "Country",
+        country.filter(|_| !privacy.extra()),
+        location_value_style,
+    );
+    details.field_styled_opt(
+        "City",
+        city.filter(|_| !privacy.extra()),
+        location_value_style,
+    );
+    details.field_styled_opt(
+        "ASN",
+        asn.filter(|_| !privacy.extra()),
+        location_value_style,
+    );
 
     // Richer process attribution. Every row renders with a placeholder when
     // the platform's lookup could not resolve it, so the cards below keep
@@ -1166,6 +1203,7 @@ pub(in crate::ui) fn draw_connection_details(
     // a class distinction, not missing data.
     let process_value_style = theme::fg(theme::field_process());
     let attribution_start = details.rows();
+    details.hide_values = privacy.extra();
     details.section("Attribution");
 
     details.field_styled_opt(
@@ -1268,6 +1306,7 @@ pub(in crate::ui) fn draw_connection_details(
 
     // The section heading carries both the label and the protocol, so no
     // redundant "Application: <proto>" field is needed below.
+    details.hide_values = false;
     let application_start = details.rows();
     if let Some(dpi) = &conn.dpi_info {
         details.section_styled(
@@ -1285,7 +1324,11 @@ pub(in crate::ui) fn draw_connection_details(
         details.section_styled(title, theme::bold_fg(non_dpi_app_color()));
     }
     crate::connection_details::visit_application_fields(conn, |field| {
-        if field.value.is_some() {
+        // Packet-supplied strings can contain identifiers even outside the
+        // hostname fields. Only expose known protocol metadata in private views.
+        if privacy.active() && !crate::ui::privacy::safe_metadata(field.label) {
+            details.field_opt(field.label, None);
+        } else if field.value.is_some() {
             if field.warning {
                 details.field_styled_opt(field.label, field.value, theme::fg(theme::warn()));
             } else if field.positive {
@@ -1306,7 +1349,11 @@ pub(in crate::ui) fn draw_connection_details(
     // Name and provenance on separate rows: a combined value clips at
     // the card boundary for hostnames of ordinary length, hiding the
     // provenance entirely.
-    let (attributed_name, attributed_via) = match &conn.attributed_hostname {
+    let attributed = conn
+        .attributed_hostname
+        .as_ref()
+        .filter(|_| !privacy.active());
+    let (attributed_name, attributed_via) = match attributed {
         Some(att) => {
             let source = match att.source {
                 crate::network::types::AttributionSource::CapturedDns => "Captured DNS",
@@ -1524,10 +1571,12 @@ pub(in crate::ui) fn draw_connection_details(
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or("?");
+    let process_label = privacy.process(process_label);
+    let remote = privacy.endpoint(conn.remote_addr);
     let detail_title = if conn.is_historic {
-        format!(" Historic · {} → {}", process_label, conn.remote_addr)
+        format!(" Historic · {process_label} → {remote}")
     } else {
-        format!(" {} → {}", process_label, conn.remote_addr)
+        format!(" {process_label} → {remote}")
     };
     let title_style = if conn.is_historic {
         theme::fg(theme::faint()).add_modifier(Modifier::DIM | Modifier::BOLD)
@@ -1547,7 +1596,7 @@ pub(in crate::ui) fn draw_connection_details(
     } else {
         state_color(conn)
     };
-    let mut badges: Vec<Vec<Span<'static>>> = vec![pill(&conn.state(), state_bg)];
+    let mut badges: Vec<Vec<Span<'static>>> = vec![pill(&privacy.state(conn), state_bg)];
     let moving = conn.current_incoming_rate_bps > 0.0 || conn.current_outgoing_rate_bps > 0.0;
     if !conn.is_historic && moving {
         badges.push(chip(&format!(
@@ -1573,7 +1622,7 @@ pub(in crate::ui) fn draw_connection_details(
     }
     // Same rule as the footer's copy hint: no point pointing at fields whose
     // only outcome would be a clipboard error.
-    if crate::ui::clipboard_available(ctx.app) {
+    if !privacy.active() && crate::ui::clipboard_available(ctx.app) {
         suffix.push(Span::styled(
             " · click a field to copy",
             theme::fg(theme::muted()),

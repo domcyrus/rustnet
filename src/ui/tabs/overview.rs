@@ -630,7 +630,7 @@ fn connections_title<'a>(
         // The query itself rides along as a chip, so what is being
         // filtered on stays visible without reopening filter mode.
         let query = ui_state.filter_query.trim();
-        if !query.is_empty() {
+        if !query.is_empty() && !ui_state.privacy.active() {
             spans.push(Span::raw(" "));
             spans.extend(badge::chip(&truncate_with_ellipsis(query, FILTER_CHIP_MAX)));
         }
@@ -714,6 +714,7 @@ fn draw_grouped_connections_list(
                 };
                 let pid = connection
                     .pid
+                    .filter(|_| !ui_state.privacy.extra())
                     .map(|p| p.to_string())
                     .unwrap_or_else(|| NONE_PLACEHOLDER.to_string());
                 let process_cell = Line::from(vec![
@@ -752,6 +753,7 @@ fn group_header_row<'a>(
         .iter()
         .map(|col| match col.id {
             ColumnId::Process => {
+                let process_name = ui_state.privacy.process(process_name);
                 let line = if ui_state.show_historic && stats.historic_count > 0 {
                     Line::from(vec![
                         Span::styled(
@@ -874,6 +876,7 @@ fn dns_health_line(snapshot: &DnsAnalyticsSnapshot, capture_failed: bool) -> Lin
 fn tcp_handshake_lines(
     snapshot: &crate::network::tcp_attempts::TcpAttemptSnapshot,
     capture_incomplete: bool,
+    privacy: crate::ui::PrivacyMode,
 ) -> Vec<Line<'static>> {
     let c = &snapshot.total;
     let failed = c.reset + c.no_handshake;
@@ -933,7 +936,7 @@ fn tcp_handshake_lines(
     // Successful IPv6 destinations cannot dilute a failing IPv4 destination.
     if let Some((address, counts)) = worst {
         lines.push(Line::from(truncate_with_ellipsis(
-            &format!("Worst: {address}"),
+            &format!("Worst: {}", privacy.endpoint(*address)),
             max_width,
         )));
         lines.push(Line::from(format!(
@@ -953,7 +956,7 @@ fn tcp_handshake_lines(
     target_os = "linux",
     all(target_os = "macos", feature = "macos-sandbox")
 ))]
-fn privilege_line() -> Line<'static> {
+fn privilege_line(private: bool) -> Line<'static> {
     let uid = crate::network::privileges::effective_uid();
     let (priv_label, priv_style) = if uid == 0 {
         (
@@ -961,7 +964,12 @@ fn privilege_line() -> Line<'static> {
             theme::fg(theme::warn()),
         )
     } else {
-        (format!("Process: UID {uid}"), theme::fg(theme::ok()))
+        let label = if private {
+            "Process: unprivileged".to_owned()
+        } else {
+            format!("Process: UID {uid}")
+        };
+        (label, theme::fg(theme::ok()))
     };
     Line::from(Span::styled(priv_label, priv_style))
 }
@@ -1104,7 +1112,7 @@ fn draw_stats_panel(
                 Line::from(available_indicator),
             ],
             &features,
-            privilege_line(),
+            privilege_line(state.privacy.extra()),
         )
     };
 
@@ -1129,7 +1137,7 @@ fn draw_stats_panel(
         sandbox_lines(
             vec![sandbox_status_line("Seatbelt: ", &sandbox_info.status)],
             &features,
-            privilege_line(),
+            privilege_line(state.privacy.extra()),
         )
     };
 
@@ -1193,7 +1201,7 @@ fn draw_stats_panel(
     let detection_status = app.get_process_detection_status();
     let (link_layer_type, is_tunnel) = app.get_link_layer_info();
     let capture_lines = capture_summary_lines(
-        &interface_name,
+        &state.privacy.interface(&interface_name),
         &link_layer_type,
         is_tunnel,
         &detection_status.method,
@@ -1225,7 +1233,11 @@ fn draw_stats_panel(
 
     let capture_failed = app.capture_error().is_some();
     let capture_incomplete = capture_failed || queue_drops > 0 || capture_drops > 0;
-    let tcp_lines = tcp_handshake_lines(&app.get_tcp_attempt_snapshot(), capture_incomplete);
+    let tcp_lines = tcp_handshake_lines(
+        &app.get_tcp_attempt_snapshot(),
+        capture_incomplete,
+        state.privacy,
+    );
     let tcp_line_count = tcp_lines.len();
     let mut network_stats_text: Vec<Line> = vec![
         Line::from(vec![
@@ -1415,7 +1427,7 @@ fn draw_stats_panel(
             ),
         ]));
         lines.push(section_separator(inner_area.width.saturating_sub(2)));
-        lines.extend(interface_error_lines(app, usize::MAX));
+        lines.extend(interface_error_lines(app, usize::MAX, state.privacy));
         lines.push(section_separator(inner_area.width.saturating_sub(2)));
         lines.extend(security_lines);
         crate::ui::widgets::scrollbar::draw_scrolled_text(
@@ -1655,14 +1667,18 @@ fn draw_interface_stats_with_graph(
 
     // Reserve the heading and a possible overflow summary.
     let max_interfaces = usize::from(sections[2].height).saturating_sub(2);
-    let interface_text = interface_error_lines(app, max_interfaces);
+    let interface_text = interface_error_lines(app, max_interfaces, state.privacy);
     let interface_para = Paragraph::new(interface_text);
     f.render_widget(interface_para, sections[2]);
 
     Ok(())
 }
 
-fn interface_error_lines(app: &App, max_interfaces: usize) -> Vec<Line<'static>> {
+fn interface_error_lines(
+    app: &App,
+    max_interfaces: usize,
+    privacy: crate::ui::PrivacyMode,
+) -> Vec<Line<'static>> {
     // Errors/drops only; rates are in the sparklines above.
     let all_interface_stats = app.get_interface_stats();
 
@@ -1712,7 +1728,7 @@ fn interface_error_lines(app: &App, max_interfaces: usize) -> Vec<Line<'static>>
             let total_drops = stat.rx_dropped + stat.tx_dropped;
 
             lines.push(Line::from(vec![
-                Span::raw(format!("{}: ", stat.interface_name)),
+                Span::raw(format!("{}: ", privacy.interface(&stat.interface_name))),
                 Span::raw("Err: "),
                 super::count_span(total_errors, theme::err()),
                 Span::raw("  Drop: "),
@@ -2076,7 +2092,7 @@ mod tcp_handshake_tests {
     use crate::network::tcp_attempts::{AttemptCounts, TcpAttemptSnapshot};
 
     fn text(s: &TcpAttemptSnapshot, incomplete: bool) -> String {
-        let lines = tcp_handshake_lines(s, incomplete);
+        let lines = tcp_handshake_lines(s, incomplete, Default::default());
         assert!((1..=5).contains(&lines.len()));
         assert!(lines[0].to_string().starts_with("TCP (5m): "));
         assert!(lines[0].width() <= usize::from(SYSTEM_PANEL_WIDTH) - 3);
@@ -2090,15 +2106,15 @@ mod tcp_handshake_tests {
     #[test]
     fn distinguishes_pending_recovery_failures_and_incomplete_evidence() {
         let mut s = TcpAttemptSnapshot::default();
-        assert_eq!(tcp_handshake_lines(&s, false).len(), 1);
+        assert_eq!(tcp_handshake_lines(&s, false, Default::default()).len(), 1);
         assert!(text(&s, false).contains("not observed"));
         s.pending = 1;
-        assert_eq!(tcp_handshake_lines(&s, false).len(), 1);
+        assert_eq!(tcp_handshake_lines(&s, false, Default::default()).len(), 1);
         assert!(text(&s, false).contains("checking"));
         s.pending = 0;
         s.total.completed = 4;
         s.total.established = 4;
-        assert_eq!(tcp_handshake_lines(&s, false).len(), 1);
+        assert_eq!(tcp_handshake_lines(&s, false, Default::default()).len(), 1);
         assert!(text(&s, false).contains("healthy"));
         s.total.anomalous = 1;
         s.total.recovered_anomalies = 1;
@@ -2156,7 +2172,7 @@ mod tcp_handshake_tests {
         assert!(rendered.contains("5/36 failed"));
         assert!(rendered.contains("4 recovered"));
         assert!(
-            tcp_handshake_lines(&s, false)
+            tcp_handshake_lines(&s, false, Default::default())
                 .iter()
                 .all(|line| line.width() <= usize::from(SYSTEM_PANEL_WIDTH) - 3)
         );

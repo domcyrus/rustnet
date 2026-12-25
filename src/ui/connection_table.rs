@@ -314,6 +314,9 @@ fn remote_display(
     dns_resolver: Option<&DnsResolver>,
     max_width: usize,
 ) -> String {
+    if ui_state.privacy.active() {
+        return ui_state.privacy.endpoint(conn.remote_addr);
+    }
     if ui_state.show_hostnames
         && conn.protocol != Protocol::Arp
         && conn.remote_addr_kind == AddrKind::Unicast
@@ -524,6 +527,7 @@ pub(in crate::ui) fn connection_row<'a>(
     let (row_override, paint) = staleness_style(conn, selected);
     let cell_style = |c: Color| paint.style(c);
 
+    let privacy = ui_state.privacy;
     let mut process_override = process_override;
     let cells: Vec<Cell<'a>> = columns
         .iter()
@@ -537,7 +541,11 @@ pub(in crate::ui) fn connection_row<'a>(
                     return Cell::from(Line::from(spans))
                         .style(theme::stale_fade(Style::default(), paint.fade));
                 }
-                let full = process_text(conn);
+                let full = if privacy.extra() {
+                    privacy.process(crate::ui::process_group_label(conn)).into_owned()
+                } else {
+                    process_text(conn)
+                };
                 let budget = (col.width as usize).saturating_sub(STRIPE_GUTTER);
                 spans.push(Span::raw(truncate_with_ellipsis(&full, budget)));
                 Cell::from(Line::from(spans)).style(process_style(conn, paint))
@@ -549,6 +557,8 @@ pub(in crate::ui) fn connection_row<'a>(
                 col.width as usize,
             ))
             .style(cell_style(theme::field_remote_addr())),
+            ColumnId::Local if privacy.active() => Cell::from(privacy.endpoint(conn.local_addr))
+                .style(cell_style(theme::field_local_addr())),
             ColumnId::Local => Cell::from(endpoint_display(
                 conn.local_addr,
                 conn.local_addr_kind,
@@ -556,6 +566,7 @@ pub(in crate::ui) fn connection_row<'a>(
                 col.width as usize,
             ))
             .style(cell_style(theme::field_local_addr())),
+            ColumnId::Location if privacy.extra() => Cell::from(NONE_PLACEHOLDER),
             ColumnId::Location => {
                 let location = conn
                     .geoip_info
@@ -569,7 +580,7 @@ pub(in crate::ui) fn connection_row<'a>(
                     truncate_with_ellipsis(&service_text(conn, ui_state), col.width as usize);
                 Cell::from(service).style(cell_style(theme::field_service()))
             }
-            ColumnId::Application => application_cell(conn, col.width, paint),
+            ColumnId::Application => application_cell(conn, col.width, paint, privacy.active()),
             ColumnId::State => {
                 // Historic connections show "closed" instead of their last
                 // TCP state; DIM + "closed" is the NO_COLOR-safe cue.
@@ -579,7 +590,7 @@ pub(in crate::ui) fn connection_row<'a>(
                     // Most states fit the fixed width; the odd long one
                     // (e.g. "ECHO_REP(12345)") ellipsizes instead of
                     // hard-clipping.
-                    let state = truncate_with_ellipsis(&conn.state(), col.width as usize);
+                    let state = truncate_with_ellipsis(&privacy.state(conn), col.width as usize);
                     Cell::from(state).style(paint.signal().style(state_color(conn)))
                 }
             }
@@ -698,13 +709,13 @@ fn process_style(conn: &Connection, paint: CellPaint) -> Style {
 
 /// Merged transport, detected application, and optional DNS-inferred name.
 /// Compact columns omit metadata, including inferred names.
-fn application_cell<'a>(conn: &Connection, width: u16, paint: CellPaint) -> Cell<'a> {
+fn application_cell<'a>(conn: &Connection, width: u16, paint: CellPaint, private: bool) -> Cell<'a> {
     let proto = conn.protocol.as_str();
     let mut spans = vec![Span::styled(proto, paint.style(theme::muted()))];
     let mut used = crate::ui::format::cell_width(proto);
     if let Some(dpi) = &conn.dpi_info {
         let budget = (width as usize).saturating_sub(used + 1);
-        let app = if width >= APP_WIDTH_FULL {
+        let app = if !private && width >= APP_WIDTH_FULL {
             truncate_with_ellipsis(&dpi.application.to_string(), budget)
         } else {
             truncate_with_ellipsis(dpi.application.sort_key(), budget)
@@ -713,7 +724,8 @@ fn application_cell<'a>(conn: &Connection, width: u16, paint: CellPaint) -> Cell
         spans.push(Span::styled("·", paint.style(theme::muted())));
         spans.push(Span::styled(app, paint.style(dpi_color(&dpi.application))));
     }
-    if width >= APP_WIDTH_FULL
+    if !private
+        && width >= APP_WIDTH_FULL
         && conn.authoritative_hostname().is_none()
         && let Some(att) = &conn.attributed_hostname
     {
@@ -1373,14 +1385,14 @@ mod tests {
 
         let paint = CellPaint::PLAIN;
         assert_eq!(
-            application_cell(&conn, 40, paint),
+            application_cell(&conn, 40, paint, false),
             Cell::from(Line::from(vec![
                 Span::raw("UDP"),
                 Span::raw(" (~example.com)")
             ]))
         );
         assert_eq!(
-            application_cell(&conn, APP_WIDTH_COMPACT, paint),
+            application_cell(&conn, APP_WIDTH_COMPACT, paint, false),
             Cell::from(Line::from(vec![Span::raw("UDP")]))
         );
 
@@ -1388,7 +1400,7 @@ mod tests {
             application: ApplicationProtocol::Https(HttpsInfo { tls_info: None }),
         });
         assert_eq!(
-            application_cell(&conn, 40, paint),
+            application_cell(&conn, 40, paint, false),
             Cell::from(Line::from(vec![
                 Span::raw("UDP"),
                 Span::raw("·"),
@@ -1398,7 +1410,7 @@ mod tests {
         );
         conn.attributed_hostname.as_mut().unwrap().name = "a".repeat(80);
         assert_eq!(
-            application_cell(&conn, APP_WIDTH_FULL, paint),
+            application_cell(&conn, APP_WIDTH_FULL, paint, false),
             Cell::from(Line::from(vec![
                 Span::raw("UDP"),
                 Span::raw("·"),
@@ -1427,7 +1439,7 @@ mod tests {
         );
 
         assert_eq!(
-            application_cell(&conn, 40, paint),
+            application_cell(&conn, 40, paint, false),
             Cell::from(Line::from(vec![
                 Span::raw("UDP"),
                 Span::raw("·"),

@@ -54,6 +54,13 @@ pub fn dispatch_key(
     use crossterm::event::{KeyCode, KeyModifiers};
     if !ctx.ui_state.filter_mode || ctx.ui_state.show_help {
         match (key.code, key.modifiers) {
+            (KeyCode::Char('P'), KeyModifiers::NONE | KeyModifiers::SHIFT)
+            | (KeyCode::Char('p'), KeyModifiers::SHIFT) => {
+                ctx.ui_state.privacy = ctx.ui_state.privacy.next();
+                // A previous copy confirmation can contain a raw address.
+                ctx.ui_state.clipboard_message = None;
+                return Some(Vec::new());
+            }
             (KeyCode::Char(n @ '1'..='5'), KeyModifiers::NONE) => {
                 ctx.ui_state.jump_to_tab(n as usize - '1' as usize);
                 return Some(Vec::new());
@@ -132,6 +139,8 @@ pub fn set_no_color(enabled: bool) {
     NO_COLOR.store(enabled, Ordering::Relaxed);
 }
 
+mod privacy;
+pub use privacy::PrivacyMode;
 mod state;
 pub(crate) use crate::network::process_activity::process_group_label;
 pub use state::{
@@ -389,7 +398,13 @@ pub fn draw(
 
     // A capture failure can need a second row, so the status bar is measured
     // before the layout is split.
-    let capture_error = app.capture_error();
+    let capture_error = app.capture_error().map(|message| {
+        if ui_state.privacy.active() {
+            "Capture failed (details hidden)".to_owned()
+        } else {
+            message
+        }
+    });
     let status_height = status_bar_height(capture_error.as_deref(), f.area().width);
 
     let chunks = if ui_state.filter_row_visible() {
@@ -419,7 +434,7 @@ pub fn draw(
     let capture_interface = app.get_current_interface();
     let (link_type, _is_tunnel) = app.get_link_layer_info();
     let capture = CaptureCluster {
-        interface: capture_interface.as_deref(),
+        interface: capture_interface.as_deref().filter(|_| !ui_state.privacy.extra()),
         link_type: Some(link_type.as_str()).filter(|link| *link != "Unknown"),
         failed: capture_error.is_some(),
     };
@@ -500,7 +515,7 @@ pub fn draw(
     draw_status_bar(
         f,
         ui_state,
-        clipboard_available(app),
+        !ui_state.privacy.active() && clipboard_available(app),
         capture_error.as_deref(),
         status_area,
     );
