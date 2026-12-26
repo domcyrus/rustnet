@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{
     Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -25,26 +25,86 @@ const WINDOW: usize = CryptoFrameReassembler::MAX_BUFFER_SIZE;
 
 type Stream = (SocketAddr, SocketAddr, Option<u16>);
 
+// Both directions use the same bit so SYN and RST can invalidate the reverse
+// stream too. Collisions only cause an extra lookup under the lock.
+fn port_bit(a: u16, b: u16) -> usize {
+    1usize.wrapping_shl(u32::from(a ^ b))
+}
+
+enum Fragments {
+    InOrder(Vec<u8>),
+    Sparse(Box<CryptoFrameReassembler>),
+}
+
+impl Fragments {
+    fn new(payload: &[u8], record_end: usize) -> Self {
+        // Reserve room for the common second segment, but don't let a tiny
+        // prefix with a large declared length force a large allocation.
+        let hint = record_end.min(payload.len() * 2).min(4096);
+        let mut bytes = Vec::with_capacity(payload.len().max(hint));
+        bytes.extend_from_slice(payload);
+        Self::InOrder(bytes)
+    }
+
+    fn append(&mut self, offset: usize, data: &[u8]) -> Option<&[u8]> {
+        if let Self::InOrder(bytes) = self
+            && offset > bytes.len()
+        {
+            // Only a gap needs a range map. Move the prefix into it once.
+            let sparse = CryptoFrameReassembler::from_prefix(std::mem::take(bytes));
+            *self = Self::Sparse(Box::new(sparse));
+        }
+        match self {
+            Self::InOrder(bytes) => {
+                // Retransmissions keep the first observed bytes.
+                let overlap = (bytes.len() - offset).min(data.len());
+                let tail = &data[overlap..];
+                if bytes.capacity() > WINDOW / 2 && bytes.len() + tail.len() > bytes.capacity() {
+                    bytes.reserve_exact(WINDOW - bytes.len());
+                }
+                bytes.extend_from_slice(tail);
+                Some(bytes)
+            }
+            Self::Sparse(sparse) => {
+                sparse.add_fragment_slice(offset as u64, data).ok()?;
+                Some(sparse.contiguous_prefix())
+            }
+        }
+    }
+}
+
 struct Pending {
     start: u32,
     created: Instant,
-    fragments: CryptoFrameReassembler,
+    fragments: Fragments,
     // Bound repeated scans, including overlapping segments and retransmits.
     remaining: u8,
 }
 
 #[derive(Default)]
 struct State {
+    ports: usize,
     streams: HashMap<Stream, Pending>,
-    last_sweep: Option<Instant>,
 }
 
 /// Shared by workers at ordered commit time. For single-parser use,
 /// `PacketParser` already performs this step by default.
-#[derive(Default)]
 pub struct TlsHelloReassembler {
-    active: AtomicBool,
+    ports: AtomicUsize,
+    epoch: Instant,
+    last_sweep: AtomicUsize,
     state: Mutex<State>,
+}
+
+impl Default for TlsHelloReassembler {
+    fn default() -> Self {
+        Self {
+            ports: AtomicUsize::new(0),
+            epoch: Instant::now(),
+            last_sweep: AtomicUsize::new(0),
+            state: Mutex::default(),
+        }
+    }
 }
 
 impl TlsHelloReassembler {
@@ -60,19 +120,29 @@ impl TlsHelloReassembler {
             return;
         };
         let payload = &frame[start..end];
+        let ports = self.ports.load(Ordering::Relaxed);
         let candidate = payload.first() == Some(&22);
-        if !self.active.load(Ordering::Relaxed) {
-            if !candidate {
+        if ports == 0 && !candidate {
+            return;
+        }
+        let bit = port_bit(packet.local_addr.port(), packet.remote_addr.port());
+        let matched = ports & bit != 0;
+        // Complete single-record hellos were already parsed by HTTPS DPI.
+        if ports == 0
+            && let [22, 3, _, hi, lo, 1 | 2, a, b, c, ..] = payload
+        {
+            let record = usize::from(u16::from_be_bytes([*hi, *lo]));
+            let hello = 4 + u32::from_be_bytes([0, *a, *b, *c]) as usize;
+            if hello <= record && hello <= payload.len() - 5 {
                 return;
             }
-            // No stream to consult. Skip locking for complete, single-record hellos.
-            if let [22, 3, _, hi, lo, 1 | 2, a, b, c, ..] = payload {
-                let record = usize::from(u16::from_be_bytes([*hi, *lo]));
-                let hello = 4 + u32::from_be_bytes([0, *a, *b, *c]) as usize;
-                if hello <= record && hello <= payload.len() - 5 {
-                    return;
-                }
-            }
+        }
+        let now = Instant::now();
+        let tick = now.duration_since(self.epoch).as_secs() as usize;
+        let sweep = ports != 0 && tick != self.last_sweep.load(Ordering::Relaxed);
+        let control = tcp.flags.syn || tcp.flags.rst || tcp.flags.fin;
+        if !sweep && ((!matched && !candidate) || (payload.is_empty() && !control)) {
+            return;
         }
         let (src, dst) = if packet.is_outgoing {
             (packet.local_addr, packet.remote_addr)
@@ -81,15 +151,19 @@ impl TlsHelloReassembler {
         };
         let key = (src, dst, packet.vlan_id);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        if state
-            .last_sweep
-            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
-        {
-            state
-                .streams
-                .retain(|_, p| now.duration_since(p.created) < TTL);
-            state.last_sweep = Some(now);
+        // Mutate the hint under the same lock as the map. Stale bits are
+        // harmless and disappear at the next sweep or when the map empties.
+        if sweep {
+            let mut mask = 0;
+            state.streams.retain(|(src, dst, _), p| {
+                if now.duration_since(p.created) >= TTL {
+                    return false;
+                }
+                mask |= port_bit(src.port(), dst.port());
+                true
+            });
+            state.ports = mask;
+            self.last_sweep.store(tick, Ordering::Relaxed);
         }
         if tcp.flags.syn || tcp.flags.rst {
             state.streams.remove(&key);
@@ -104,8 +178,10 @@ impl TlsHelloReassembler {
         if tcp.flags.fin {
             state.streams.remove(&key);
         }
-        self.active
-            .store(!state.streams.is_empty(), Ordering::Relaxed);
+        if state.streams.is_empty() {
+            state.ports = 0;
+        }
+        self.ports.store(state.ports, Ordering::Relaxed);
     }
 }
 
@@ -137,12 +213,7 @@ impl State {
                 };
                 pending.remaining -= 1;
                 let data = &bytes[..bytes.len().min(WINDOW - offset)];
-                if pending
-                    .fragments
-                    .add_fragment(offset as u64, data.to_vec())
-                    .is_ok()
-                {
-                    let prefix = pending.fragments.contiguous_prefix();
+                if let Some(prefix) = pending.fragments.append(offset, data) {
                     match scan(prefix) {
                         // A new hello beyond a gap needs its own window. Keep
                         // buffering later records if this hello spans them.
@@ -176,19 +247,19 @@ impl State {
             return;
         }
         match scan(payload) {
-            Hello::More { .. } if payload.len() < WINDOW && self.streams.len() < MAX_STREAMS => {
-                let mut fragments = CryptoFrameReassembler::new();
-                if fragments.add_fragment(0, payload.to_vec()).is_ok() {
-                    self.streams.insert(
-                        key,
-                        Pending {
-                            start: seq,
-                            created: now,
-                            remaining: 127,
-                            fragments,
-                        },
-                    );
-                }
+            Hello::More { record_end, .. }
+                if payload.len() < WINDOW && self.streams.len() < MAX_STREAMS =>
+            {
+                self.ports |= port_bit(key.0.port(), key.1.port());
+                self.streams.insert(
+                    key,
+                    Pending {
+                        start: seq,
+                        created: now,
+                        remaining: 127,
+                        fragments: Fragments::new(payload, record_end),
+                    },
+                );
             }
             // Ordinary single-record hellos were already parsed by HTTPS DPI.
             Hello::Complete(Cow::Owned(bytes)) => *result = decode(&bytes),
@@ -314,6 +385,58 @@ mod tests {
 
     fn tls(packet: &ParsedPacket) -> Option<&TlsInfo> {
         packet.dpi_result.as_ref()?.application.tls_info()
+    }
+
+    #[test]
+    fn in_order_reuses_storage_until_a_gap() {
+        let mut parts = Fragments::new(&[1, 2, 3], 6);
+        let first = parts.append(1, &[9, 9, 4]).unwrap();
+        assert_eq!(first, [1, 2, 3, 4]);
+        let ptr = first.as_ptr();
+        assert_eq!(parts.append(4, &[5, 6]).unwrap().as_ptr(), ptr);
+        assert!(matches!(parts, Fragments::InOrder(_)));
+        assert_eq!(parts.append(8, &[9]).unwrap(), [1, 2, 3, 4, 5, 6]);
+        assert!(matches!(parts, Fragments::Sparse(_)));
+        parts.append(9, &[10]).unwrap();
+        let joined = parts.append(6, &[7, 8, 0]).unwrap();
+        assert_eq!(joined, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    }
+
+    #[test]
+    fn colliding_ports_preserve_other_stream_and_unrelated_traffic_sweeps() {
+        let parser = PacketParser::new()
+            .with_linktype(101)
+            .defer_tls_reassembly();
+        let hellos = TlsHelloReassembler::default();
+        let wire = record(&server());
+        let first = frame(0, &wire[..20]);
+        let last = frame(20, &wire[20..]);
+        let ports = [40000, 40000 + usize::BITS as u16];
+        for port in ports {
+            let mut packet = parser.parse_packet(&first).unwrap();
+            packet.local_addr.set_port(port);
+            hellos.observe(&first, &mut packet);
+        }
+        for port in ports {
+            let mut packet = parser.parse_packet(&last).unwrap();
+            packet.local_addr.set_port(port);
+            hellos.observe(&last, &mut packet);
+            assert!(tls(&packet).unwrap().version_from_server);
+        }
+        assert_eq!(hellos.ports.load(Ordering::Relaxed), 0);
+
+        let mut packet = parser.parse_packet(&first).unwrap();
+        hellos.observe(&first, &mut packet);
+        for pending in hellos.state.lock().unwrap().streams.values_mut() {
+            pending.created -= TTL;
+        }
+        hellos.last_sweep.store(usize::MAX, Ordering::Relaxed);
+        let ack = frame(0, &[]);
+        let mut other = parser.parse_packet(&ack).unwrap();
+        other.local_addr.set_port(12345);
+        hellos.observe(&ack, &mut other);
+        assert!(hellos.state.lock().unwrap().streams.is_empty());
+        assert_eq!(hellos.ports.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -450,7 +573,7 @@ mod tests {
             for p in state.streams.values_mut() {
                 p.created -= TTL;
             }
-            state.last_sweep = None;
+            hellos.last_sweep.store(usize::MAX, Ordering::Relaxed);
         }
         hellos.observe(&data, &mut parsed);
         assert_eq!(hellos.state.lock().unwrap().streams.len(), 1);

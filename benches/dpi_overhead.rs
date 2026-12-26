@@ -84,9 +84,13 @@ fn resp(arguments: &[&[u8]]) -> Vec<u8> {
     payload
 }
 
-fn workloads() -> Vec<(&'static str, Vec<u8>)> {
+fn tls_data() -> Vec<u8> {
     let mut encrypted = vec![0x17, 3, 3, 0x05, 0x73];
     encrypted.extend((0..1395).map(|i| (i * 37 + 11) as u8));
+    tcp(&encrypted, 40000, 443, 0)
+}
+
+fn workloads() -> Vec<(&'static str, Vec<u8>)> {
     let unknown: Vec<u8> = (0..1400).map(|i| (i * 31 + 73) as u8).collect();
     let redis = resp(&[b"GET", b"example"]);
     let maximum_args = resp(&[b"GET".as_slice(); 128]);
@@ -97,7 +101,7 @@ fn workloads() -> Vec<(&'static str, Vec<u8>)> {
             tcp(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n", 40000, 80, 0),
         ),
         ("tls_client_hello", tcp(&client_hello(), 40000, 443, 0)),
-        ("tls_data_1400", tcp(&encrypted, 40000, 443, 0)),
+        ("tls_data_1400", tls_data()),
         ("unknown_1400", tcp(&unknown, 40000, 45000, 0)),
         ("ssh", tcp(b"SSH-2.0-OpenSSH_9.0\r\n", 22, 40000, 0)),
         ("mysql_greeting", tcp(&mysql_greeting(), 3306, 40000, 0)),
@@ -199,6 +203,35 @@ fn bench_dpi_overhead(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_tls_reassembly(c: &mut Criterion) {
+    // Extend the RFC 9001 fixture with a padding extension to cross one MSS.
+    let mut hello = client_hello();
+    assert_eq!(hello.len(), 246);
+    hello.extend_from_slice(&[0, 21, 6, 14]); // 1550 bytes of padding
+    hello.resize(1800, 0);
+    hello[3..5].copy_from_slice(&1795u16.to_be_bytes());
+    hello[7..9].copy_from_slice(&1791u16.to_be_bytes());
+    hello[52..54].copy_from_slice(&1746u16.to_be_bytes());
+    let first = tcp(&hello[..1460], 41000, 443, 0);
+    let last = tcp(&hello[1460..], 41000, 443, 1460);
+    let data = tls_data();
+    let mut group = c.benchmark_group("dpi_tls_reassembly");
+    for (name, count) in [("split", 2), ("split_per_10", 10), ("split_per_100", 100)] {
+        let parser = PacketParser::new().with_linktype(1);
+        group.throughput(Throughput::Elements(count));
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                black_box(parser.parse_packet(black_box(&first)).unwrap());
+                for _ in 2..count {
+                    black_box(parser.parse_packet(black_box(&data)).unwrap());
+                }
+                black_box(parser.parse_packet(black_box(&last)).unwrap());
+            });
+        });
+    }
+    group.finish();
+}
+
 fn bench_capture(c: &mut Criterion) {
     let Some(path) = std::env::var_os("RUSTNET_BENCH_PCAP") else {
         return;
@@ -231,5 +264,5 @@ fn bench_capture(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_dpi_overhead, bench_capture);
+criterion_group!(benches, bench_dpi_overhead, bench_tls_reassembly, bench_capture);
 criterion_main!(benches);
