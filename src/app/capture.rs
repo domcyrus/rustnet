@@ -1054,7 +1054,9 @@ impl App {
                     // Acquire TLS state only after obtaining the commit turn.
                     // Look ahead within this group only, never wait for more input.
                     let start_tls = || {
-                        parser_config.enable_dpi.then(|| batch_committer.tls_hellos.batch())
+                        parser_config
+                            .enable_dpi
+                            .then(|| batch_committer.tls_hellos.batch())
                     };
                     let parsed_count = if worker_count == 1 {
                         // Keep the streaming path. Parse at most one packet ahead,
