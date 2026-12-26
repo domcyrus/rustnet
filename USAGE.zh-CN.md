@@ -126,9 +126,9 @@ Options:
       --rate-unit <UNIT>                 流量速率显示单位：bytes（默认：B/s、KiB/s、MiB/s）
                                          或 bits（十进制 SI：bps、kbps、Mbps、Gbps）。
                                          优先于配置文件（~/.config/rustnet/config.toml）中的 [view] rate_unit
-      --geoip-country <PATH>             GeoLite2-Country.mmdb 的路径（未指定时自动发现）
-      --geoip-asn <PATH>                 GeoLite2-ASN.mmdb 的路径（未指定时自动发现）
-      --geoip-city <PATH>                GeoLite2-City.mmdb 的路径（未指定时自动发现）
+      --geoip-country <PATH>             GeoLite2-Country.mmdb 或 IP2Location LITE DB1 MMDB 的路径
+      --geoip-asn <PATH>                 GeoLite2-ASN.mmdb 或 IP2Location LITE ASN MMDB 的路径
+      --geoip-city <PATH>                GeoLite2-City.mmdb 或 IP2Location LITE DB11 MMDB 的路径
       --no-geoip                         完全禁用 GeoIP 查询
   -f, --bpf-filter <FILTER>              用于数据包捕获的 BPF 过滤器表达式
       --no-sandbox                       禁用当前平台的沙箱
@@ -138,6 +138,8 @@ Options:
   -h, --help                             打印帮助
   -V, --version                          打印版本
 ```
+
+> 未指定路径时，RustNet 会自动发现 GeoLite2 数据库。自动发现 [IP2Location LITE](INSTALL.zh-CN.md#ip2location-lite-databases) **尚未发布（仅 `main` 分支）**。
 
 使用可选 `kubernetes` feature 编译的版本（包括官方 Docker 镜像）还会提供 `--kubernetes <MODE>`。详见下文的 [`--kubernetes`](#--kubernetes-mode-optional-feature)。
 
