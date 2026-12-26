@@ -264,5 +264,10 @@ fn bench_capture(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_dpi_overhead, bench_tls_reassembly, bench_capture);
+criterion_group!(
+    benches,
+    bench_dpi_overhead,
+    bench_tls_reassembly,
+    bench_capture
+);
 criterion_main!(benches);
