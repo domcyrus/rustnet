@@ -3,6 +3,7 @@
 //! These synthetic workloads measure CPU cost, not live capture loss or UI cost.
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use rustnet_monitor::network::dpi::TlsHelloReassembler;
 use rustnet_monitor::network::parser::PacketParser;
 use rustnet_monitor::network::tracker::ConnectionTracker;
 use std::hint::black_box;
@@ -216,6 +217,35 @@ fn bench_tls_reassembly(c: &mut Criterion) {
     let last = tcp(&hello[1460..], 41000, 443, 1460);
     let data = tls_data();
     let mut group = c.benchmark_group("dpi_tls_reassembly");
+    let ordered = PacketParser::new().with_linktype(1).defer_tls_reassembly();
+    let hellos = TlsHelloReassembler::default();
+    group.throughput(Throughput::Elements(100));
+    group.bench_function("ordered_adjacent", |b| {
+        b.iter(|| {
+            let mut batch = hellos.batch();
+            for _ in 0..50 {
+                let mut a = ordered.parse_packet(black_box(&first)).unwrap();
+                let mut z = ordered.parse_packet(black_box(&last)).unwrap();
+                assert!(batch.observe(&first, &mut a, Some((&last, &mut z))));
+                black_box(z);
+            }
+        });
+    });
+    group.bench_function("ordered_stalled", |b| {
+        b.iter(|| {
+            let mut batch = hellos.batch();
+            let mut a = ordered.parse_packet(black_box(&first)).unwrap();
+            batch.observe(&first, &mut a, None);
+            for _ in 0..98 {
+                let mut packet = ordered.parse_packet(black_box(&data)).unwrap();
+                batch.observe(&data, &mut packet, None);
+                black_box(packet);
+            }
+            let mut z = ordered.parse_packet(black_box(&last)).unwrap();
+            batch.observe(&last, &mut z, None);
+            black_box(z);
+        });
+    });
     for (name, count) in [("split", 2), ("split_per_10", 10), ("split_per_100", 100)] {
         let parser = PacketParser::new().with_linktype(1);
         group.throughput(Throughput::Elements(count));

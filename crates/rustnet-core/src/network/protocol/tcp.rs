@@ -121,6 +121,7 @@ pub(crate) fn parse(
     config: &ParserConfig,
     local_ips: &std::collections::HashSet<std::net::IpAddr>,
     hop_limit: u8,
+    defer_tls: bool,
 ) -> Option<ParsedPacket> {
     if transport_data.len() < 20 {
         return None;
@@ -192,17 +193,6 @@ pub(crate) fn parse(
     let (local_addr, remote_addr, is_outgoing) =
         orient_endpoints(&params, src_port, dst_port, local_ips);
 
-    let dpi_result = if config.enable_dpi {
-        if transport_data.len() > tcp_header_len {
-            let payload = &transport_data[tcp_header_len..];
-            dpi::analyze_tcp_packet(payload, local_addr.port(), remote_addr.port(), is_outgoing)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
     let mut packet = ParsedPacket::new(
         Protocol::Tcp,
         local_addr,
@@ -215,7 +205,19 @@ pub(crate) fn parse(
     );
     packet.tcp_hop_limit = hop_limit;
     packet.tcp_header = Some(tcp_header);
-    packet.dpi_result = dpi_result;
+    if config.enable_dpi && transport_data.len() > tcp_header_len {
+        let payload = &transport_data[tcp_header_len..];
+        if defer_tls && dpi::split_hello_len(payload).is_some() {
+            packet.tls_hello_deferred = true;
+        } else {
+            packet.dpi_result = dpi::analyze_tcp_packet(
+                payload,
+                local_addr.port(),
+                remote_addr.port(),
+                is_outgoing,
+            );
+        }
+    }
     Some(packet)
 }
 

@@ -46,6 +46,8 @@ pub struct ParsedPacket {
     /// Bytes following the IP datagram, for ordered DPI using the original
     /// frame. Measuring from the end also works for nested PKTAP headers.
     pub tcp_trailer_len: Option<usize>,
+    /// Ordered capture can defer a split hello until it sees the next segment.
+    pub tls_hello_deferred: bool,
     pub tcp_header: Option<TcpHeaderInfo>, // TCP header info (seq, ack, window, flags)
     pub icmp_error: Option<Box<ParsedIcmpError>>,
     pub protocol_state: ProtocolState,
@@ -84,6 +86,7 @@ impl ParsedPacket {
             tcp_hop_limit: 0,
             tcp_header: None,
             tcp_trailer_len: None,
+            tls_hello_deferred: false,
             icmp_error: None,
             protocol_state,
             is_outgoing,
@@ -236,7 +239,8 @@ impl PacketParser {
     }
 
     /// Parallel consumers must feed a shared [TlsHelloReassembler] after
-    /// restoring capture order, instead of assembling per worker.
+    /// restoring capture order, instead of assembling per worker. An incomplete
+    /// hello may have no DPI result until the ordered observer runs.
     pub fn defer_tls_reassembly(mut self) -> Self {
         self.tls_hellos = None;
         self
@@ -581,6 +585,7 @@ impl PacketParser {
                 &self.config,
                 &self.local_ips,
                 ip_data[8],
+                self.tls_hellos.is_none(),
             )
             .map(|mut packet| {
                 packet.tcp_trailer_len = self
@@ -675,6 +680,7 @@ impl PacketParser {
                 &self.config,
                 &self.local_ips,
                 ip_data[7],
+                self.tls_hellos.is_none(),
             )
             .map(|mut packet| {
                 packet.tcp_trailer_len = self

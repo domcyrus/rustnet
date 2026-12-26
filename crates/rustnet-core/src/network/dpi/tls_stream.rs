@@ -11,8 +11,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
+    Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -85,75 +85,70 @@ struct Pending {
 struct State {
     ports: usize,
     streams: HashMap<Stream, Pending>,
+    last_sweep: Option<Instant>,
+    // Reused only for a pair that completes a single record immediately.
+    scratch: Vec<u8>,
+}
+
+/// Only defer a known ClientHello or ServerHello that fits its first record.
+/// Short headers and multi-record messages still use ordinary inspection.
+pub(crate) fn split_hello_len(payload: &[u8]) -> Option<usize> {
+    let [22, 3, 0..=4, hi, lo, 1 | 2, a, b, c, ..] = payload else {
+        return None;
+    };
+    let record = usize::from(u16::from_be_bytes([*hi, *lo]));
+    let hello = 4 + u32::from_be_bytes([0, *a, *b, *c]) as usize;
+    (record <= 16384 && (MIN_HELLO_SIZE..=record).contains(&hello) && hello > payload.len() - 5)
+        .then_some(hello)
+}
+
+fn tcp_payload<'a>(frame: &'a [u8], packet: &ParsedPacket) -> Option<&'a [u8]> {
+    let end = frame.len().checked_sub(packet.tcp_trailer_len?)?;
+    let start = end.checked_sub(packet.tcp_header?.payload_len as usize)?;
+    Some(&frame[start..end])
+}
+
+fn stream(packet: &ParsedPacket) -> Stream {
+    if packet.is_outgoing {
+        (packet.local_addr, packet.remote_addr, packet.vlan_id)
+    } else {
+        (packet.remote_addr, packet.local_addr, packet.vlan_id)
+    }
 }
 
 /// Shared by workers at ordered commit time. For single-parser use,
 /// `PacketParser` already performs this step by default.
+#[derive(Default)]
 pub struct TlsHelloReassembler {
-    ports: AtomicUsize,
-    epoch: Instant,
-    last_sweep: AtomicUsize,
+    active: AtomicBool,
     state: Mutex<State>,
 }
 
-impl Default for TlsHelloReassembler {
-    fn default() -> Self {
-        Self {
-            ports: AtomicUsize::new(0),
-            epoch: Instant::now(),
-            last_sweep: AtomicUsize::new(0),
-            state: Mutex::default(),
-        }
+/// Acquire after the commit ticket is granted. This guard never crosses
+/// worker boundaries or waits for the next batch.
+pub struct TlsHelloBatch<'a> {
+    state: MutexGuard<'a, State>,
+    active: &'a AtomicBool,
+    now: Instant,
+}
+
+impl Drop for TlsHelloBatch<'_> {
+    fn drop(&mut self) {
+        self.active
+            .store(!self.state.streams.is_empty(), Ordering::Relaxed);
     }
 }
 
 impl TlsHelloReassembler {
-    /// Feed the original captured frame and its parsed metadata in capture order.
-    pub fn observe(&self, frame: &[u8], packet: &mut ParsedPacket) {
-        let (Some(tcp), Some(trailer)) = (packet.tcp_header, packet.tcp_trailer_len) else {
-            return;
-        };
-        let Some(end) = frame.len().checked_sub(trailer) else {
-            return;
-        };
-        let Some(start) = end.checked_sub(tcp.payload_len as usize) else {
-            return;
-        };
-        let payload = &frame[start..end];
-        let ports = self.ports.load(Ordering::Relaxed);
-        let candidate = payload.first() == Some(&22);
-        if ports == 0 && !candidate {
-            return;
-        }
-        let bit = port_bit(packet.local_addr.port(), packet.remote_addr.port());
-        let matched = ports & bit != 0;
-        // Complete single-record hellos were already parsed by HTTPS DPI.
-        if ports == 0
-            && let [22, 3, _, hi, lo, 1 | 2, a, b, c, ..] = payload
-        {
-            let record = usize::from(u16::from_be_bytes([*hi, *lo]));
-            let hello = 4 + u32::from_be_bytes([0, *a, *b, *c]) as usize;
-            if hello <= record && hello <= payload.len() - 5 {
-                return;
-            }
-        }
-        let now = Instant::now();
-        let tick = now.duration_since(self.epoch).as_secs() as usize;
-        let sweep = ports != 0 && tick != self.last_sweep.load(Ordering::Relaxed);
-        let control = tcp.flags.syn || tcp.flags.rst || tcp.flags.fin;
-        if !sweep && ((!matched && !candidate) || (payload.is_empty() && !control)) {
-            return;
-        }
-        let (src, dst) = if packet.is_outgoing {
-            (packet.local_addr, packet.remote_addr)
-        } else {
-            (packet.remote_addr, packet.local_addr)
-        };
-        let key = (src, dst, packet.vlan_id);
+    /// Share a monotonic time and one lock for an ordered group of packets.
+    pub fn batch(&self) -> TlsHelloBatch<'_> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        // Mutate the hint under the same lock as the map. Stale bits are
-        // harmless and disappear at the next sweep or when the map empties.
-        if sweep {
+        let now = Instant::now();
+        if !state.streams.is_empty()
+            && state
+                .last_sweep
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1))
+        {
             let mut mask = 0;
             state.streams.retain(|(src, dst, _), p| {
                 if now.duration_since(p.created) >= TTL {
@@ -163,17 +158,86 @@ impl TlsHelloReassembler {
                 true
             });
             state.ports = mask;
-            self.last_sweep.store(tick, Ordering::Relaxed);
+            state.last_sweep = Some(now);
+        }
+        TlsHelloBatch {
+            state,
+            active: &self.active,
+            now,
+        }
+    }
+
+    /// Feed a single frame, preserving provisional metadata without lookahead.
+    pub fn observe(&self, frame: &[u8], packet: &mut ParsedPacket) {
+        let Some(payload) = tcp_payload(frame, packet) else {
+            return;
+        };
+        if !self.active.load(Ordering::Relaxed) && !needs_inspection(payload) {
+            return;
+        }
+        self.batch().observe(frame, packet, None);
+    }
+}
+
+// HTTPS DPI already decoded complete single-record hellos.
+fn needs_inspection(payload: &[u8]) -> bool {
+    if let [22, 3, _, hi, lo, 1 | 2, a, b, c, ..] = payload {
+        let record = usize::from(u16::from_be_bytes([*hi, *lo]));
+        let hello = 4 + u32::from_be_bytes([0, *a, *b, *c]) as usize;
+        return hello > record || hello > payload.len() - 5;
+    }
+    payload.first() == Some(&22)
+}
+
+impl TlsHelloBatch<'_> {
+    /// Returns true if the next packet's TLS inspection is also complete.
+    /// The caller still commits both packets separately in capture order.
+    pub fn observe(
+        &mut self,
+        frame: &[u8],
+        packet: &mut ParsedPacket,
+        next: Option<(&[u8], &mut ParsedPacket)>,
+    ) -> bool {
+        let (Some(tcp), Some(payload)) = (packet.tcp_header, tcp_payload(frame, packet)) else {
+            return false;
+        };
+        let state = &mut *self.state;
+        let bit = port_bit(packet.local_addr.port(), packet.remote_addr.port());
+        let matched = state.ports & bit != 0;
+        if !matched && !needs_inspection(payload) {
+            return false;
+        }
+        if payload.is_empty() && !tcp.flags.syn && !tcp.flags.rst && !tcp.flags.fin {
+            return false;
+        }
+        let key = stream(packet);
+        if std::mem::take(&mut packet.tls_hello_deferred) {
+            if !matched
+                && let Some((data, following)) = next
+                && let Some(result) = state.decode_pair(payload, packet, data, following)
+            {
+                following.dpi_result = Some(result);
+                following.tls_hello_deferred = false;
+                return true;
+            }
+            // A gap, batch boundary or existing window must never cost us
+            // provisional metadata if no further packets arrive.
+            packet.dpi_result = super::analyze_tcp_packet(
+                payload,
+                packet.local_addr.port(),
+                packet.remote_addr.port(),
+                packet.is_outgoing,
+            );
         }
         if tcp.flags.syn || tcp.flags.rst {
             state.streams.remove(&key);
             if !tcp.flags.ack || tcp.flags.rst {
-                state.streams.remove(&(dst, src, packet.vlan_id));
+                state.streams.remove(&(key.1, key.0, key.2));
             }
         }
         if !payload.is_empty() && !tcp.flags.rst {
             let seq = tcp.seq.wrapping_add(u32::from(tcp.flags.syn));
-            state.inspect(key, seq, payload, now, &mut packet.dpi_result);
+            state.inspect(key, seq, payload, self.now, &mut packet.dpi_result);
         }
         if tcp.flags.fin {
             state.streams.remove(&key);
@@ -181,11 +245,45 @@ impl TlsHelloReassembler {
         if state.streams.is_empty() {
             state.ports = 0;
         }
-        self.ports.store(state.ports, Ordering::Relaxed);
+        false
     }
 }
 
 impl State {
+    // A contiguous pair can bypass both the range map and provisional decode.
+    // Keep all connection lifecycle events on the ordinary path.
+    fn decode_pair(
+        &mut self,
+        payload: &[u8],
+        packet: &ParsedPacket,
+        data: &[u8],
+        following: &ParsedPacket,
+    ) -> Option<DpiResult> {
+        let first = packet.tcp_header?;
+        let second = following.tcp_header?;
+        if first.flags.syn || first.flags.rst || first.flags.fin {
+            return None;
+        }
+        if second.flags.syn || second.flags.rst || second.flags.fin {
+            return None;
+        }
+        if second.seq != first.seq.wrapping_add(first.payload_len)
+            || stream(following) != stream(packet)
+        {
+            return None;
+        }
+        let len = split_hello_len(payload)?;
+        let prefix = &payload[5..];
+        let rest = tcp_payload(data, following)?.get(..len - prefix.len())?;
+        self.scratch.clear();
+        self.scratch.reserve(len);
+        self.scratch.extend_from_slice(prefix);
+        self.scratch.extend_from_slice(rest);
+        let result = decode(&self.scratch);
+        self.scratch.clear();
+        result
+    }
+
     fn inspect(
         &mut self,
         key: Stream,
@@ -388,6 +486,59 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_hellos_decode_once_and_reuse_scratch() {
+        let parser = PacketParser::new()
+            .with_linktype(101)
+            .defer_tls_reassembly();
+        let hellos = TlsHelloReassembler::default();
+        for hello in [server(), from_hex(RFC9001_CLIENT_HELLO)] {
+            let wire = record(&hello);
+            let mut batch = hellos.batch();
+            for cut in 9..wire.len() {
+                let first = frame(0, &wire[..cut]);
+                let last = frame(cut, &wire[cut..]);
+                let mut a = parser.parse_packet(&first).unwrap();
+                let mut b = parser.parse_packet(&last).unwrap();
+                assert!(a.tls_hello_deferred && a.dpi_result.is_none());
+                assert!(batch.observe(&first, &mut a, Some((&last, &mut b))));
+                assert!(a.dpi_result.is_none());
+                assert_eq!(tls(&b).unwrap().version, Some(TlsVersion::Tls13));
+                assert!(batch.state.streams.is_empty());
+                assert!(batch.state.scratch.is_empty());
+                assert!(batch.state.scratch.capacity() >= hello.len());
+            }
+        }
+    }
+
+    #[test]
+    fn unmatched_lookahead_preserves_prefix_and_cross_batch_completion() {
+        let parser = PacketParser::new()
+            .with_linktype(101)
+            .defer_tls_reassembly();
+        let wire = record(&from_hex(RFC9001_CLIENT_HELLO));
+        let first = frame(0, &wire[..80]);
+        let last = frame(80, &wire[80..]);
+        for case in 0..5 {
+            let hellos = TlsHelloReassembler::default();
+            let mut a = parser.parse_packet(&first).unwrap();
+            let mut b = parser.parse_packet(&last).unwrap();
+            match case {
+                0 => b.vlan_id = Some(1),
+                1 => b.tcp_header.as_mut().unwrap().seq += 1,
+                2 => b.tcp_header.as_mut().unwrap().flags.rst = true,
+                3 => b.is_outgoing = !b.is_outgoing,
+                _ => {}
+            }
+            let next = (case != 4).then_some((last.as_slice(), &mut b));
+            assert!(!hellos.batch().observe(&first, &mut a, next));
+            assert_eq!(tls(&a).unwrap().sni.as_deref(), Some("example.com"));
+            let mut actual = parser.parse_packet(&last).unwrap();
+            assert!(!hellos.batch().observe(&last, &mut actual, None));
+            assert!(tls(&actual).unwrap().client_offered_tls13);
+        }
+    }
+
+    #[test]
     fn in_order_reuses_storage_until_a_gap() {
         let mut parts = Fragments::new(&[1, 2, 3], 6);
         let first = parts.append(1, &[9, 9, 4]).unwrap();
@@ -423,20 +574,20 @@ mod tests {
             hellos.observe(&last, &mut packet);
             assert!(tls(&packet).unwrap().version_from_server);
         }
-        assert_eq!(hellos.ports.load(Ordering::Relaxed), 0);
+        assert!(!hellos.active.load(Ordering::Relaxed));
 
         let mut packet = parser.parse_packet(&first).unwrap();
         hellos.observe(&first, &mut packet);
         for pending in hellos.state.lock().unwrap().streams.values_mut() {
             pending.created -= TTL;
         }
-        hellos.last_sweep.store(usize::MAX, Ordering::Relaxed);
+        hellos.state.lock().unwrap().last_sweep = None;
         let ack = frame(0, &[]);
         let mut other = parser.parse_packet(&ack).unwrap();
         other.local_addr.set_port(12345);
         hellos.observe(&ack, &mut other);
         assert!(hellos.state.lock().unwrap().streams.is_empty());
-        assert_eq!(hellos.ports.load(Ordering::Relaxed), 0);
+        assert!(!hellos.active.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -573,7 +724,7 @@ mod tests {
             for p in state.streams.values_mut() {
                 p.created -= TTL;
             }
-            hellos.last_sweep.store(usize::MAX, Ordering::Relaxed);
+            state.last_sweep = None;
         }
         hellos.observe(&data, &mut parsed);
         assert_eq!(hellos.state.lock().unwrap().streams.len(), 1);

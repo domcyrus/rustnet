@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::network::{
     capture::{CaptureConfig, CapturedPacket, PacketReader, setup_packet_capture},
     dns::DnsResolver,
+    dpi::{TlsHelloBatch, TlsHelloReassembler},
     parser::{PacketParser, ParsedPacket, ParserConfig},
     tracker::{ConnectionTracker, IngestOutcome},
     types::Protocol,
@@ -187,12 +188,31 @@ impl<T> OrderedBatchReceiver<T> {
     }
 }
 
+// A failed inspection must not drop a packet or strand an ordered ticket.
+fn inspect_tls(
+    batch: &mut TlsHelloBatch<'_>,
+    frame: &[u8],
+    current: &mut ParsedPacket,
+    next: Option<(&[u8], &mut ParsedPacket)>,
+) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        batch.observe(frame, current, next)
+    })) {
+        Ok(consumed) => consumed,
+        Err(_) => {
+            warn!("TLS reassembly panicked, dropping DPI metadata");
+            current.dpi_result = None;
+            false
+        }
+    }
+}
+
 /// Serializes tracker mutations in capture order while allowing parsing to run
 /// concurrently. A guard advances the sequence even when the commit closure
 /// unwinds, preventing one failed commit from permanently blocking shutdown.
 #[derive(Default)]
 struct OrderedBatchCommitter {
-    tls_hellos: crate::network::dpi::TlsHelloReassembler,
+    tls_hellos: TlsHelloReassembler,
     state: Mutex<OrderedCommitState>,
     turn_changed: Condvar,
 }
@@ -981,18 +1001,7 @@ impl App {
                     // Both worker modes share the exact tracker/export path.
                     let mut accounting = capture_accounting.then(CaptureAccounting::default);
                     let mut commit_packet =
-                        |packet: &mut CapturedPacket, parsed: Option<&mut ParsedPacket>| {
-                            // Keep reassembled DPI under the same panic isolation as
-                            // per-packet parsing, even when a different worker saw the prefix.
-                            let parsed = parsed.map(|parsed| {
-                                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    batch_committer.tls_hellos.observe(&packet.data, parsed);
-                                })).is_err() {
-                                    warn!("pcap_rx_{id}: TLS reassembly panicked, dropping DPI metadata");
-                                    parsed.dpi_result = None;
-                                }
-                                &*parsed
-                            });
+                        |packet: &mut CapturedPacket, parsed: Option<&ParsedPacket>| {
                             let packet_timestamp = packet.timestamp;
                             let key = parsed.and_then(|parsed| {
                                 let (outcome, attributed) = update_connection(
@@ -1042,19 +1051,39 @@ impl App {
                             }
                             usize::from(parsed.is_some())
                         };
+                    // Acquire TLS state only after obtaining the commit turn.
+                    // Look ahead within this group only, never wait for more input.
+                    let start_tls = || {
+                        parser_config.enable_dpi.then(|| batch_committer.tls_hellos.batch())
+                    };
                     let parsed_count = if worker_count == 1 {
-                        // This is selected from the actual total worker count,
-                        // never a worker ID. Retain the ordered ticket and its
-                        // unwind guard, but release each parsed packet before
-                        // parsing the next one so small DPI allocations can be
-                        // reused immediately. Shutdown still drains the input.
+                        // Keep the streaming path. Parse at most one packet ahead,
+                        // and only for a prefix that may finish in the next frame.
                         commit_ticket.commit(|| {
-                            let mut parsed_count = 0;
-                            for mut packet in batches.into_iter().flatten().flatten() {
-                                let mut parsed = parse_packet(&packet);
-                                parsed_count += commit_packet(&mut packet, parsed.as_mut());
+                            let mut tls = start_tls();
+                            let mut count = 0;
+                            let mut skip = false;
+                            let mut staged = None;
+                            let mut packets = batches.into_iter().flatten().flatten().peekable();
+                            while let Some(mut packet) = packets.next() {
+                                let mut parsed =
+                                    staged.take().unwrap_or_else(|| parse_packet(&packet));
+                                if !std::mem::take(&mut skip)
+                                    && let (Some(batch), Some(current)) = (&mut tls, &mut parsed)
+                                {
+                                    let next = if current.tls_hello_deferred {
+                                        packets.peek().and_then(|next| {
+                                            let parsed = staged.insert(parse_packet(next));
+                                            Some((next.data.as_slice(), parsed.as_mut()?))
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    skip = inspect_tls(batch, &packet.data, current, next);
+                                }
+                                count += commit_packet(&mut packet, parsed.as_ref());
                             }
-                            parsed_count
+                            count
                         })
                     } else {
                         for packet in batches.into_iter().flatten().flatten() {
@@ -1064,11 +1093,26 @@ impl App {
                         // Parallel parsing still completes before waiting for
                         // this group's turn to mutate tracker/export state.
                         commit_ticket.commit(|| {
-                            let mut parsed_count = 0;
-                            for (packet, parsed) in &mut parsed_batch {
-                                parsed_count += commit_packet(packet, parsed.as_mut());
+                            let mut tls = start_tls();
+                            let mut count = 0;
+                            let mut skip = false;
+                            let mut packets = parsed_batch.iter_mut().peekable();
+                            while let Some((packet, parsed)) = packets.next() {
+                                if !std::mem::take(&mut skip)
+                                    && let (Some(batch), Some(current)) = (&mut tls, &mut *parsed)
+                                {
+                                    let next = if current.tls_hello_deferred {
+                                        packets.peek_mut().and_then(|(next, parsed)| {
+                                            Some((next.data.as_slice(), parsed.as_mut()?))
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    skip = inspect_tls(batch, &packet.data, current, next);
+                                }
+                                count += commit_packet(packet, parsed.as_ref());
                             }
-                            parsed_count
+                            count
                         })
                     };
                     // Ingestion only borrows parsed data. Drop frame and DPI

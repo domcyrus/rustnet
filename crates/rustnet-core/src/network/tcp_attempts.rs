@@ -914,6 +914,7 @@ mod tests {
                         &ParserConfig::default(),
                         &locals,
                         64,
+                        false,
                     )
                     .unwrap();
                     assert!(packet.is_outgoing);
