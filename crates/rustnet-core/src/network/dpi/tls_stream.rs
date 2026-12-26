@@ -332,6 +332,39 @@ mod tests {
     }
 
     #[test]
+    fn split_x25519mlkem768_hellos_preserve_offer_and_selection() {
+        use crate::network::dpi::test_fixtures::build_client_hello;
+
+        // Pad the ClientHello so a 1460-byte TCP segment ends inside the share.
+        let mut client = from_hex("00150100");
+        client.extend_from_slice(&[0; 256]);
+        client.extend_from_slice(&from_hex("003304c6 04c4 11ec04c0"));
+        client.extend_from_slice(&[1; 1216]);
+        client.extend_from_slice(&from_hex("002b0003020304"));
+
+        let mut server = from_hex("002b00020304 00330464 11ec0460");
+        server.extend_from_slice(&[1; 1120]);
+
+        for (hello, selected) in [
+            (build_client_hello(&client), false),
+            (build_server_hello(&server), true),
+        ] {
+            let parser = PacketParser::new().with_linktype(101);
+            let wire = record(&hello);
+            for cut in 1..wire.len() {
+                let first = parser.parse_packet(&frame(0, &wire[..cut])).unwrap();
+                assert!(!tls(&first).is_some_and(|t| t.key_exchange_from_server));
+                let second = parser.parse_packet(&frame(cut, &wire[cut..])).unwrap();
+                let info = tls(&second).unwrap_or_else(|| panic!("missing hello at split {cut}"));
+                assert_eq!(info.version, Some(TlsVersion::Tls13));
+                assert_eq!(info.key_exchange_group, Some(0x11ec));
+                assert!(info.key_exchange_from_key_share);
+                assert_eq!(info.key_exchange_from_server, selected);
+            }
+        }
+    }
+
+    #[test]
     fn ordered_commit_handles_retransmission_gaps_and_separate_workers() {
         let workers = [0, 1].map(|_| {
             PacketParser::new()
