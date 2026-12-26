@@ -15,6 +15,9 @@
 - `/`：接続の絞り込み。Enter：選択した接続の詳細。Esc：戻る。
 - `h`：現在の画面のヘルプ。`q`：終了。
 
+v1.8.0 で [IP2Location LITE](INSTALL.md#ip2location-lite-databases) を使う場合は、`--geoip-country`、`--geoip-city`、`--geoip-asn` で各ファイルのパスを指定してください。
+**IP2Location LITE の自動検出は未リリースです（`main` のみ）。**
+
 ## 環境診断（`--doctor`、未リリース・`main` のみ）
 
 リアルタイムキャプチャを開始せずに、現在のホストでパケットキャプチャ権限、インターフェース選択、プロセス特定（`eBPF`/`PKTAP`/`ETW`/`sockstat`）、サンドボックス（`--sandbox-strict` を含む）、`config.toml`、および任意の GeoIP データベースが利用可能かを確認できます:

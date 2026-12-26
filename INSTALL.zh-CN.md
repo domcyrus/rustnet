@@ -886,7 +886,7 @@ rustnet --help
 
 ## GeoIP 数据库（可选）<a id="geoip-databases-optional"></a>
 
-RustNet 支持 GeoIP 查询以显示远程 IP 的国家代码、城市名称和 ASN 信息。要启用此功能，请使用 MaxMind 的 `geoipupdate` 工具安装 [GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) 数据库（需要免费的 [MaxMind 账户](https://www.maxmind.com/en/geolite2/signup)）。
+RustNet 支持 GeoIP 查询以显示远程 IP 的国家代码、城市名称和 ASN 信息。你可以使用 [IP2Location LITE](#ip2location-lite-databases)，也可以使用 MaxMind 的 `geoipupdate` 工具安装 [GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) 数据库（需要免费的 [MaxMind 账户](https://www.maxmind.com/en/geolite2/signup)）。
 
 **可用数据库：**
 
@@ -977,6 +977,27 @@ rustnet --geoip-city /path/to/GeoLite2-City.mmdb --geoip-asn /path/to/GeoLite2-A
 ```
 
 RustNet 从标准位置自动发现数据库。运行 `rustnet --help` 查看完整的搜索路径列表。
+
+### IP2Location LITE 数据库<a id="ip2location-lite-databases"></a>
+
+[IP2Location LITE](https://lite.ip2location.com) 的 MMDB 文件可[免费下载](https://download.ip2location.com/lite/)，无需注册。解压后即可使用。数据库每月 1 日和 15 日更新。如需用脚本自动更新，可[注册](https://www.ip2location.com/register?id=lite)获取下载令牌。
+
+| IP2Location LITE 文件 | 对应的 GeoLite2 文件 | 命令行选项 |
+|---|---|---|
+| `IP2LOCATION-LITE-DB1.MMDB` | `GeoLite2-Country.mmdb` | `--geoip-country` |
+| `IP2LOCATION-LITE-DB11.MMDB` | `GeoLite2-City.mmdb` | `--geoip-city` |
+| `IP2LOCATION-LITE-ASN.MMDB` | `GeoLite2-ASN.mmdb` | `--geoip-asn` |
+
+在 v1.8.0 中，请直接指定路径，例如：
+
+```bash
+rustnet --geoip-city /path/to/IP2LOCATION-LITE-DB11.MMDB --geoip-asn /path/to/IP2LOCATION-LITE-ASN.MMDB
+```
+
+> **自动发现 IP2Location LITE（尚未发布，仅 `main` 分支）：** 保留原文件名（含大写 `.MMDB`），将文件放入任一搜索目录即可。
+> 仅当所有搜索目录中都找不到某类 GeoLite2 文件时，才会使用对应的 LITE 文件。GeoLite2-City 也包含国家数据，因此只要找到它，即使缺少 GeoLite2-Country 也不会使用 DB1。
+
+请按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 的要求注明来源：“This site or product includes IP2Location LITE data available from <https://www.ip2location.com>.”
 
 ## 故障排查<a id="troubleshooting"></a>
 
