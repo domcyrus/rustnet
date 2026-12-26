@@ -25,6 +25,9 @@ mod ssdp;
 mod ssh;
 mod stun;
 mod tls_common;
+mod tls_stream;
+pub(crate) use tls_stream::split_hello_len;
+pub use tls_stream::{TlsHelloBatch, TlsHelloReassembler};
 mod wireguard;
 
 pub use cipher_suites::{

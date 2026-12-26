@@ -649,6 +649,10 @@ pub struct TlsInfo {
     pub version: Option<TlsVersion>,
     pub sni: Option<String>,
     pub alpn: Vec<String>,
+    /// ALPN selection from a ServerHello takes priority over client offers.
+    pub alpn_from_server: bool,
+    /// A ClientHello version supersedes an initial record-layer hint.
+    pub version_from_client: bool,
     pub cipher_suite: Option<u16>,
     /// Unencrypted TLS alert observed on this connection, if any.
     pub alert: Option<TlsAlert>,
@@ -1520,10 +1524,24 @@ impl CryptoFrameReassembler {
         }
     }
 
+    pub(crate) fn from_prefix(bytes: Vec<u8>) -> Self {
+        let mut stream = Self::new();
+        stream.fragments.insert(0, bytes.into());
+        stream
+    }
+
     /// Add CRYPTO bytes, keeping the first observed value on overlap.
     /// Offsets outside the inspection window are rejected; a crossing frame
     /// contributes its in-window prefix so early metadata can still be read.
-    pub fn add_fragment(&mut self, offset: u64, mut data: Vec<u8>) -> Result<(), &'static str> {
+    pub fn add_fragment(&mut self, offset: u64, data: Vec<u8>) -> Result<(), &'static str> {
+        self.add_fragment_slice(offset, &data)
+    }
+
+    pub(crate) fn add_fragment_slice(
+        &mut self,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), &'static str> {
         if self.extraction_finished || data.is_empty() {
             return Ok(());
         }
@@ -1533,8 +1551,21 @@ impl CryptoFrameReassembler {
         if offset >= Self::MAX_BUFFER_SIZE as u64 {
             return Err("Fragment offset exceeds inspection window");
         }
-        data.truncate(Self::MAX_BUFFER_SIZE - offset as usize);
+        let data = &data[..data.len().min(Self::MAX_BUFFER_SIZE - offset as usize)];
         let data_end = offset + data.len() as u64;
+
+        // Appending to the last range cannot bridge a gap to a later range.
+        if let Some(mut last) = self.fragments.last_entry()
+            && *last.key() + last.get().len() as u64 == offset
+        {
+            let limit = Self::MAX_BUFFER_SIZE - *last.key() as usize;
+            let bytes = last.get_mut();
+            if bytes.capacity() > limit / 2 && bytes.len() + data.len() > bytes.capacity() {
+                bytes.reserve_exact(limit - bytes.len());
+            }
+            bytes.extend(data.iter().copied());
+            return Ok(());
+        }
 
         // Start at the preceding range only if it overlaps or touches us.
         // All stored ranges are disjoint and non-adjacent.
@@ -1595,7 +1626,7 @@ impl CryptoFrameReassembler {
         } else {
             // Copy only the retained prefix so an oversized input Vec cannot
             // leave a large spare allocation in the persistent reassembler.
-            VecDeque::from(data.as_slice().to_vec())
+            VecDeque::from(data.to_vec())
         };
         for start in affected {
             if let Some(existing) = self.fragments.remove(&start) {
@@ -1607,6 +1638,14 @@ impl CryptoFrameReassembler {
         }
         self.fragments.insert(merged_start, merged);
         Ok(())
+    }
+
+    /// Borrow the contiguous TCP prefix without copying it on every segment.
+    pub(crate) fn contiguous_prefix(&mut self) -> &[u8] {
+        match self.fragments.get_mut(&0) {
+            Some(bytes) => bytes.make_contiguous(),
+            None => &[],
+        }
     }
 
     /// Get all contiguous data from offset zero. Copy once when inspecting,
