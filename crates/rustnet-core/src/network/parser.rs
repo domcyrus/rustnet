@@ -1,4 +1,4 @@
-use crate::network::dpi::DpiResult;
+use crate::network::dpi::{DpiResult, TlsHelloReassembler};
 use crate::network::link_layer;
 #[cfg(target_os = "macos")]
 use crate::network::link_layer::ethernet;
@@ -43,6 +43,9 @@ pub struct ParsedPacket {
     pub vlan_id: Option<u16>,
     /// IPv4 TTL or IPv6 hop limit of a captured TCP segment (zero if unknown).
     pub tcp_hop_limit: u8,
+    /// Bytes following the IP datagram, for ordered DPI using the original
+    /// frame. Measuring from the end also works for nested PKTAP headers.
+    pub tcp_trailer_len: Option<usize>,
     pub tcp_header: Option<TcpHeaderInfo>, // TCP header info (seq, ack, window, flags)
     pub icmp_error: Option<Box<ParsedIcmpError>>,
     pub protocol_state: ProtocolState,
@@ -80,6 +83,7 @@ impl ParsedPacket {
             vlan_id: None,
             tcp_hop_limit: 0,
             tcp_header: None,
+            tcp_trailer_len: None,
             icmp_error: None,
             protocol_state,
             is_outgoing,
@@ -189,6 +193,7 @@ pub struct PacketParser {
     last_ambiguous_endpoint_refresh: Option<Instant>,
     unchanged_ambiguous_refreshes: u32,
     config: ParserConfig,
+    tls_hellos: Option<TlsHelloReassembler>,
     linktype: Option<i32>, // DLT linktype - 149 means PKTAP on macOS
     oui_lookup: Option<std::sync::Arc<OuiLookup>>,
 }
@@ -215,6 +220,7 @@ impl PacketParser {
             last_local_ip_refresh: Instant::now(),
             last_ambiguous_endpoint_refresh: None,
             unchanged_ambiguous_refreshes: 0,
+            tls_hellos: config.enable_dpi.then(TlsHelloReassembler::default),
             config,
             linktype: None,
             oui_lookup: None,
@@ -226,6 +232,13 @@ impl PacketParser {
     /// shared between processor threads instead of cloned.
     pub fn with_oui_lookup(mut self, oui_lookup: impl Into<std::sync::Arc<OuiLookup>>) -> Self {
         self.oui_lookup = Some(oui_lookup.into());
+        self
+    }
+
+    /// Parallel consumers must feed a shared [TlsHelloReassembler] after
+    /// restoring capture order, instead of assembling per worker.
+    pub fn defer_tls_reassembly(mut self) -> Self {
+        self.tls_hellos = None;
         self
     }
 
@@ -309,12 +322,21 @@ impl PacketParser {
     /// path funnels through, because subnet-broadcast detection needs this
     /// parser's interface snapshot.
     pub fn parse_packet(&self, data: &[u8]) -> Option<ParsedPacket> {
-        let mut parsed = self.parse_packet_link_layer(data)?;
+        let parsed = self.parse_packet_link_layer(data)?;
+        Some(self.finish_packet(data, parsed))
+    }
+
+    // Stamp and observe only the packet we return. A discarded first parse
+    // during address refresh must never consume a pending TLS hello.
+    fn finish_packet(&self, data: &[u8], mut parsed: ParsedPacket) -> ParsedPacket {
         parsed.local_addr_kind = self.classify_addr(parsed.local_addr.ip());
         parsed.remote_addr_kind = self.classify_addr(parsed.remote_addr.ip());
         parsed.remote_is_gateway = parsed.remote_addr_kind == AddrKind::Unicast
             && self.gateways.contains(&parsed.remote_addr.ip());
-        Some(parsed)
+        if let Some(hellos) = &self.tls_hellos {
+            hellos.observe(data, &mut parsed);
+        }
+        parsed
     }
 
     /// Parse a raw packet using the appropriate link-layer parser
@@ -373,7 +395,7 @@ impl PacketParser {
     where
         F: FnOnce() -> LocalAddresses,
     {
-        let parsed = self.parse_packet(data)?;
+        let parsed = self.parse_packet_link_layer(data)?;
         let local_ip = parsed.local_addr.ip();
         let remote_ip = parsed.remote_addr.ip();
 
@@ -382,7 +404,7 @@ impl PacketParser {
             || !self.is_unicast_endpoint(local_ip)
             || !self.is_unicast_endpoint(remote_ip)
         {
-            return Some(parsed);
+            return Some(self.finish_packet(data, parsed));
         }
 
         let now = Instant::now();
@@ -390,7 +412,7 @@ impl PacketParser {
             .last_ambiguous_endpoint_refresh
             .is_some_and(|last| now.duration_since(last) < self.ambiguous_refresh_interval())
         {
-            return Some(parsed);
+            return Some(self.finish_packet(data, parsed));
         }
         self.last_ambiguous_endpoint_refresh = Some(now);
 
@@ -399,7 +421,7 @@ impl PacketParser {
         } else {
             self.unchanged_ambiguous_refreshes =
                 self.unchanged_ambiguous_refreshes.saturating_add(1);
-            Some(parsed)
+            Some(self.finish_packet(data, parsed))
         }
     }
 
@@ -559,7 +581,14 @@ impl PacketParser {
                 &self.config,
                 &self.local_ips,
                 ip_data[8],
-            ),
+            )
+            .map(|mut packet| {
+                packet.tcp_trailer_len = self
+                    .config
+                    .enable_dpi
+                    .then_some(ip_data.len() - ip_header_len - transport_data.len());
+                packet
+            }),
             17 => protocol::udp::parse(transport_data, params, &self.config, &self.local_ips),
             _ => None,
         }
@@ -646,7 +675,14 @@ impl PacketParser {
                 &self.config,
                 &self.local_ips,
                 ip_data[7],
-            ),
+            )
+            .map(|mut packet| {
+                packet.tcp_trailer_len = self
+                    .config
+                    .enable_dpi
+                    .then_some(ip_data.len() - 40 - transport_data.len());
+                packet
+            }),
             17 => protocol::udp::parse(final_transport_data, params, &self.config, &self.local_ips),
             _ => None,
         }
@@ -1638,5 +1674,39 @@ mod tests {
 
         let parsed = parser.parse_packet(&packet).unwrap();
         assert_eq!(parsed.tcp_header.unwrap().payload_len, 4);
+    }
+
+    #[test]
+    fn address_refresh_preserves_reassembled_hello() {
+        use crate::network::dpi::test_fixtures::{RFC9001_CLIENT_HELLO, from_hex};
+        let mut parser = PacketParser::new().with_linktype(101);
+        let hello = from_hex(RFC9001_CLIENT_HELLO);
+        let mut wire = vec![22, 3, 3];
+        wire.extend_from_slice(&(hello.len() as u16).to_be_bytes());
+        wire.extend_from_slice(&hello);
+        let frame = |offset: u32, payload: &[u8]| {
+            let mut frame = ethernet_ipv4_tcp_syn().split_off(14);
+            frame[2..4].copy_from_slice(&(40 + payload.len() as u16).to_be_bytes());
+            frame[22..24].copy_from_slice(&443u16.to_be_bytes());
+            frame[24..28].copy_from_slice(&offset.to_be_bytes());
+            frame[33] = 0x10;
+            frame.extend_from_slice(payload);
+            frame
+        };
+        parser.parse_packet(&frame(0, &wire[..40])).unwrap();
+        let result = parser
+            .parse_packet_with_local_ip_collector(&frame(40, &wire[40..]), || {
+                local_addresses(["192.168.1.100".parse().unwrap()])
+            })
+            .unwrap();
+        assert!(result.is_outgoing);
+        assert!(
+            result
+                .dpi_result
+                .as_ref()
+                .and_then(|r| r.application.tls_info())
+                .is_some_and(|t| t.client_offered_tls13),
+            "lost ClientHello"
+        );
     }
 }
