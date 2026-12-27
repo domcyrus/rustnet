@@ -603,7 +603,7 @@ Check the screen before sharing, especially if process names contain hostnames.
 
 - `Tab` - Next tab
 - `Shift+Tab` - Previous tab
-- `1` / `2` / `3` / `4` / `5` - Jump directly to Overview / Details / Activity / Graph / Health & Host
+- `1` / `2` / `3` / `4` / `5` / `6` - Jump directly to Overview / Details / Activity / Graph / Health & Host / Map
 - `Alt+Left` / `Alt+Right` (or `Alt+b` / `Alt+f` on macOS terminals where `Option+Left` / `Option+Right` send Esc sequences) - Go back / forward through the tabs you visited (available since v1.8.0)
 - `Enter` - View detailed information about selected connection
 - `Esc` - Go back to previous view or clear active filter
@@ -611,7 +611,7 @@ Check the screen before sharing, especially if process names contain hostnames.
 
 The help overlay keeps the active tab visible underneath it and only lists
 controls and concepts that apply to that tab. Tab navigation (`Tab`,
-`Shift+Tab`, `1`-`5`, `Alt+Left` / `Alt+Right`) stays available while the
+`Shift+Tab`, `1`-`6`, `Alt+Left` / `Alt+Right`) stays available while the
 overlay is open, and a mouse click anywhere dismisses it.
 
 ### Compact terminals
@@ -1256,7 +1256,7 @@ permissions can leave ownership unknown. Newly created sockets still require pro
 | FreeBSD | `sockstat -s` for native TCP states plus UDP socket rows |
 | Windows | IP Helper owner tables from `GetExtendedTcpTable` and `GetExtendedUdpTable` |
 
-Use `v` / Shift+`v` or click Findings / Sockets / Interfaces / DNS resolvers to select a section. The footer shows the shortcut. Tab / Shift+Tab and 1-5 switch main tabs.
+Use `v` / Shift+`v` or click Findings / Sockets / Interfaces / DNS resolvers to select a section. The footer shows the shortcut. Tab / Shift+Tab and 1-6 switch main tabs.
 
 ### Observed network events (available since v1.8.0)
 
@@ -1325,6 +1325,15 @@ Guidance distinguishes missing replies, resolver errors, refused queries, retrie
 On Linux, `sudo rustnet -i any --no-resolve-dns` includes loopback DNS stubs as well as upstream traffic. `127.0.0.53:53` is commonly a local systemd-resolved stub; loopback resolvers such as `127.0.0.1:53` and `[::1]:53` are supported. Capturing only a physical interface misses local stub exchanges. If both stub and upstream traffic are visible, they are separate wire transactions, not unique application lookups. `resolvectl status` can identify configured per-link servers when systemd-resolved is in use; RustNet's list contains only observed endpoints. The host configuration is not changed and no active probes are sent.
 
 These diagnostics cover unicast UDP DNS. They cannot establish success of TCP fallback, encrypted DNS, cached or `/etc/hosts` answers, or requests made through NSS/D-Bus without a DNS packet. macOS resolver activity can likewise be hidden by caching or attributed to mDNSResponder; captured unicast UDP DNS still provides resolver-level evidence.
+
+## World Map
+
+Press `6` for **Map** (or Tab until it). The tab plots the remote endpoints of captured connections on a world map using the GeoIP data already gathered by the background enrichment, grouped by country:
+
+- Each dot is a country positioned at its centroid. Brighter dots (the theme accent ramp) and the ranked list mark the countries with the most connections; the top five also carry a `CC N` label on the map.
+- The **Connections by Country** panel lists every country present, sorted by connection count, with a proportional bar and the exact number. It scrolls with `j` / `k`, the arrows, Page Up/Down, `g` / `G`, or the mouse wheel and shows a scrollbar when it overflows.
+- Connections without GeoIP data (private or local endpoints, no database loaded, or enrichment still pending) are summarized as `N without GeoIP data` instead of being dropped.
+- The view mirrors the Overview filter and historic toggle. A GeoLite2 Country or City database is required for geolocation; `rustnet --doctor` reports whether one is found (`--geoip-country` / `--geoip-city`).
 
 ## Interface Statistics
 

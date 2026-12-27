@@ -124,7 +124,7 @@ fn tabs_bar_capture_cluster_is_right_aligned() {
         link_type: Some("Ethernet"),
         failed: false,
     };
-    let output = render(100, 2, |f| {
+    let output = render(140, 2, |f| {
         draw_tabs(f, &ui_state, &capture, f.area(), &mut regions)
     });
 
@@ -1092,7 +1092,7 @@ fn heading_row(render: &str, heading: &str) -> usize {
 fn every_tab_keeps_headings_aligned_across_terminal_sizes() {
     let app = test_app();
     let connections = sample_connections();
-    for tab in 0..5 {
+    for tab in 0..TAB_COUNT {
         for (width, height) in [
             (50, 12),
             (80, 24),
@@ -1106,7 +1106,7 @@ fn every_tab_keeps_headings_aligned_across_terminal_sizes() {
                 selected_tab: tab,
                 ..Default::default()
             };
-            for section in 0..state.sections().0.len() {
+            for section in 0..state.sections().0.len().max(1) {
                 state.select_section(section);
                 let output = render_app(&app, &mut state, &connections, None, width, height);
                 let headings: Vec<_> = output
@@ -4998,7 +4998,7 @@ fn activity_layout_boundaries_keep_the_process_table() {
 fn every_tab_handles_tiny_and_narrow_viewports() {
     let app = seeded_activity_app();
     let connections = app.get_connections();
-    for selected_tab in 0..5 {
+    for selected_tab in 0..TAB_COUNT {
         let mut state = UiState {
             selected_tab,
             ..Default::default()
@@ -6510,4 +6510,66 @@ fn rate_unit_bits_renders_across_views() {
     let iface_bits = render_app(&app, &mut state, &connections, None, 140, 12);
     assert!(iface_bits.contains("1.00 Mbps"), "{iface_bits}");
     assert!(iface_bits.contains("10.00 Mbps"), "{iface_bits}");
+}
+
+#[test]
+fn map_tab_plots_country_groups_and_ranks_them() {
+    let app = test_app();
+    let mut state = UiState::default();
+    state.jump_to_tab(5);
+    let mut connections = Vec::new();
+    for port in [51001u16, 51002, 51003] {
+        let mut conn = local_tcp(port, "firefox");
+        conn.geoip_info = Some(GeoIpInfo {
+            country_code: Some("DE".to_string()),
+            ..Default::default()
+        });
+        connections.push(conn);
+    }
+    let mut us = local_tcp(51004, "firefox");
+    us.geoip_info = Some(GeoIpInfo {
+        country_code: Some("US".to_string()),
+        ..Default::default()
+    });
+    connections.push(us);
+
+    let out = render_app(&app, &mut state, &connections, None, 120, 32);
+    assert!(out.lines().next().unwrap().contains("6 Map"), "{out}");
+    assert!(out.contains("World Map"), "{out}");
+    assert!(out.contains("Connections by Country"), "{out}");
+    assert!(out.contains("DE 3"), "{out}");
+    assert!(out.contains("US"), "{out}");
+}
+
+#[test]
+fn map_tab_empty_states() {
+    let app = test_app();
+    let mut state = UiState::default();
+    state.jump_to_tab(5);
+
+    let empty = render_app(&app, &mut state, &[], None, 120, 32);
+    assert!(empty.contains("No connections yet"), "{empty}");
+
+    let unlocated = vec![local_tcp(51001, "firefox"), local_tcp(51002, "firefox")];
+    let out = render_app(&app, &mut state, &unlocated, None, 120, 32);
+    assert!(out.contains("No geolocated connections"), "{out}");
+    assert!(out.contains("without GeoIP data"), "{out}");
+}
+
+#[test]
+fn sixth_tab_digit_jumps_to_map() {
+    let app = test_app();
+    let mut state = UiState::default();
+    let regions = ClickableRegions::default();
+    let mut ctx = test_support::empty_ctx(&app, &mut state, &regions);
+    let handled = dispatch_key(
+        0,
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('6'),
+            crossterm::event::KeyModifiers::NONE,
+        ),
+        &mut ctx,
+    );
+    assert!(handled.is_some());
+    assert_eq!(ctx.ui_state.selected_tab, 5);
 }

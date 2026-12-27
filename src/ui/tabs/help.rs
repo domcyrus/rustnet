@@ -19,7 +19,7 @@ use crate::ui::{
 // Compile-time tripwire: adding a tab must also add a `HelpContext`
 // variant, `from_state` arm, and key tables, or the new tab would
 // silently render another view's help.
-const _: () = assert!(TAB_COUNT == 5, "update HelpContext for the new tab");
+const _: () = assert!(TAB_COUNT == 6, "update HelpContext for the new tab");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpContext {
@@ -27,6 +27,7 @@ enum HelpContext {
     Details,
     Activity,
     Graph,
+    Map,
     HostSockets,
     Health,
     HostInterfaces,
@@ -46,6 +47,7 @@ impl HelpContext {
                 HostView::Interfaces => Self::HostInterfaces,
                 HostView::Dns => Self::HostDns,
             },
+            5 => Self::Map,
             // `selected_tab` is always < TAB_COUNT (jump_to_tab / next_tab
             // enforce it); the tripwire above keeps this match exhaustive.
             _ => Self::Overview,
@@ -58,6 +60,7 @@ impl HelpContext {
             Self::Details => TAB_TITLES[1],
             Self::Activity => TAB_TITLES[2],
             Self::Graph => TAB_TITLES[3],
+            Self::Map => TAB_TITLES[5],
             Self::HostSockets => "Health & Host · Sockets",
             Self::Health => "Health & Host · Findings",
             Self::HostInterfaces => "Health & Host · Interfaces",
@@ -83,6 +86,10 @@ impl HelpContext {
             Self::Graph => &[
                 "Graph shows how traffic and network health change over time.",
                 "Compare RX/TX rates, observed RTT and loss, and application protocol share.",
+            ],
+            Self::Map => &[
+                "Map plots the remote endpoints of captured traffic on a world map using GeoIP.",
+                "Each dot is a country; brighter dots and the ranked list show where connections concentrate.",
             ],
             Self::HostSockets => &[
                 "Host shows the operating system's sockets, even without captured packets.",
@@ -138,7 +145,7 @@ impl Component for HelpOverlay {
             | (KeyCode::Tab, _)
             | (KeyCode::BackTab, _)
             | (KeyCode::Char('[' | ']'), KeyModifiers::NONE)
-            | (KeyCode::Char('1'..='5'), KeyModifiers::NONE)
+            | (KeyCode::Char('1'..='6'), KeyModifiers::NONE)
             | (KeyCode::Left | KeyCode::Right | KeyCode::Char('b' | 'f'), KeyModifiers::ALT) => {
                 None
             }
@@ -182,8 +189,8 @@ const GLOBAL_KEYS: &[HelpRow] = &[
     ("Tab, ]", "Next tab"),
     ("Shift+Tab, [", "Previous tab"),
     (
-        "1-5",
-        "Jump to Overview, Details, Activity, Graph, or Health & Host",
+        "1-6",
+        "Jump to Overview, Details, Activity, Graph, Health & Host, or Map",
     ),
     ("Alt+←, Alt+→", "Back or forward through visited tabs"),
     ("x", "Clear all connections (press twice)"),
@@ -536,6 +543,12 @@ const DNS_CONCEPTS: &[HelpRow] = &[
     ),
 ];
 
+const MAP_KEYS: &[HelpRow] = &[
+    ("↑/k, ↓/j", "Scroll the country ranking"),
+    ("Page Up/Down", "Scroll one page (also Ctrl+B/F)"),
+    ("Esc", "Back to Overview"),
+];
+
 const GRAPH_KEYS: &[HelpRow] = &[
     (
         "Traffic fill",
@@ -658,6 +671,9 @@ fn help_lines(context: HelpContext, ui_state: &UiState) -> Vec<Line<'static>> {
         }
         HelpContext::Graph => {
             push_section(&mut lines, "Graph", GRAPH_KEYS);
+        }
+        HelpContext::Map => {
+            push_section(&mut lines, "Map", MAP_KEYS);
         }
         HelpContext::HostSockets => {
             let rows = host_pane_rows(
@@ -926,6 +942,7 @@ mod tests {
             (HelpContext::Details, "selected connection"),
             (HelpContext::Activity, "compares captured traffic"),
             (HelpContext::Graph, "change over time"),
+            (HelpContext::Map, "world map using GeoIP"),
             (HelpContext::Health, "Health brings together"),
             (HelpContext::HostSockets, "operating system's sockets"),
             (HelpContext::HostInterfaces, "network interfaces"),

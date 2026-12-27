@@ -727,6 +727,8 @@ pub struct UiState {
     /// Display unit scale for live traffic rates (`bytes` or SI `bits`).
     pub rate_unit: RateUnit,
     pub graph_states_scroll: PaneScroll,
+    /// Scroll state for the Map tab's country ranking.
+    pub map_legend_scroll: PaneScroll,
     /// Whether the last Graph frame showed only the selected section.
     pub graph_compact: Cell<bool>,
     /// A scrolling graph was rendered in the current frame.
@@ -814,6 +816,7 @@ impl Default for UiState {
             default_graph_window: GraphWindow::default(),
             rate_unit: RateUnit::default(),
             graph_states_scroll: PaneScroll::default(),
+            map_legend_scroll: PaneScroll::default(),
             graph_compact: Cell::new(false),
             graph_animation_visible: Cell::new(false),
             bar_animations: Default::default(),
@@ -1146,13 +1149,13 @@ impl UiState {
         }
     }
 
-    /// Cycle to the next tab, wrapping back to Overview after Host.
+    /// Cycle to the next tab, wrapping back to Overview after Map.
     pub fn next_tab(&mut self) {
         use crate::ui::TAB_COUNT;
         self.jump_to_tab((self.selected_tab + 1) % TAB_COUNT);
     }
 
-    /// Cycle to the previous tab, wrapping from Overview back to Host.
+    /// Cycle to the previous tab, wrapping from Overview back to Map.
     pub fn prev_tab(&mut self) {
         use crate::ui::TAB_COUNT;
         self.jump_to_tab((self.selected_tab + TAB_COUNT - 1) % TAB_COUNT);
@@ -1719,7 +1722,7 @@ mod tests {
 
     #[test]
     fn tab_history_drops_return_to_finding() {
-        // Like 1-5, a tab reached through history no longer sends Esc back
+        // Like 1-6, a tab reached through history no longer sends Esc back
         // to Findings: the selected connection may have changed since.
         let mut ui = UiState::default();
         ui.jump_to_tab(4);

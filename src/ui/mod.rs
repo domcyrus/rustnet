@@ -32,7 +32,7 @@ use widgets::{
 mod tabs;
 use tabs::{
     activity::ActivityTab, details::DetailsTab, graph::GraphTab, help::HelpOverlay, host::HostTab,
-    overview::OverviewTab,
+    map::MapTab, overview::OverviewTab,
 };
 
 /// Route a key event to the active tab's Component. Returns
@@ -54,6 +54,7 @@ pub fn dispatch_key(
     use crossterm::event::{KeyCode, KeyModifiers};
     if !ctx.ui_state.filter_mode || ctx.ui_state.show_help {
         match (key.code, key.modifiers) {
+<<<<<<< HEAD
             (KeyCode::Char('P'), KeyModifiers::NONE | KeyModifiers::SHIFT)
             | (KeyCode::Char('p'), KeyModifiers::SHIFT) => {
                 ctx.ui_state.privacy = ctx.ui_state.privacy.next();
@@ -62,6 +63,9 @@ pub fn dispatch_key(
                 return Some(Vec::new());
             }
             (KeyCode::Char(n @ '1'..='5'), KeyModifiers::NONE) => {
+=======
+            (KeyCode::Char(n @ '1'..='6'), KeyModifiers::NONE) => {
+>>>>>>> abb5271 (mapa ascii)
                 ctx.ui_state.jump_to_tab(n as usize - '1' as usize);
                 return Some(Vec::new());
             }
@@ -96,6 +100,7 @@ pub fn dispatch_key(
         2 => ActivityTab.handle_key(key, ctx),
         3 => GraphTab.handle_key(key, ctx),
         4 => HostTab.handle_key(key, ctx),
+        5 => MapTab.handle_key(key, ctx),
         _ => None,
     }
 }
@@ -117,6 +122,7 @@ pub fn dispatch_mouse(
         2 => ActivityTab.handle_mouse(mouse, ctx),
         3 => GraphTab.handle_mouse(mouse, ctx),
         4 => HostTab.handle_mouse(mouse, ctx),
+        5 => MapTab.handle_mouse(mouse, ctx),
         _ => None,
     }
 }
@@ -501,6 +507,7 @@ pub fn draw(
         2 => ActivityTab.draw(f, content_area, &comp_ctx, click_regions)?,
         3 => GraphTab.draw(f, content_area, &comp_ctx, click_regions)?,
         4 => HostTab.draw(f, content_area, &comp_ctx, click_regions)?,
+        5 => MapTab.draw(f, content_area, &comp_ctx, click_regions)?,
         _ => {}
     }
 
