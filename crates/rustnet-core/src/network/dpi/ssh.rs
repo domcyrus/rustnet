@@ -6,6 +6,9 @@ use log::debug;
 const MAX_KEXINIT_LIST_BYTES: usize = 8192;
 /// Maximum algorithm entries retained per KEXINIT name-list.
 const MAX_KEXINIT_ENTRIES: usize = 64;
+/// Tag lengths of the AES-GCM ciphers and the `-etm@openssh.com` MACs, which
+/// follow a packet whose length field is sent unencrypted.
+const CLEAR_LENGTH_TAG_LENS: [usize; 6] = [8, 12, 16, 20, 32, 64];
 
 /// Classification of a negotiated SSHv2 key-exchange algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,6 +472,35 @@ pub(super) fn is_likely_ssh(payload: &[u8]) -> bool {
     payload.starts_with(b"SSH-2.") ||
     // Sometimes we might see SSH packets without banners
     is_ssh_packet_structure(payload)
+}
+
+/// Check if payload is recognisably SSH on a port that is not registered for it.
+///
+/// The packet header check alone is too weak there. It needs little more than
+/// two zero bytes and a known message number, so a copy of program files over
+/// SMB matches it by chance about once per megabyte.
+pub(super) fn is_ssh_signature(payload: &[u8]) -> bool {
+    payload.starts_with(b"SSH-1.")
+        || payload.starts_with(b"SSH-2.")
+        || (is_ssh_packet_structure(payload)
+            && (parse_structured_kexinit(payload, 0).is_some()
+                || is_whole_encrypted_packet(payload)))
+}
+
+/// Check if the length field at the start describes exactly one encrypted
+/// packet and its tag. This finds sessions that were already running, as long
+/// as their cipher or MAC leaves the length field readable.
+fn is_whole_encrypted_packet(payload: &[u8]) -> bool {
+    let Some((length, rest)) = payload.split_first_chunk::<4>() else {
+        return false;
+    };
+    let packet_length = u32::from_be_bytes(*length) as usize;
+
+    packet_length.is_multiple_of(8)
+        && rest
+            .len()
+            .checked_sub(packet_length)
+            .is_some_and(|tag_len| CLEAR_LENGTH_TAG_LENS.contains(&tag_len))
 }
 
 /// Parse SSH banner line

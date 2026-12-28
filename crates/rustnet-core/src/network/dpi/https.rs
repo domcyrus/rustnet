@@ -13,7 +13,11 @@ pub(super) fn is_tls_handshake(payload: &[u8]) -> bool {
     // - Length (2 bytes)
     payload[0] == 0x16 && // Handshake content type
         payload[1] == 0x03 && // Major version 3
-        payload[2] <= 0x04 // Minor version 0-4
+        payload[2] <= 0x04 && // Minor version 0-4
+        // Data in the middle of a file copy can start like a record header, so
+        // check for a ClientHello or ServerHello too: the message type, the top
+        // byte of its length and the major version.
+        (payload.len() < 10 || matches!(payload[5..10], [0x01 | 0x02, 0, _, _, 0x03]))
 }
 
 /// Unencrypted TLS alert record (`content_type == 0x15`, length == 2, valid
@@ -112,6 +116,15 @@ mod tests {
         assert_eq!(info.sni, Some("example.com".to_string()));
         assert_eq!(info.alpn, vec!["alpn".to_string()]);
         assert_eq!(info.version, Some(TlsVersion::Tls13));
+    }
+
+    #[test]
+    fn test_file_data_is_not_a_tls_handshake() {
+        // Two spots in ordinary program files.
+        assert!(!is_tls_handshake(&[0x16, 3, 0, 0, 0x12, 0, 0, 0, 0, 0]));
+        assert!(!is_tls_handshake(&[
+            0x16, 3, 0, 0x16, 0, 1, 0, 0x27, 0, 1, 0, 1
+        ]));
     }
 
     #[test]

@@ -48,6 +48,11 @@ const FTP_DISTINCTIVE_COMMANDS: &[&str] = &[
 /// off port 21 a reply line carries no FTP signal. Replies are still parsed
 /// by [`analyze_ftp`] on the port-21 path.
 pub(super) fn is_ftp(payload: &[u8]) -> bool {
+    // Clients send whole command lines. Without this, a file copy over any
+    // other protocol matches when a segment starts with a word like "type".
+    if !payload.ends_with(b"\r\n") {
+        return false;
+    }
     let line = first_line(payload);
     if line.is_empty() {
         return false;
@@ -249,6 +254,9 @@ mod tests {
         assert!(is_ftp(b"PASV\r\n"));
         assert!(is_ftp(b"TYPE I\r\n"));
         assert!(is_ftp(b"cwd /pub\r\n"));
+        // Source code in the middle of a file copy, not a command.
+        assert!(!is_ftp(b"type Row = {\r\n  id: number;\r\n  na"));
+        assert!(!is_ftp(b"size   num pools   blocks in use\n"));
     }
 
     #[test]
