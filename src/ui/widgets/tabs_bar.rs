@@ -27,6 +27,9 @@ pub(crate) const TAB_COUNT: usize = TAB_TITLES.len();
 const OVERVIEW_TAB_INDEX: usize = 0;
 /// Index of the Health & Host tab (shows a severity indicator when findings need attention).
 const HEALTH_TAB_INDEX: usize = 4;
+/// Index of the Map tab. Offered only when a GeoIP database is installed;
+/// `crate::ui::draw` hides the tab and repairs a stale selection.
+pub(in crate::ui) const MAP_TAB_INDEX: usize = 5;
 
 /// Height of the tab bar in rows (titles + underline).
 pub(crate) const TABS_BAR_HEIGHT: u16 = super::tab_strip::HEIGHT;
@@ -97,6 +100,7 @@ pub(in crate::ui) fn draw_tabs(
     f: &mut Frame,
     ui_state: &UiState,
     capture: &CaptureCluster<'_>,
+    show_map: bool,
     area: Rect,
     click_regions: &mut ClickableRegions,
 ) {
@@ -119,6 +123,10 @@ pub(in crate::ui) fn draw_tabs(
     let numbers_only = area.width < 50;
     let health_badge = ui_state.health_badge.get();
     for (i, title) in TAB_TITLES.iter().enumerate() {
+        // The Map tab needs a GeoIP database; without one it is not offered.
+        if i == MAP_TAB_INDEX && !show_map {
+            continue;
+        }
         // Numbered titles: the 1-6 jump shortcut becomes discoverable.
         let title = if numbers_only {
             ""

@@ -314,7 +314,8 @@ fn view_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
         // Map
         5 => {
             let mut hints = Vec::new();
-            if ui_state.map_legend_scroll.can_scroll() {
+            // Extra Private hides the legend: no scroll hint for it.
+            if !ui_state.privacy.extra() && ui_state.map_legend_scroll.can_scroll() {
                 hints.push(Hint::action("j/k", "scroll"));
             }
             hints.push(Hint::action("esc", "back"));

@@ -185,13 +185,9 @@ type HelpRow = (&'static str, &'static str);
 // Only list keys here that the overlay's `handle_key` lets fall through
 // to the global fallback in main.rs, so everything this section
 // advertises works while the overlay is open.
-const GLOBAL_KEYS: &[HelpRow] = &[
+const GLOBAL_KEYS_BEFORE_MAP: &[HelpRow] = &[
     ("Tab, ]", "Next tab"),
     ("Shift+Tab, [", "Previous tab"),
-    (
-        "1-6",
-        "Jump to Overview, Details, Activity, Graph, Health & Host, or Map",
-    ),
     ("Alt+←, Alt+→", "Back or forward through visited tabs"),
     ("x", "Clear all connections (press twice)"),
     ("h, Esc", "Close this help overlay"),
@@ -199,6 +195,28 @@ const GLOBAL_KEYS: &[HelpRow] = &[
     ("Ctrl+C", "Quit immediately"),
     ("Shift+P", "Cycle privacy: Normal, Private, Extra Private"),
 ];
+
+/// Row position of the numbered jump shortcut within [`global_rows`].
+const JUMP_KEYS_INDEX: usize = 2;
+
+/// Global help rows in display order. The numbered jump row grows to `1-6`
+/// only while the Map tab is offered (a GeoIP database is installed).
+fn global_rows(has_geoip: bool) -> Vec<HelpRow> {
+    let mut rows = GLOBAL_KEYS_BEFORE_MAP.to_vec();
+    let jump = if has_geoip {
+        (
+            "1-6",
+            "Jump to Overview, Details, Activity, Graph, Health & Host, or Map",
+        )
+    } else {
+        (
+            "1-5",
+            "Jump to Overview, Details, Activity, Graph, or Health & Host",
+        )
+    };
+    rows.insert(JUMP_KEYS_INDEX, jump);
+    rows
+}
 
 const CONNECTION_NAV_KEYS: &[HelpRow] = &[
     ("↑/k, ↓/j", "Select previous or next connection"),
@@ -741,7 +759,7 @@ fn help_lines(context: HelpContext, ui_state: &UiState) -> Vec<Line<'static>> {
             push_section(&mut lines, "DNS Concepts", DNS_CONCEPTS);
         }
     }
-    push_section(&mut lines, "Global", GLOBAL_KEYS);
+    push_section(&mut lines, "Global", &global_rows(ui_state.has_geoip));
     lines.push(Line::from(""));
     lines
 }

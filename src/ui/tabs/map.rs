@@ -6,6 +6,10 @@
 //! the country's share of connections; the ranked legend lists every
 //! country with a proportional bar so the busiest ones stand out without
 //! hiding the rest. No capture-side changes: reads `Connection::geoip_info`.
+//!
+//! The tab is offered only when a GeoIP database is installed (the tab
+//! bar hides it otherwise); under Extra Private the whole map is
+//! replaced by a centered OFFLINE banner, like every other GeoIP detail.
 
 use std::collections::HashMap;
 
@@ -13,12 +17,12 @@ use anyhow::Result;
 use crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::Color,
-    symbols::Marker,
+    symbols::{Marker, border},
     text::{Line, Span},
     widgets::{
-        Paragraph,
+        Block, Borders, Paragraph,
         canvas::{Canvas, Map, MapResolution},
     },
 };
@@ -58,6 +62,10 @@ impl Component for MapTab {
     }
 
     fn handle_key(&mut self, key: KeyEvent, ctx: &mut HandlerContext<'_>) -> Option<Vec<Effect>> {
+        // Extra Private replaces the legend with the OFFLINE banner.
+        if ctx.ui_state.privacy.extra() {
+            return None;
+        }
         let page = usize::from(ctx.ui_state.map_legend_scroll.viewport_rows());
         try_handle_pane_scroll(key, page, &mut ctx.ui_state.map_legend_scroll)
     }
@@ -67,6 +75,9 @@ impl Component for MapTab {
         mouse: MouseEvent,
         ctx: &mut HandlerContext<'_>,
     ) -> Option<Vec<Effect>> {
+        if ctx.ui_state.privacy.extra() {
+            return None;
+        }
         try_handle_pane_wheel(mouse, &mut ctx.ui_state.map_legend_scroll)
     }
 }
@@ -112,6 +123,11 @@ fn geo_summary(connections: &[Connection]) -> GeoSummary<'_> {
 }
 
 fn draw_map_tab(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) {
+    // Extra Private hides GeoIP details: the map goes offline, banner-style.
+    if ctx.ui_state.privacy.extra() {
+        draw_offline_banner(f, area);
+        return;
+    }
     let summary = geo_summary(ctx.connections);
     let (map_area, legend_area) = if area.width >= 100 {
         let chunks = Layout::default()
@@ -128,6 +144,37 @@ fn draw_map_tab(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) {
     };
     draw_world_map(f, map_area, &summary);
     draw_legend(f, legend_area, &summary, ctx.ui_state);
+}
+
+/// Extra Private hides the whole map: a centered banner takes its place.
+fn draw_offline_banner(f: &mut Frame, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = area.width.min(35);
+    let height = area.height.min(6);
+    let banner = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(border::ROUNDED)
+        .border_style(theme::fg(theme::border()));
+    let text = Paragraph::new(vec![
+        Line::raw(""),
+        Line::from(Span::styled("OFFLINE", theme::bold_fg(theme::heading()))),
+        Line::from(Span::styled(
+            "Extra Private hides the map",
+            theme::fg(theme::muted()),
+        )),
+        Line::raw(""),
+    ])
+    .alignment(Alignment::Center)
+    .block(block);
+    f.render_widget(text, banner);
 }
 
 fn draw_world_map(f: &mut Frame, area: Rect, summary: &GeoSummary<'_>) {
@@ -308,8 +355,10 @@ fn centroid(code: &str) -> Option<(f64, f64)> {
 
 // Centroides por país (ISO 3166-1 alpha-2) -> (longitud, latitud) en grados.
 // Fuente: https://developers.google.com/public-data/docs/canonical/countries_csv (dataset público, 2026-12-22).
+// AX/BL/BQ/CW/MF/SS/SX/UM faltan en ese dataset: centroides de
+// world-countries-centroids (gavinr), salvo AX de tadast (gist 8827699).
 // Ordenada por código para binary_search_by_key.
-const COUNTRY_CENTROIDS: [(&str, f64, f64); 244] = [
+const COUNTRY_CENTROIDS: [(&str, f64, f64); 252] = [
     ("AD", 1.601554, 42.546245),
     ("AE", 53.847818, 23.424076),
     ("AF", 67.709953, 33.93911),
@@ -325,6 +374,7 @@ const COUNTRY_CENTROIDS: [(&str, f64, f64); 244] = [
     ("AT", 14.550072, 47.516231),
     ("AU", 133.775136, -25.274398),
     ("AW", -69.968338, 12.52111),
+    ("AX", 19.9, 60.116667),
     ("AZ", 47.576927, 40.143105),
     ("BA", 17.679076, 43.915886),
     ("BB", -59.543198, 13.193887),
@@ -335,9 +385,11 @@ const COUNTRY_CENTROIDS: [(&str, f64, f64); 244] = [
     ("BH", 50.637772, 25.930414),
     ("BI", 29.918886, -3.373056),
     ("BJ", 2.315834, 9.30769),
+    ("BL", -62.830516, 17.905617),
     ("BM", -64.75737, 32.321384),
     ("BN", 114.727669, 4.535277),
     ("BO", -63.588653, -16.290154),
+    ("BQ", -68.293504, 12.180845),
     ("BR", -51.92528, -14.235004),
     ("BS", -77.39628, 25.03428),
     ("BT", 90.433601, 27.514162),
@@ -360,6 +412,7 @@ const COUNTRY_CENTROIDS: [(&str, f64, f64); 244] = [
     ("CR", -83.753428, 9.748917),
     ("CU", -77.781167, 21.521757),
     ("CV", -24.013197, 16.002082),
+    ("CW", -68.969398, 12.199997),
     ("CX", 105.690449, -10.447525),
     ("CY", 33.429859, 35.126413),
     ("CZ", 15.472962, 49.817492),
@@ -448,6 +501,7 @@ const COUNTRY_CENTROIDS: [(&str, f64, f64); 244] = [
     ("MC", 7.412841, 43.750298),
     ("MD", 28.369885, 47.411631),
     ("ME", 19.37439, 42.708678),
+    ("MF", -63.066785, 18.078012),
     ("MG", 46.869107, -18.766947),
     ("MH", 171.184478, 7.131474),
     ("MK", 21.745275, 41.608635),
@@ -514,8 +568,10 @@ const COUNTRY_CENTROIDS: [(&str, f64, f64); 244] = [
     ("SN", -14.452362, 14.497401),
     ("SO", 46.199616, 5.152149),
     ("SR", -56.027783, 3.919305),
+    ("SS", 30.385186, 7.657782),
     ("ST", 6.613081, 0.18636),
     ("SV", -88.89653, 13.794185),
+    ("SX", -63.068831, 18.039426),
     ("SY", 38.996815, 34.802075),
     ("SZ", 31.465866, -26.522503),
     ("TC", -71.797928, 21.694025),
@@ -536,6 +592,7 @@ const COUNTRY_CENTROIDS: [(&str, f64, f64); 244] = [
     ("TZ", 34.888822, -6.369028),
     ("UA", 31.16558, 48.379433),
     ("UG", 32.290275, 1.373333),
+    ("UM", 166.638003, 19.302046),
     ("US", -95.712891, 37.09024),
     ("UY", -55.765835, -32.522779),
     ("UZ", 64.585262, 41.377491),
@@ -618,6 +675,17 @@ mod tests {
     #[test]
     fn centroid_lookup_finds_known_codes_and_skips_unknown() {
         assert_eq!(centroid("US"), Some((-95.712891, 37.09024)));
+        assert_eq!(centroid("BM"), Some((-64.75737, 32.321384)));
         assert_eq!(centroid("ZZ"), None);
+    }
+
+    #[test]
+    fn centroid_table_is_sorted_for_binary_search() {
+        assert!(
+            COUNTRY_CENTROIDS
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0),
+            "COUNTRY_CENTROIDS must stay strictly sorted by country code"
+        );
     }
 }

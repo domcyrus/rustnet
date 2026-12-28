@@ -26,7 +26,7 @@ use widgets::{
     filter_input::draw_filter_input,
     loading::draw_loading_screen,
     status_bar::draw_status_bar,
-    tabs_bar::{CaptureCluster, draw_tabs},
+    tabs_bar::{CaptureCluster, MAP_TAB_INDEX, draw_tabs},
 };
 
 mod tabs;
@@ -54,7 +54,6 @@ pub fn dispatch_key(
     use crossterm::event::{KeyCode, KeyModifiers};
     if !ctx.ui_state.filter_mode || ctx.ui_state.show_help {
         match (key.code, key.modifiers) {
-<<<<<<< HEAD
             (KeyCode::Char('P'), KeyModifiers::NONE | KeyModifiers::SHIFT)
             | (KeyCode::Char('p'), KeyModifiers::SHIFT) => {
                 ctx.ui_state.privacy = ctx.ui_state.privacy.next();
@@ -62,10 +61,12 @@ pub fn dispatch_key(
                 ctx.ui_state.clipboard_message = None;
                 return Some(Vec::new());
             }
-            (KeyCode::Char(n @ '1'..='5'), KeyModifiers::NONE) => {
-=======
             (KeyCode::Char(n @ '1'..='6'), KeyModifiers::NONE) => {
->>>>>>> abb5271 (mapa ascii)
+                // The Map tab is only offered with a GeoIP database; '6'
+                // claims nothing while it is hidden.
+                if n == '6' && !ctx.ui_state.has_geoip {
+                    return None;
+                }
                 ctx.ui_state.jump_to_tab(n as usize - '1' as usize);
                 return Some(Vec::new());
             }
@@ -452,7 +453,13 @@ pub fn draw(
     let health = tabs::health::HealthInputs::collect(app, stats, connections, ui_state.host_window);
     ui_state.health_badge.set(health.badge());
 
-    draw_tabs(f, ui_state, &capture, chunks[0], click_regions);
+    // The Map tab exists only with a GeoIP database; a stale selection
+    // (saved state, direct mutation) falls back to Overview.
+    let show_map = ui_state.has_geoip;
+    if ui_state.selected_tab == MAP_TAB_INDEX && !show_map {
+        ui_state.selected_tab = 0;
+    }
+    draw_tabs(f, ui_state, &capture, show_map, chunks[0], click_regions);
 
     if ui_state.selected_tab == 1 {
         // Repair selection before measuring optional identity cards.

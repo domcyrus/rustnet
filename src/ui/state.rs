@@ -675,7 +675,8 @@ pub struct UiState {
     pub expanded_groups: HashSet<String>,
     /// Selected group name when in grouped view (for group-level selection)
     pub selected_group: Option<String>,
-    /// Whether GeoIP country database is available (enables Location sort column)
+    /// Whether a GeoIP country database is available (enables the Location
+    /// sort column and the Map tab)
     pub has_geoip: bool,
     /// Last mouse click position and time, for double-click detection
     pub last_click: Option<(u16, u16, std::time::Instant)>,
@@ -1103,10 +1104,9 @@ impl UiState {
     }
 
     /// Jump directly to a tab by index (0 = Overview, 4 = Host).
-    /// Out-of-range indices are ignored.
+    /// Out-of-range indices and tabs that are not offered are ignored.
     pub fn jump_to_tab(&mut self, target: usize) {
-        use crate::ui::TAB_COUNT;
-        if target >= TAB_COUNT {
+        if target >= self.visible_tab_count() {
             return;
         }
         self.record_tab_change(target);
@@ -1149,16 +1149,28 @@ impl UiState {
         }
     }
 
-    /// Cycle to the next tab, wrapping back to Overview after Map.
+    /// Cycle to the next tab, wrapping back to Overview after the last
+    /// visible tab.
     pub fn next_tab(&mut self) {
-        use crate::ui::TAB_COUNT;
-        self.jump_to_tab((self.selected_tab + 1) % TAB_COUNT);
+        let count = self.visible_tab_count();
+        self.jump_to_tab((self.selected_tab + 1) % count);
     }
 
-    /// Cycle to the previous tab, wrapping from Overview back to Map.
+    /// Cycle to the previous tab, wrapping from Overview back to the last
+    /// visible tab.
     pub fn prev_tab(&mut self) {
+        let count = self.visible_tab_count();
+        self.jump_to_tab((self.selected_tab + count - 1) % count);
+    }
+
+    /// Number of tabs offered: the Map tab (last) needs a GeoIP database.
+    fn visible_tab_count(&self) -> usize {
         use crate::ui::TAB_COUNT;
-        self.jump_to_tab((self.selected_tab + TAB_COUNT - 1) % TAB_COUNT);
+        if self.has_geoip {
+            TAB_COUNT
+        } else {
+            TAB_COUNT - 1
+        }
     }
 
     pub fn cycle_sort_column(&mut self) {
@@ -1639,6 +1651,7 @@ mod tests {
         for idx in 0..TAB_COUNT {
             let mut ui = UiState {
                 show_help: true,
+                has_geoip: true,
                 ..UiState::default()
             };
             ui.jump_to_tab(idx);
@@ -1666,11 +1679,17 @@ mod tests {
         ui.jump_to_tab(99);
         assert_eq!(ui.selected_tab, 2);
         assert!(!ui.show_help);
+        // Map (5) is only offered with a GeoIP database.
+        ui.jump_to_tab(5);
+        assert_eq!(ui.selected_tab, 2);
     }
 
     #[test]
     fn next_tab_cycles_and_wraps() {
-        let mut ui = UiState::default();
+        let mut ui = UiState {
+            has_geoip: true,
+            ..Default::default()
+        };
         assert_eq!(ui.selected_tab, 0);
         for expected in 1..TAB_COUNT {
             ui.next_tab();
@@ -1683,11 +1702,29 @@ mod tests {
 
     #[test]
     fn prev_tab_wraps_from_first_to_last() {
-        let mut ui = UiState::default();
+        let mut ui = UiState {
+            has_geoip: true,
+            ..Default::default()
+        };
         ui.prev_tab();
         assert_eq!(ui.selected_tab, TAB_COUNT - 1);
         ui.prev_tab();
         assert_eq!(ui.selected_tab, TAB_COUNT - 2);
+    }
+
+    #[test]
+    fn tab_cycle_skips_map_without_geoip_database() {
+        let mut ui = UiState::default();
+        for _ in 0..4 {
+            ui.next_tab();
+        }
+        assert_eq!(ui.selected_tab, 4);
+        // The last visible tab wraps to Overview; Map (5) is never selected.
+        ui.next_tab();
+        assert_eq!(ui.selected_tab, 0);
+        // And BackTab from Overview lands on Health & Host, not Map.
+        ui.prev_tab();
+        assert_eq!(ui.selected_tab, 4);
     }
 
     #[test]
