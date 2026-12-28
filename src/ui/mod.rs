@@ -26,13 +26,13 @@ use widgets::{
     filter_input::draw_filter_input,
     loading::draw_loading_screen,
     status_bar::draw_status_bar,
-    tabs_bar::{CaptureCluster, draw_tabs},
+    tabs_bar::{CaptureCluster, MAP_TAB_INDEX, draw_tabs},
 };
 
 mod tabs;
 use tabs::{
     activity::ActivityTab, details::DetailsTab, graph::GraphTab, help::HelpOverlay, host::HostTab,
-    overview::OverviewTab,
+    map::MapTab, overview::OverviewTab,
 };
 
 /// Route a key event to the active tab's Component. Returns
@@ -61,7 +61,12 @@ pub fn dispatch_key(
                 ctx.ui_state.clipboard_message = None;
                 return Some(Vec::new());
             }
-            (KeyCode::Char(n @ '1'..='5'), KeyModifiers::NONE) => {
+            (KeyCode::Char(n @ '1'..='6'), KeyModifiers::NONE) => {
+                // The Map tab is only offered with a GeoIP database; '6'
+                // claims nothing while it is hidden.
+                if n == '6' && !ctx.ui_state.has_geoip {
+                    return None;
+                }
                 ctx.ui_state.jump_to_tab(n as usize - '1' as usize);
                 return Some(Vec::new());
             }
@@ -96,6 +101,7 @@ pub fn dispatch_key(
         2 => ActivityTab.handle_key(key, ctx),
         3 => GraphTab.handle_key(key, ctx),
         4 => HostTab.handle_key(key, ctx),
+        5 => MapTab.handle_key(key, ctx),
         _ => None,
     }
 }
@@ -117,6 +123,7 @@ pub fn dispatch_mouse(
         2 => ActivityTab.handle_mouse(mouse, ctx),
         3 => GraphTab.handle_mouse(mouse, ctx),
         4 => HostTab.handle_mouse(mouse, ctx),
+        5 => MapTab.handle_mouse(mouse, ctx),
         _ => None,
     }
 }
@@ -446,7 +453,13 @@ pub fn draw(
     let health = tabs::health::HealthInputs::collect(app, stats, connections, ui_state.host_window);
     ui_state.health_badge.set(health.badge());
 
-    draw_tabs(f, ui_state, &capture, chunks[0], click_regions);
+    // The Map tab exists only with a GeoIP database; a stale selection
+    // (saved state, direct mutation) falls back to Overview.
+    let show_map = ui_state.has_geoip;
+    if ui_state.selected_tab == MAP_TAB_INDEX && !show_map {
+        ui_state.selected_tab = 0;
+    }
+    draw_tabs(f, ui_state, &capture, show_map, chunks[0], click_regions);
 
     if ui_state.selected_tab == 1 {
         // Repair selection before measuring optional identity cards.
@@ -501,6 +514,7 @@ pub fn draw(
         2 => ActivityTab.draw(f, content_area, &comp_ctx, click_regions)?,
         3 => GraphTab.draw(f, content_area, &comp_ctx, click_regions)?,
         4 => HostTab.draw(f, content_area, &comp_ctx, click_regions)?,
+        5 => MapTab.draw(f, content_area, &comp_ctx, click_regions)?,
         _ => {}
     }
 

@@ -922,7 +922,7 @@ pub(in crate::ui) fn draw_connection_details(
     let connections = ctx.connections;
     let resolver = ctx.app.get_dns_resolver();
     let dns_resolver = resolver.as_deref();
-    let (has_country_db, _has_asn_db, _has_city_db) = ctx.app.get_geoip_status();
+    let has_country_db = ctx.ui_state.has_geoip;
 
     if connections.is_empty() {
         ui_state.details_page.set(0);

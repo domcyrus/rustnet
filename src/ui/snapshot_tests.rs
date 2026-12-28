@@ -30,6 +30,7 @@ fn tabs_bar_output(ui_state: &UiState) -> String {
             f,
             ui_state,
             &CaptureCluster::default(),
+            true,
             f.area(),
             &mut regions,
         )
@@ -96,6 +97,29 @@ fn help_overlay_host_dns() {
 }
 
 #[test]
+fn help_global_jump_row_follows_geoip_availability() {
+    use crate::ui::tabs::help::draw_help_overlay;
+    let render_help = |has_geoip: bool| {
+        let ui_state = UiState {
+            selected_tab: 4,
+            host_view: HostView::Dns,
+            show_help: true,
+            has_geoip,
+            ..UiState::default()
+        };
+        render(100, 30, |f| {
+            draw_help_overlay(f, &ui_state, f.area()).expect("draw help overlay");
+        })
+    };
+    let without = render_help(false);
+    assert!(without.contains("1-5"), "{without}");
+    assert!(!without.contains("1-6"), "{without}");
+    let with = render_help(true);
+    assert!(with.contains("1-6"), "{with}");
+    assert!(with.contains("or Map"), "{with}");
+}
+
+#[test]
 fn tabs_bar_overview_active() {
     let ui_state = UiState {
         selected_tab: 0,
@@ -124,8 +148,8 @@ fn tabs_bar_capture_cluster_is_right_aligned() {
         link_type: Some("Ethernet"),
         failed: false,
     };
-    let output = render(100, 2, |f| {
-        draw_tabs(f, &ui_state, &capture, f.area(), &mut regions)
+    let output = render(140, 2, |f| {
+        draw_tabs(f, &ui_state, &capture, true, f.area(), &mut regions)
     });
 
     let title_row = output.lines().next().expect("title row");
@@ -149,7 +173,7 @@ fn tabs_bar_capture_cluster_drops_on_narrow_terminals() {
 
     let mut regions = ClickableRegions::default();
     let medium = render(79, 2, |f| {
-        draw_tabs(f, &ui_state, &capture, f.area(), &mut regions)
+        draw_tabs(f, &ui_state, &capture, true, f.area(), &mut regions)
     });
     assert!(
         medium.contains("● eth0") && !medium.contains("Ethernet"),
@@ -159,7 +183,7 @@ fn tabs_bar_capture_cluster_drops_on_narrow_terminals() {
 
     let mut regions = ClickableRegions::default();
     let narrow = render(72, 2, |f| {
-        draw_tabs(f, &ui_state, &capture, f.area(), &mut regions)
+        draw_tabs(f, &ui_state, &capture, true, f.area(), &mut regions)
     });
     assert!(
         !narrow.contains("●"),
@@ -180,7 +204,7 @@ fn tabs_bar_marks_an_active_filter_on_overview() {
     let mut regions = ClickableRegions::default();
     let capture = CaptureCluster::default();
     let output = render(80, 2, |f| {
-        draw_tabs(f, &ui_state, &capture, f.area(), &mut regions)
+        draw_tabs(f, &ui_state, &capture, true, f.area(), &mut regions)
     });
 
     let mut rows = output.lines();
@@ -203,7 +227,14 @@ fn tabs_bar_marks_an_active_filter_on_overview() {
     // No filter, no dot.
     let mut regions = ClickableRegions::default();
     let plain = render(80, 2, |f| {
-        draw_tabs(f, &UiState::default(), &capture, f.area(), &mut regions)
+        draw_tabs(
+            f,
+            &UiState::default(),
+            &capture,
+            true,
+            f.area(),
+            &mut regions,
+        )
     });
     assert!(!plain.contains('•'), "unfiltered Overview stays plain");
 }
@@ -536,10 +567,12 @@ fn privacy_redacts_rendered_frames_without_changing_capture_data() {
             for raw in ["192.168.1.", "140.82.", "1.1.1.1", "secret.example"] {
                 assert!(!frame.contains(raw), "{raw} leaked on tab {tab}");
             }
-            if tab < 4 {
-                assert_eq!(frame.contains("firefox"), !privacy.extra(), "{frame}");
-            } else {
+            if tab == 4 {
                 assert!(frame.contains("dns-"), "{frame}");
+            } else {
+                // Tab 5 renders Map only with a GeoIP database; test_app
+                // has none, so it falls back to Overview like tab 0.
+                assert_eq!(frame.contains("firefox"), !privacy.extra(), "{frame}");
             }
         }
     }
@@ -1092,7 +1125,7 @@ fn heading_row(render: &str, heading: &str) -> usize {
 fn every_tab_keeps_headings_aligned_across_terminal_sizes() {
     let app = test_app();
     let connections = sample_connections();
-    for tab in 0..5 {
+    for tab in 0..TAB_COUNT {
         for (width, height) in [
             (50, 12),
             (80, 24),
@@ -1106,7 +1139,7 @@ fn every_tab_keeps_headings_aligned_across_terminal_sizes() {
                 selected_tab: tab,
                 ..Default::default()
             };
-            for section in 0..state.sections().0.len() {
+            for section in 0..state.sections().0.len().max(1) {
                 state.select_section(section);
                 let output = render_app(&app, &mut state, &connections, None, width, height);
                 let headings: Vec<_> = output
@@ -4467,6 +4500,7 @@ fn narrow_tabs_keep_all_five_shortcuts_visible_and_clickable() {
                 f,
                 &ui_state,
                 &CaptureCluster::default(),
+                true,
                 f.area(),
                 &mut regions,
             )
@@ -4998,7 +5032,7 @@ fn activity_layout_boundaries_keep_the_process_table() {
 fn every_tab_handles_tiny_and_narrow_viewports() {
     let app = seeded_activity_app();
     let connections = app.get_connections();
-    for selected_tab in 0..5 {
+    for selected_tab in 0..TAB_COUNT {
         let mut state = UiState {
             selected_tab,
             ..Default::default()
@@ -6510,4 +6544,196 @@ fn rate_unit_bits_renders_across_views() {
     let iface_bits = render_app(&app, &mut state, &connections, None, 140, 12);
     assert!(iface_bits.contains("1.00 Mbps"), "{iface_bits}");
     assert!(iface_bits.contains("10.00 Mbps"), "{iface_bits}");
+}
+
+#[test]
+fn map_tab_plots_country_groups_and_ranks_them() {
+    let app = test_app();
+    let mut state = UiState {
+        has_geoip: true,
+        ..Default::default()
+    };
+    state.jump_to_tab(5);
+    let mut connections = Vec::new();
+    for port in [51001u16, 51002, 51003] {
+        let mut conn = local_tcp(port, "firefox");
+        conn.geoip_info = Some(GeoIpInfo {
+            country_code: Some("DE".to_string()),
+            ..Default::default()
+        });
+        connections.push(conn);
+    }
+    let mut us = local_tcp(51004, "firefox");
+    us.geoip_info = Some(GeoIpInfo {
+        country_code: Some("US".to_string()),
+        ..Default::default()
+    });
+    connections.push(us);
+
+    let out = render_app(&app, &mut state, &connections, None, 120, 32);
+    assert!(out.lines().next().unwrap().contains("6 Map"), "{out}");
+    assert!(out.contains("World Map"), "{out}");
+    assert!(out.contains("Connections by Country"), "{out}");
+    assert!(out.contains("DE 3"), "{out}");
+    assert!(out.contains("US"), "{out}");
+}
+
+#[test]
+fn map_tab_empty_states() {
+    let app = test_app();
+    let mut state = UiState {
+        has_geoip: true,
+        ..Default::default()
+    };
+    state.jump_to_tab(5);
+
+    let empty = render_app(&app, &mut state, &[], None, 120, 32);
+    assert!(empty.contains("No connections yet"), "{empty}");
+
+    let unlocated = vec![local_tcp(51001, "firefox"), local_tcp(51002, "firefox")];
+    let out = render_app(&app, &mut state, &unlocated, None, 120, 32);
+    assert!(out.contains("No geolocated connections"), "{out}");
+    assert!(out.contains("without GeoIP data"), "{out}");
+}
+
+#[test]
+fn map_tab_hidden_without_geoip_database() {
+    let app = test_app();
+    // Simulate a stale selection (saved state, direct mutation).
+    let mut state = UiState {
+        selected_tab: 5,
+        ..Default::default()
+    };
+    let out = render_app(&app, &mut state, &[], None, 120, 32);
+    assert!(!out.contains("6 Map"), "{out}");
+    assert!(!out.contains("World Map"), "{out}");
+    assert_eq!(
+        state.selected_tab, 0,
+        "a stale Map selection falls back to Overview"
+    );
+}
+
+#[test]
+fn map_tab_extra_private_shows_offline_banner() {
+    let app = test_app();
+    let mut state = UiState {
+        privacy: PrivacyMode::ExtraPrivate,
+        has_geoip: true,
+        ..Default::default()
+    };
+    state.jump_to_tab(5);
+    let mut conn = local_tcp(51001, "firefox");
+    conn.geoip_info = Some(GeoIpInfo {
+        country_code: Some("DE".to_string()),
+        ..Default::default()
+    });
+    let out = render_app(&app, &mut state, &[conn], None, 120, 32);
+    assert!(out.contains("OFFLINE"), "{out}");
+    assert!(!out.contains("World Map"), "{out}");
+    assert!(!out.contains("DE"), "map content leaked: {out}");
+}
+
+#[test]
+fn map_status_bar_hides_scroll_hint_under_extra_private() {
+    let app = test_app();
+    let mut state = UiState {
+        has_geoip: true,
+        ..Default::default()
+    };
+    state.jump_to_tab(5);
+    // Twenty countries overflow the legend at this height, so the status
+    // bar offers the scroll hint while the map is visible.
+    let connections: Vec<Connection> = (0..20)
+        .map(|i| {
+            let mut conn = local_tcp(51000 + i, "firefox");
+            conn.geoip_info = Some(GeoIpInfo {
+                country_code: Some(format!("C{i:02}")),
+                ..Default::default()
+            });
+            conn
+        })
+        .collect();
+    let out = render_app(&app, &mut state, &connections, None, 120, 12);
+    assert!(out.contains("j/k"), "scroll hint missing: {out}");
+    state.privacy = PrivacyMode::ExtraPrivate;
+    let out = render_app(&app, &mut state, &connections, None, 120, 12);
+    assert!(
+        !out.contains("j/k"),
+        "scroll hint leaked under Extra Private: {out}"
+    );
+}
+
+#[test]
+fn map_scroll_handlers_ignore_input_under_extra_private() {
+    use crate::ui::Component;
+    use crate::ui::tabs::map::MapTab;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+
+    let app = test_app();
+    let regions = ClickableRegions::default();
+    let scroll = |modifiers| MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 0,
+        row: 0,
+        modifiers,
+    };
+    let key = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+
+    let mut state = UiState::default();
+    let mut ctx = test_support::empty_ctx(&app, &mut state, &regions);
+    assert!(MapTab.handle_key(key, &mut ctx).is_some());
+    assert!(
+        MapTab
+            .handle_mouse(scroll(KeyModifiers::NONE), &mut ctx)
+            .is_some()
+    );
+
+    let mut state = UiState {
+        privacy: PrivacyMode::ExtraPrivate,
+        ..Default::default()
+    };
+    let mut ctx = test_support::empty_ctx(&app, &mut state, &regions);
+    assert!(MapTab.handle_key(key, &mut ctx).is_none());
+    assert!(
+        MapTab
+            .handle_mouse(scroll(KeyModifiers::NONE), &mut ctx)
+            .is_none()
+    );
+}
+
+#[test]
+fn sixth_tab_digit_jumps_to_map() {
+    let app = test_app();
+    let mut state = UiState {
+        has_geoip: true,
+        ..Default::default()
+    };
+    let regions = ClickableRegions::default();
+    let mut ctx = test_support::empty_ctx(&app, &mut state, &regions);
+    let handled = dispatch_key(
+        0,
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('6'),
+            crossterm::event::KeyModifiers::NONE,
+        ),
+        &mut ctx,
+    );
+    assert!(handled.is_some());
+    assert_eq!(ctx.ui_state.selected_tab, 5);
+
+    // Without a GeoIP database the tab is not offered: '6' claims nothing
+    // and the selection stays put.
+    let app = test_app();
+    let mut state = UiState::default();
+    let mut ctx = test_support::empty_ctx(&app, &mut state, &regions);
+    let handled = dispatch_key(
+        0,
+        crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('6'),
+            crossterm::event::KeyModifiers::NONE,
+        ),
+        &mut ctx,
+    );
+    assert!(handled.is_none());
+    assert_eq!(ctx.ui_state.selected_tab, 0);
 }

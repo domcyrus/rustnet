@@ -467,7 +467,7 @@ fn draw_overview(
     let dns_resolver = ctx.app.get_dns_resolver();
 
     // The Loc column only appears when the country DB is loaded.
-    let (has_country_db, _has_asn_db, _has_city_db) = ctx.app.get_geoip_status();
+    let has_country_db = ctx.ui_state.has_geoip;
 
     if ctx.ui_state.grouping_enabled {
         if let Some(rows) = ctx.grouped_rows {

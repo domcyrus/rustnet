@@ -8,6 +8,7 @@ pub(super) mod health;
 pub(super) mod help;
 pub(super) mod host;
 pub(super) mod interfaces;
+pub(super) mod map;
 pub(super) mod overview;
 
 use super::theme;

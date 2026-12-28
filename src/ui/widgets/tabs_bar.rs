@@ -13,14 +13,23 @@ use ratatui::{Frame, layout::Rect, text::Span};
 
 use crate::ui::{ClickAction, ClickableRegions, UiState, theme};
 
-pub(crate) const TAB_TITLES: [&str; 5] =
-    ["Overview", "Details", "Activity", "Graph", "Health & Host"];
+pub(crate) const TAB_TITLES: [&str; 6] = [
+    "Overview",
+    "Details",
+    "Activity",
+    "Graph",
+    "Health & Host",
+    "Map",
+];
 /// Total number of tabs (kept in sync with `TAB_TITLES`).
 pub(crate) const TAB_COUNT: usize = TAB_TITLES.len();
 /// Index of the Overview tab (shows an activity dot when filtering).
 const OVERVIEW_TAB_INDEX: usize = 0;
 /// Index of the Health & Host tab (shows a severity indicator when findings need attention).
 const HEALTH_TAB_INDEX: usize = 4;
+/// Index of the Map tab. Offered only when a GeoIP database is installed;
+/// `crate::ui::draw` hides the tab and repairs a stale selection.
+pub(in crate::ui) const MAP_TAB_INDEX: usize = 5;
 
 /// Height of the tab bar in rows (titles + underline).
 pub(crate) const TABS_BAR_HEIGHT: u16 = super::tab_strip::HEIGHT;
@@ -91,6 +100,7 @@ pub(in crate::ui) fn draw_tabs(
     f: &mut Frame,
     ui_state: &UiState,
     capture: &CaptureCluster<'_>,
+    show_map: bool,
     area: Rect,
     click_regions: &mut ClickableRegions,
 ) {
@@ -109,15 +119,19 @@ pub(in crate::ui) fn draw_tabs(
     // Keep every view reachable when the terminal is narrow. Preserve the
     // numbered shortcuts while reducing gaps, then labels to their shortcut numbers.
     let tab_gap = if area.width < 84 { 1 } else { TAB_GAP };
-    let short_labels = area.width < 68;
-    let numbers_only = area.width < 48;
+    let short_labels = area.width < 71;
+    let numbers_only = area.width < 50;
     let health_badge = ui_state.health_badge.get();
     for (i, title) in TAB_TITLES.iter().enumerate() {
-        // Numbered titles: the 1-5 jump shortcut becomes discoverable.
+        // The Map tab needs a GeoIP database; without one it is not offered.
+        if i == MAP_TAB_INDEX && !show_map {
+            continue;
+        }
+        // Numbered titles: the 1-6 jump shortcut becomes discoverable.
         let title = if numbers_only {
             ""
         } else if short_labels {
-            ["Ovr", "Dtl", "Act", "Graph", "Health"][i]
+            ["Ovr", "Dtl", "Act", "Graph", "Health", "Map"][i]
         } else {
             title
         };
