@@ -1,6 +1,0 @@
-[advisories]
-ignore = []
-
-[output]
-deny = ["yanked"]
-quiet = false

@@ -1,6 +1,0 @@
----
-source: src/ui/mod.rs
-assertion_line: 652
-expression: output
----
- / |                                   ↑↓ navigate · Enter confirm · Esc cancel

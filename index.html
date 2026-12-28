@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#070a0f">
+<title>RustNet · Your network, in your terminal.</title>
+<meta name="description" content="RustNet is an open-source, cross-platform network monitor built in Rust. See which processes connect where, in real time.">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body id="top">
+<header><div class="bar wrap">
+<a class="logo" href="#top"><img src="icon.svg" alt="" width="40" height="40">RustNet</a>
+<nav id="nav"><a href="#features" data-t="features">Features</a><a href="#install" data-t="installation">Installation</a><a href="https://github.com/domcyrus/rustnet/blob/main/USAGE.md" class="docs" data-t="docs">Docs</a></nav>
+<div class="tools">
+<label class="lang"><i data-icon="globe"></i><span id="code">EN</span><i data-icon="chevron"></i><select id="language" aria-label="Language"><option value="en">English</option><option value="zh-CN">简体中文</option><option value="ja">日本語</option></select></label>
+<a class="git" href="https://github.com/domcyrus/rustnet"><i data-icon="github"></i>GitHub</a>
+<button id="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav"><i data-icon="menu"></i></button></div>
+</div></header>
+<main>
+<section class="hero">
+<canvas id="waves" aria-hidden="true"></canvas>
+<div class="intro">
+<h1><span data-t="headline">Your <span class="emerald">network</span>,</span> <span data-t="taglineEnd">in your <span class="cyan">terminal</span>.</span></h1>
+<p data-t="intro">RustNet is an open-source, cross-platform network monitor built in Rust. See which processes connect where, in real time.</p>
+<div class="actions"><a class="btn primary" href="#install"><i data-icon="terminal"></i><span data-t="install">Install RustNet</span></a><button class="btn" id="play"><i data-icon="play"></i><span data-t="watch">Watch demo</span></button></div>
+</div>
+<div id="preview">
+<div class="window">
+<div class="titlebar"><i aria-hidden="true" data-icon="terminal"></i><span>rustnet</span><button class="expand" aria-label="Expand preview" data-icon="expand"></button></div>
+<div class="capture">
+<button id="shot" aria-label="Enlarge screenshot"><img width="1600" height="1000" fetchpriority="high" src="overview.png" alt="RustNet Overview"></button>
+<div id="tabs" role="group" aria-label="RustNet views"></div>
+</div>
+</div>
+</div>
+<div class="platforms"><span data-t="platforms">Available on</span><div><a href="#install" data-os="Linux"><i data-icon="linux"></i>Linux</a><a href="#install" data-os="macOS"><i data-icon="apple"></i>macOS</a><a href="#install" data-os="Windows"><i data-icon="windows"></i>Windows</a><a href="#install" data-os="FreeBSD"><i data-icon="bsd"></i>FreeBSD</a></div></div>
+</section>
+<section class="section wrap" id="features">
+<h2 data-t="featuresTitle">From a traffic spike to the process behind it.</h2>
+<div class="features">
+<article><i data-icon="layers"></i><h3 data-t="connect">Trace a connection</h3><p data-t="connectBody">Group connections by process or filter by port, hostname or container. Open a row to inspect DNS, TLS, SSH and QUIC details.</p></article>
+<article><i data-icon="pulse"></i><h3 data-t="health">Find failed requests</h3><p data-t="healthBody">Check Health & Host for TCP resets, incomplete handshakes and DNS timeouts, even after a short-lived connection disappears.</p></article>
+<article><i data-icon="shield"></i><h3 data-t="security">Keep capture local</h3><p data-t="securityBody">RustNet runs without an account, telemetry or active probes. Reverse DNS uses your configured resolver by default. Disable it with</p> <code>--no-resolve-dns</code></article>
+</div>
+</section>
+<section class="section wrap" id="install">
+<div class="install-intro"><h2 data-t="install">Install RustNet</h2><p data-t="installDesc">Choose your platform for setup instructions.</p><a class="mint" href="https://github.com/domcyrus/rustnet/releases/latest" data-t="release">Latest release</a></div>
+<div class="installer"><div id="platform" class="switch" role="group" aria-label="Operating system"></div>
+<div class="setup"><label id="package"><span data-t="manager">Package manager</span><select aria-label="Package manager" id="manager"></select></label>
+<div class="command"><pre></pre><button id="copy" aria-label="Copy command"><i data-icon="copy"></i></button></div>
+<a id="freebsd" class="btn" href="https://github.com/domcyrus/rustnet-bsd/releases" hidden data-t="freebsd">Download for FreeBSD</a>
+<div id="feedback" role="status"></div><p id="notice"></p><a id="guide" class="mint" href="https://github.com/domcyrus/rustnet/blob/main/INSTALL.md" data-t="guide">Full installation guide</a>
+</div></div>
+</section>
+</main>
+<footer class="wrap"><a class="logo" href="#top"><img src="icon.svg" alt="" width="32" height="32">RustNet</a><a href="https://github.com/domcyrus/rustnet/blob/main/LICENSE">Apache 2.0</a><a href="https://github.com/domcyrus/rustnet/blob/main/SECURITY.md" data-t="sec">Security</a><a href="https://github.com/domcyrus/rustnet/issues" data-t="issues">Issues</a><a href="https://github.com/domcyrus/rustnet" aria-label="GitHub"><i data-icon="github"></i></a></footer>
+<dialog id="media"><div class="dialogbar"><strong id="mediaTitle">RustNet</strong><button id="zoom" data-icon="zoom" aria-label="Zoom" aria-pressed="false"></button><button aria-label="Close" id="close" data-icon="close"></button></div>
+<video preload="none" muted playsinline controls aria-label="RustNet terminal demonstration" src="demo.mp4"></video>
+<div id="picture"><img alt="RustNet"></div>
+</dialog>
+</body></html>
