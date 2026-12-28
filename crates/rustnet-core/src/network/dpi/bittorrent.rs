@@ -15,6 +15,11 @@ const EXTENSION_BIT_BYTE: usize = 5; // Byte 5, bit 0x10
 /// uTP header size (BEP 29)
 const UTP_HEADER_LEN: usize = 20;
 
+/// Largest uTP receive window accepted as plausible. Clients advertise about
+/// 1 MiB, so this leaves room for bigger buffers and still rejects nearly all
+/// random bytes at that position.
+const UTP_MAX_WINDOW: u32 = 16 * 1024 * 1024;
+
 /// Maximum DHT method name length. Standard methods are short
 /// (e.g., "ping", "find_node", "get_peers", "announce_peer").
 const MAX_DHT_METHOD_LEN: usize = 64;
@@ -164,6 +169,11 @@ fn extract_dht_method(payload: &[u8]) -> Option<String> {
 /// - Bytes 12-15: wnd_size
 /// - Bytes 16-17: seq_nr
 /// - Bytes 18-19: ack_nr
+///
+/// The header has no magic number and this check runs on every unmatched UDP
+/// packet, so the window, the extension list and the packet length have to be
+/// consistent too. Other protocols (Zoom media, IPsec NAT-T, games) also start
+/// with bytes that look like a valid type, version and extension.
 fn analyze_utp(payload: &[u8]) -> Option<BitTorrentInfo> {
     if payload.len() < UTP_HEADER_LEN {
         return None;
@@ -206,6 +216,15 @@ fn analyze_utp(payload: &[u8]) -> Option<BitTorrentInfo> {
         // ST_SYN with zero window is also suspicious
         return None;
     }
+    if wnd_size > UTP_MAX_WINDOW {
+        return None;
+    }
+
+    // ST_STATE, ST_RESET and ST_SYN packets end after the extensions
+    let data_offset = utp_data_offset(payload, extension)?;
+    if matches!(pkt_type, 2..=4) && data_offset != payload.len() {
+        return None;
+    }
 
     Some(BitTorrentInfo {
         protocol_type: BitTorrentType::Utp,
@@ -216,6 +235,26 @@ fn analyze_utp(payload: &[u8]) -> Option<BitTorrentInfo> {
         supports_extension: false,
         supports_fast: false,
     })
+}
+
+/// Walk the uTP extension list after the fixed header and return the offset of
+/// the packet data, or `None` if the list does not fit into the payload.
+///
+/// Each extension is the type of the next one (0 ends the list), a length byte
+/// and that many bytes. The length is not checked further: BEP 29 asks for
+/// selective ACK masks in multiples of 4 bytes, but libtorrent sends any length.
+fn utp_data_offset(payload: &[u8], first_extension: u8) -> Option<usize> {
+    let mut extension = first_extension;
+    let mut offset = UTP_HEADER_LEN;
+    while extension != 0 {
+        let len = usize::from(*payload.get(offset + 1)?);
+        extension = payload[offset];
+        offset += 2 + len;
+        if len == 0 || offset > payload.len() {
+            return None;
+        }
+    }
+    Some(offset)
 }
 
 // --- Helpers ---
@@ -483,8 +522,76 @@ mod tests {
 
     #[test]
     fn test_utp_with_selective_ack() {
-        let payload = build_utp_header(0, 1, 1, 65535); // extension=1 (SACK)
+        // Selective ACK as the only extension: no next one, then the mask.
+        // libtorrent also sends masks that are not a multiple of 4 bytes.
+        for mask in [&[0x01, 0, 0, 0][..], &[0x03]] {
+            let mut payload = build_utp_header(2, 1, 1, 65535);
+            payload.extend_from_slice(&[0, mask.len() as u8]);
+            payload.extend_from_slice(mask);
+            assert!(analyze_utp(&payload).is_some());
+        }
+
+        // Followed by a second extension and, for ST_DATA, by the data
+        let mut payload = build_utp_header(0, 1, 1, 65535);
+        payload.extend_from_slice(&[3, 4, 0xff, 0, 0, 0, 0, 4, 0, 0, 0, 1]);
         assert!(analyze_utp(&payload).is_some());
+        payload.extend_from_slice(b"piece data");
+        assert!(analyze_utp(&payload).is_some());
+    }
+
+    #[test]
+    fn test_utp_rejects_broken_extension_list() {
+        for (name, list) in [
+            ("missing", &[][..]),
+            ("type only", &[0]),
+            ("empty mask", &[0, 0]),
+            ("runs past the end", &[0, 4, 1, 2, 3]),
+            ("second one missing", &[2, 1, 0xff]),
+            ("second one runs past the end", &[2, 1, 0xff, 0, 8, 0]),
+        ] {
+            let mut payload = build_utp_header(0, 1, 1, 65535);
+            payload.extend_from_slice(list);
+            assert!(analyze_utp(&payload).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn test_utp_rejects_data_in_packets_without_data() {
+        for (name, packet_type) in [("state", 2), ("reset", 3), ("syn", 4)] {
+            let mut payload = build_utp_header(packet_type, 1, 0, 65535);
+            assert!(analyze_utp(&payload).is_some(), "{name}");
+            payload.extend_from_slice(b"more");
+            assert!(analyze_utp(&payload).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn test_utp_rejects_implausible_window() {
+        let payload = build_utp_header(0, 1, 0, UTP_MAX_WINDOW);
+        assert!(analyze_utp(&payload).is_some());
+        let payload = build_utp_header(0, 1, 0, UTP_MAX_WINDOW + 1);
+        assert!(analyze_utp(&payload).is_none());
+    }
+
+    #[test]
+    fn test_utp_rejects_other_udp_protocols() {
+        // Start of a Zoom media packet
+        let zoom = [
+            0x01, 0x00, 0x03, 0xc8, 0x4a, 0xc4, 0x52, 0x87, 0x18, 0xcd, 0xa2, 0xb8, 0x47, 0x7a,
+            0x1b, 0x89, 0x9f, 0x33, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00,
+        ];
+        assert!(analyze_udp_bittorrent(&zoom).is_none());
+
+        // ESP in UDP (IPsec NAT traversal): SPI, sequence number, ciphertext
+        let esp = [
+            0x01, 0x00, 0x32, 0x84, 0x00, 0x00, 0x00, 0x01, 0xc0, 0xfb, 0xfd, 0x9e, 0x73, 0x20,
+            0xa6, 0x5b, 0xd5, 0xad, 0xeb, 0x3b, 0xe0, 0x76, 0x2b, 0xbc, 0x82, 0x8f, 0xd5, 0xec,
+        ];
+        assert!(analyze_udp_bittorrent(&esp).is_none());
+
+        // Mobile game packet with plausible bytes at the window position
+        let game = b"\x01\x02\xc8\x41\0\0\0\x01\0\x01\0\0\0\x1e\0\x04\0\x04A0B1";
+        assert!(analyze_udp_bittorrent(game).is_none());
     }
 
     #[test]
