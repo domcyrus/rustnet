@@ -16,11 +16,11 @@
 
 <p align="center"><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a></p>
 
-<h2 align="center">Your network, in your terminal.</h2>
+<p align="center"><strong>Your network, in your terminal.</strong></p>
 
 RustNet is an open-source, cross-platform network monitor built in Rust. See which processes connect where, in real time.
 
-It bridges the gap between `ss`/`iftop` and Wireshark. RustNet runs entirely locally on Linux, macOS, Windows, and FreeBSD, works over SSH, and passively monitors connections without sending active probes.
+It bridges the gap between `ss`/`iftop` and Wireshark. RustNet passively monitors TCP, UDP, and QUIC connections on Linux, macOS, Windows, and FreeBSD. It works over SSH and requires no cloud services or active probes.
 
 <p align="center">
   <img src="./assets/rustnet.gif" alt="RustNet demo" width="800">

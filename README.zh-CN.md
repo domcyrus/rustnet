@@ -16,9 +16,11 @@
 
 <p align="center"><a href="README.md">English</a> | <strong>简体中文</strong> | <a href="README.ja.md">日本語</a></p>
 
-**直接在终端里看清哪些应用正在联网、流量去往何处，以及连接何时出现异常。**
+<p align="center"><strong>你的网络，尽在终端。</strong></p>
 
-RustNet 是一款独立、本地优先的终端网络监控工具，填补了 `ss`/`iftop` 与 Wireshark 之间的空白。它在 Linux、macOS、Windows 和 FreeBSD 上以纯被动方式监控实时 TCP、UDP 和 QUIC 连接，提供内核级进程归属、深度协议识别与启动后沙箱隔离，支持在 SSH 会话中流畅运行，且不会向网络发送任何主动探测包。
+RustNet 是一款用 Rust 编写的开源跨平台网络监控工具。实时查看哪些进程正在连接哪些地址。
+
+RustNet 填补了 `ss`/`iftop` 与 Wireshark 之间的空白。它可以在 Linux、macOS、Windows 和 FreeBSD 上被动监控 TCP、UDP 和 QUIC 连接。你可以通过 SSH 使用 RustNet，无需依赖云服务，也无需主动探测网络。
 
 <p align="center">
   <img src="./assets/rustnet.gif" alt="RustNet 演示" width="800">
