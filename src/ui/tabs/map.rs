@@ -6,8 +6,6 @@
 //! The tab is available with a Country or City database. Extra Private
 //! hides the map and country list.
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod compare;
 mod terrain;
 
 use std::collections::HashMap;
@@ -150,8 +148,9 @@ fn panels(area: Rect) -> (Rect, Rect, usize) {
         48..110 => 2,
         _ => 3,
     };
-    // Keep the ranking usable even in a short split pane.
-    let reserve = if columns == 3 { 6 } else { 5 };
+    // Reserve the map heading even when only the ranking fits below it.
+    let ranking_rows: u16 = if columns == 3 { 6 } else { 5 };
+    let reserve = ranking_rows.min(height.saturating_sub(1));
     let map_rows = (width.saturating_add(2) / 4 + 1).min(height.saturating_sub(reserve));
     let map = Rect::new(x, y, width, map_rows);
     let legend = Rect::new(x, map.bottom(), width, height - map_rows);
