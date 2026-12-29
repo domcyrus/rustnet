@@ -7,9 +7,8 @@
 //! country with a proportional bar so the busiest ones stand out without
 //! hiding the rest. No capture-side changes: reads `Connection::geoip_info`.
 //!
-//! The tab is offered only when a GeoIP database is installed (the tab
-//! bar hides it otherwise); under Extra Private the whole map is
-//! replaced by a centered OFFLINE banner, like every other GeoIP detail.
+//! The tab is available with a Country or City database. Extra Private
+//! hides the map and country list.
 
 use std::collections::HashMap;
 
@@ -62,7 +61,7 @@ impl Component for MapTab {
     }
 
     fn handle_key(&mut self, key: KeyEvent, ctx: &mut HandlerContext<'_>) -> Option<Vec<Effect>> {
-        // Extra Private replaces the legend with the OFFLINE banner.
+        // Extra Private hides the legend and its scroll controls.
         if ctx.ui_state.privacy.extra() {
             return None;
         }
@@ -123,9 +122,8 @@ fn geo_summary(connections: &[Connection]) -> GeoSummary<'_> {
 }
 
 fn draw_map_tab(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) {
-    // Extra Private hides GeoIP details: the map goes offline, banner-style.
     if ctx.ui_state.privacy.extra() {
-        draw_offline_banner(f, area);
+        draw_privacy_banner(f, area);
         return;
     }
     let summary = geo_summary(ctx.connections);
@@ -147,7 +145,7 @@ fn draw_map_tab(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) {
 }
 
 /// Extra Private hides the whole map: a centered banner takes its place.
-fn draw_offline_banner(f: &mut Frame, area: Rect) {
+fn draw_privacy_banner(f: &mut Frame, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -165,9 +163,9 @@ fn draw_offline_banner(f: &mut Frame, area: Rect) {
         .border_style(theme::fg(theme::border()));
     let text = Paragraph::new(vec![
         Line::raw(""),
-        Line::from(Span::styled("OFFLINE", theme::bold_fg(theme::heading()))),
+        Line::from(Span::styled("Map hidden", theme::bold_fg(theme::heading()))),
         Line::from(Span::styled(
-            "Extra Private hides the map",
+            "in Extra Private mode",
             theme::fg(theme::muted()),
         )),
         Line::raw(""),

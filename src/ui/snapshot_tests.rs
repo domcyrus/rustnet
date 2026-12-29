@@ -1137,11 +1137,13 @@ fn every_tab_keeps_headings_aligned_across_terminal_sizes() {
         ] {
             let mut state = UiState {
                 selected_tab: tab,
+                has_geoip: tab == MAP_TAB_INDEX,
                 ..Default::default()
             };
             for section in 0..state.sections().0.len().max(1) {
                 state.select_section(section);
                 let output = render_app(&app, &mut state, &connections, None, width, height);
+                assert_eq!(state.selected_tab, tab);
                 let headings: Vec<_> = output
                     .lines()
                     .skip(2)
@@ -4487,32 +4489,51 @@ fn activity_tab_empty_terminal() {
 }
 
 #[test]
-fn narrow_tabs_keep_all_five_shortcuts_visible_and_clickable() {
-    for width in [24, 40, 50, 60] {
-        let mut regions = ClickableRegions::default();
-        let ui_state = UiState {
-            selected_tab: 4,
-            host_view: HostView::Sockets,
-            ..Default::default()
-        };
-        let output = render(width, 2, |f| {
-            draw_tabs(
-                f,
-                &ui_state,
-                &CaptureCluster::default(),
-                true,
-                f.area(),
-                &mut regions,
-            )
-        });
-        assert!(
-            output.lines().next().unwrap().contains('5'),
-            "width {width}"
-        );
-        assert!(
-            (0..width).any(|x| matches!(regions.hit_test(x, 0), Some(ClickAction::SwitchTab(4)))),
-            "width {width}"
-        );
+fn narrow_tabs_keep_visible_shortcuts_clickable() {
+    for has_geoip in [false, true] {
+        let last = if has_geoip { MAP_TAB_INDEX } else { 4 };
+        for privacy in [PrivacyMode::Normal, PrivacyMode::ExtraPrivate] {
+            let state = UiState {
+                selected_tab: last,
+                has_geoip,
+                privacy,
+                filter_query: "port:443".into(),
+                ..Default::default()
+            };
+            state.health_badge.set(tabs::health::HealthBadge {
+                errors: 1,
+                warnings: 0,
+            });
+            for width in [24, 40, 50, 55, 60, 71, 80, 84, 88, 93] {
+                let mut regions = ClickableRegions::default();
+                let output = render(width, 2, |f| {
+                    draw_tabs(
+                        f,
+                        &state,
+                        &CaptureCluster::default(),
+                        has_geoip,
+                        f.area(),
+                        &mut regions,
+                    )
+                });
+                let row = output.lines().next().unwrap();
+                if has_geoip {
+                    let suffix = if width >= 55 { "6 Map" } else { "6" };
+                    assert!(row.trim_end().ends_with(suffix), "{output}");
+                } else {
+                    assert!(!row.contains('6'), "{output}");
+                }
+                for (tab, digit) in "123456".chars().take(last + 1).enumerate() {
+                    let x = row.chars().position(|c| c == digit).unwrap() as u16;
+                    for y in 0..=1 {
+                        assert!(matches!(
+                            regions.hit_test(x, y),
+                            Some(ClickAction::SwitchTab(i)) if *i == tab
+                        ));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -5035,10 +5056,15 @@ fn every_tab_handles_tiny_and_narrow_viewports() {
     for selected_tab in 0..TAB_COUNT {
         let mut state = UiState {
             selected_tab,
+            has_geoip: selected_tab == MAP_TAB_INDEX,
             ..Default::default()
         };
         for (width, height) in [(0, 0), (1, 1), (24, 8), (40, 12), (80, 24)] {
-            render_app(&app, &mut state, &connections, None, width, height);
+            let output = render_app(&app, &mut state, &connections, None, width, height);
+            assert_eq!(state.selected_tab, selected_tab);
+            if selected_tab == MAP_TAB_INDEX && width >= 24 {
+                assert!(output.contains("World Map"), "{output}");
+            }
         }
     }
 }
@@ -6614,7 +6640,7 @@ fn map_tab_hidden_without_geoip_database() {
 }
 
 #[test]
-fn map_tab_extra_private_shows_offline_banner() {
+fn map_tab_explains_why_extra_private_hides_the_map() {
     let app = test_app();
     let mut state = UiState {
         privacy: PrivacyMode::ExtraPrivate,
@@ -6627,10 +6653,14 @@ fn map_tab_extra_private_shows_offline_banner() {
         country_code: Some("DE".to_string()),
         ..Default::default()
     });
-    let out = render_app(&app, &mut state, &[conn], None, 120, 32);
-    assert!(out.contains("OFFLINE"), "{out}");
-    assert!(!out.contains("World Map"), "{out}");
-    assert!(!out.contains("DE"), "map content leaked: {out}");
+    let connections = [conn];
+    for (width, height) in [(24, 12), (120, 32)] {
+        let out = render_app(&app, &mut state, &connections, None, width, height);
+        assert!(out.contains("Map hidden"), "{out}");
+        assert!(out.contains("in Extra Private mode"), "{out}");
+        assert!(!out.contains("World Map"), "{out}");
+        assert!(!out.contains("DE"), "map content leaked: {out}");
+    }
 }
 
 #[test]
