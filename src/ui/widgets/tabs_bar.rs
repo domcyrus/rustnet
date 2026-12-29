@@ -11,7 +11,7 @@
 
 use ratatui::{Frame, layout::Rect, text::Span};
 
-use crate::ui::{ClickAction, ClickableRegions, UiState, theme};
+use crate::ui::{ClickAction, ClickableRegions, UiState, format::cell_width, theme};
 
 pub(crate) const TAB_TITLES: [&str; 6] = [
     "Overview",
@@ -23,6 +23,7 @@ pub(crate) const TAB_TITLES: [&str; 6] = [
 ];
 /// Total number of tabs (kept in sync with `TAB_TITLES`).
 pub(crate) const TAB_COUNT: usize = TAB_TITLES.len();
+const SHORT_TITLES: [&str; TAB_COUNT] = ["Ovr", "Dtl", "Act", "Graph", "Health", "Map"];
 /// Index of the Overview tab (shows an activity dot when filtering).
 const OVERVIEW_TAB_INDEX: usize = 0;
 /// Index of the Health & Host tab (shows a severity indicator when findings need attention).
@@ -105,8 +106,15 @@ pub(in crate::ui) fn draw_tabs(
     click_regions: &mut ClickableRegions,
 ) {
     use crate::ui::PrivacyMode;
+    let count = if show_map { TAB_COUNT } else { MAP_TAB_INDEX };
+    let filtering = ui_state.is_filtering();
+    let health_badge = ui_state.health_badge.get();
+    let attention = health_badge.attention_count() > 0;
+    // Each indicator occupies two cells, including its leading space.
+    let badges = 2 * (usize::from(filtering) + usize::from(attention));
+    let width = usize::from(area.width);
     let brand = match (ui_state.privacy, area.width) {
-        (PrivacyMode::Normal, 0..24) => "",
+        (PrivacyMode::Normal, _) if width < BRAND.len() + badges + 2 * count => "",
         (PrivacyMode::Normal, _) => BRAND,
         (PrivacyMode::Private, 0..48) => "P ",
         (PrivacyMode::Private, _) => " Private ",
@@ -116,22 +124,29 @@ pub(in crate::ui) fn draw_tabs(
     };
     let mut strip = super::tab_strip::TabStrip::new(Span::styled(brand, theme::primary()));
 
-    // Keep every view reachable when the terminal is narrow. Preserve the
-    // numbered shortcuts while reducing gaps, then labels to their shortcut numbers.
-    let tab_gap = if area.width < 84 { 1 } else { TAB_GAP };
-    let short_labels = area.width < 71;
-    let numbers_only = area.width < 50;
-    let health_badge = ui_state.health_badge.get();
-    for (i, title) in TAB_TITLES.iter().enumerate() {
-        // The Map tab needs a GeoIP database; without one it is not offered.
-        if i == MAP_TAB_INDEX && !show_map {
-            continue;
-        }
-        // Numbered titles: the 1-6 jump shortcut becomes discoverable.
+    // Reserve the prefix and badges before choosing gaps and labels. Each
+    // named tab also needs a digit, a space and at least one leading gap.
+    let room = width.saturating_sub(usize::from(strip.width()) + badges);
+    let named_width = |titles: &[&str]| {
+        titles[..count]
+            .iter()
+            .map(|title| cell_width(title) + 3)
+            .sum::<usize>()
+    };
+    let full = named_width(&TAB_TITLES);
+    let wide = full + count * usize::from(TAB_GAP - 1);
+    let tab_gap = if area.width >= 84 && wide <= room {
+        TAB_GAP
+    } else {
+        1
+    };
+    let short_labels = full > room;
+    let numbers_only = short_labels && named_width(&SHORT_TITLES) > room;
+    for (i, title) in TAB_TITLES[..count].iter().enumerate() {
         let title = if numbers_only {
             ""
         } else if short_labels {
-            ["Ovr", "Dtl", "Act", "Graph", "Health", "Map"][i]
+            SHORT_TITLES[i]
         } else {
             title
         };
@@ -141,7 +156,6 @@ pub(in crate::ui) fn draw_tabs(
             format!("{} {title}", i + 1)
         };
         let active = i == ui_state.selected_tab;
-        let dotted = i == OVERVIEW_TAB_INDEX && ui_state.is_filtering();
         let mut title_spans = Vec::new();
         if active {
             title_spans.push(Span::styled(
@@ -156,10 +170,10 @@ pub(in crate::ui) fn draw_tabs(
         } else {
             title_spans.push(super::tab_strip::title(label, false));
         }
-        if dotted {
+        if i == OVERVIEW_TAB_INDEX && filtering {
             title_spans.push(Span::styled(ACTIVITY_DOT, theme::fg(theme::accent())));
         }
-        if i == HEALTH_TAB_INDEX && health_badge.attention_count() > 0 {
+        if i == HEALTH_TAB_INDEX && attention {
             let (glyph, color) = if health_badge.errors > 0 {
                 (" !", theme::err())
             } else {

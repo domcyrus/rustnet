@@ -1334,7 +1334,7 @@ Press `6` for **Map** (or Tab until it). The tab plots the remote endpoints of c
 - The **Connections by Country** panel lists every country present, sorted by connection count, with a proportional bar and the exact number. It scrolls with `j` / `k`, the arrows, Page Up/Down, `g` / `G`, or the mouse wheel and shows a scrollbar when it overflows.
 - Connections without GeoIP data (private or local endpoints, no database loaded, or enrichment still pending) are summarized as `N without GeoIP data` instead of being dropped.
 - The view mirrors the Overview filter and historic toggle. The tab appears only when a GeoIP database is installed — a GeoLite2 Country/City database or an IP2Location LITE DB1/DB11 database; `rustnet --doctor` reports whether one is found (`--geoip-country` / `--geoip-city`).
-- Under **Extra Private** mode the map is replaced by a centered **OFFLINE** banner — the dots and the country list are hidden, like every other GeoIP detail.
+- **Extra Private** mode hides the map and country list.
 
 ## Interface Statistics
 
