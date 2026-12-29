@@ -730,6 +730,7 @@ pub struct UiState {
     pub graph_states_scroll: PaneScroll,
     /// Scroll state for the Map tab's country ranking.
     pub map_legend_scroll: PaneScroll,
+    pub(crate) map_terrain: RefCell<super::tabs::map::Terrain>,
     /// Whether the last Graph frame showed only the selected section.
     pub graph_compact: Cell<bool>,
     /// A scrolling graph was rendered in the current frame.
@@ -818,6 +819,7 @@ impl Default for UiState {
             rate_unit: RateUnit::default(),
             graph_states_scroll: PaneScroll::default(),
             map_legend_scroll: PaneScroll::default(),
+            map_terrain: RefCell::default(),
             graph_compact: Cell::new(false),
             graph_animation_visible: Cell::new(false),
             bar_animations: Default::default(),
