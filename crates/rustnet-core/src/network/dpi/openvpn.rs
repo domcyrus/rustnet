@@ -30,6 +30,10 @@ pub(super) fn analyze_openvpn_tcp(
     if declared_len == 0 || payload.len() < declared_len + 2 {
         return None;
     }
+    // A hard reset opens the connection, so nothing follows it yet.
+    if !uses_registered_port && payload.len() > declared_len + 2 {
+        return None;
+    }
 
     analyze_packet(&payload[2..2 + declared_len], uses_registered_port)
 }
@@ -151,6 +155,12 @@ mod tests {
             info.packet_type,
             OpenVpnPacketType::ControlHardResetClientV2
         );
+
+        // Data after the reset means this is some other traffic.
+        frame.push(0);
+        assert!(analyze_openvpn_tcp(&frame, false).is_none());
+        assert!(analyze_openvpn_tcp(&frame, true).is_some());
+        frame.pop();
 
         frame[1] += 1;
         assert!(analyze_openvpn_tcp(&frame, true).is_none());
