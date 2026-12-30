@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650
 
 ### Added
+- Press `Shift+P` to cycle screenshot modes: **Normal** (default), **Private** (masks addresses) and **Extra Private** (also masks processes and locations). Only the TUI changes. Captures, logs and exports are unchanged (#820).
+- Add `--trust-any-output-dir` on Unix to skip directory ownership and write-permission checks (#789).
 - Auto-discover IP2Location LITE MMDB files (`IP2LOCATION-LITE-DB1.MMDB`, `IP2LOCATION-LITE-DB11.MMDB`, `IP2LOCATION-LITE-ASN.MMDB`) for GeoIP lookups when no GeoLite2 database is found. These files can also be passed to `--geoip-country`, `--geoip-city` and `--geoip-asn`
 - Add a **Map** tab when a GeoIP Country or City database is loaded. It shows connections by country and respects the Overview filter. The tab bar adapts to narrow terminals, and Extra Private mode hides the map and country list.
 - Add structured RFC 4253 `SSH_MSG_KEXINIT` negotiation (including MSS-truncated prefix handling, OpenSSH 9.9+/10.x post-quantum hybrid KEX, and Terrapin `CVE-2023-48795` detection) under a new **SSH crypto & security** (`ssh_security`) finding and in the SSH Details card, and expand **Cleartext & legacy protocols** to cover HTTP Bearer / Proxy-Authorization headers, unencrypted SNMPv3 (`noAuthNoPriv`/`authNoPriv` via `msgFlags`, excluding RFC 3414 discovery probes), Redis plaintext `AUTH` / `HELLO AUTH`, MQTT credential flags, and non-loopback unencrypted MySQL and PostgreSQL startups (#792)
