@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Classify PostgreSQL connections that open with a `GSSENCRequest` (libpq's default `gssencmode=prefer` with Kerberos credentials) as PostgreSQL and show the request in Details, as for an `SSLRequest`
 - Stop classifying Zoom media, IPsec NAT traversal, Roblox and other UDP connections as BitTorrent when one of their packets happens to look like a uTP header: the receive window, the extension list and the packet length have to be plausible as well
 - Stop classifying SMB file copies, Bitcoin, WhatsApp and other TCP connections as SSH, FTP, OpenVPN or HTTPS when one of their packets happens to look like it. Away from the registered port, SSH now needs an identification string, a valid `SSH_MSG_KEXINIT` offer or exactly one encrypted packet, FTP a command that ends with CRLF, OpenVPN a hard reset with nothing after it, and TLS a ClientHello or ServerHello
+- Stop reading the middle of a large MQTT message on port 1883, such as a camera snapshot, as new packets. Details showed a random packet type and QoS for these connections
 
 ### Documentation
 - Document the Windows code signing policy and link to it from release notes
