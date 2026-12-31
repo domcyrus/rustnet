@@ -22,6 +22,7 @@
 - [进程活动](#process-activity)
 - [主机套接字清单](#host-socket-inventory)
 - [被动 DNS 分析](#passive-dns-analytics)
+- [世界地图](#world-map)
 - [接口统计](#interface-statistics)
 - [连接生命周期与视觉指示器](#connection-lifecycle--visual-indicators)
 - [日志](#logging)
@@ -563,17 +564,31 @@ rustnet --kubernetes on
 - `PageUp` 或 `Ctrl+B` —— 向上翻一页
 - `PageDown` 或 `Ctrl+F` —— 向下翻一页
 
+### 截图隐私<a id="screenshot-privacy"></a>
+
+> **尚未发布（仅 `main` 分支）。**
+
+在任意标签页按 `Shift+P` 循环切换模式，左上角显示当前模式。编辑过滤器时，按 `Shift+P` 仍会输入字母 `P`。
+
+- **Normal**（默认）：显示原始值。
+- **Private**：用别名替代 IP 地址和 DNS 查询名，隐藏主机名、MAC 地址和可能包含地址的协议文本。进程名、PID、端口和速率仍可见。
+- **Extra Private**：还会用别名替代进程名和接口名，并隐藏 PID、可执行文件路径、用户、容器和 Pod 标识、VLAN 及 GeoIP 详情。
+
+别名在本次运行中保持不变，但可能重复。两种隐私模式都会遮盖过滤器中的文本并禁用 RustNet 的复制功能。过滤和排序仍使用原始数据。
+隐私模式仅影响终端界面，不影响抓包、DNS 查询、日志、导出、剪贴板已有内容或终端历史记录。分享前请检查截图，尤其要注意进程名中是否含有主机名。
+
 ### 视图与标签页<a id="views-and-tabs"></a>
 
 - `Tab`：下一个标签页
 - `Shift+Tab`：上一个标签页
 - `1` / `2` / `3` / `4` / `5`：直接跳转到 概览 / 详情 / 活动 / 图表 / 健康与主机（Health & Host）
+- `6`：打开[世界地图](#world-map)（需要 GeoIP 数据库，尚未发布，仅 `main` 分支）
 - `Alt+Left` / `Alt+Right`（在将 `Option+Left` / `Option+Right` 发送为 Esc 序列的 macOS 终端中也可使用 `Alt+b` / `Alt+f`）：在访问过的标签页之间后退 / 前进（自 v1.8.0 起可用）
 - `Enter` —— 查看所选连接的详细信息
 - `Esc` —— 返回上一个视图或清除活动过滤器
 - `h`：切换仅包含当前标签页相关操作的帮助浮层
 
-帮助浮层会保留其下方的当前标签页，并且只列出适用于该标签页的操作和概念。浮层打开时仍可使用标签页导航键（`Tab`、`Shift+Tab`、`1`-`5`、`Alt+Left` / `Alt+Right`），点击鼠标任意位置即可关闭浮层。
+帮助浮层会保留其下方的当前标签页，并且只列出适用于该标签页的操作和概念。浮层打开时仍可使用标签页导航键（`Tab`、`Shift+Tab`、`1`-`5`、地图可用时的 `6`、`Alt+Left` / `Alt+Right`），点击鼠标任意位置即可关闭浮层。
 
 ### 操作<a id="actions"></a>
 
@@ -1162,7 +1177,7 @@ Linux 在沙箱启用后为未变化的套接字保留启动时缓存的进程�
 | FreeBSD | 使用 `sockstat -s` 获取原生 TCP 状态及 UDP 套接字行 |
 | Windows | IP Helper 的 `GetExtendedTcpTable` 和 `GetExtendedUdpTable` owner 表 |
 
-使用 `v` / Shift+`v` 或点击 Findings / Sockets / Interfaces / DNS resolvers 选择区块。底部显示切换快捷键。Tab / Shift+Tab 和 1-5 切换主标签页。
+使用 `v` / Shift+`v` 或点击 Findings / Sockets / Interfaces / DNS resolvers 选择区块。底部显示切换快捷键。Tab / Shift+Tab 和 1-5 切换主标签页，地图可用时也可按 `6` 打开地图。
 
 ### 观测到的网络事件（自 v1.8.0 起可用）<a id="observed-network-events"></a>
 
@@ -1228,6 +1243,14 @@ Health & Host > DNS resolvers 按观测到的解析器地址分别显示健康�
 Linux 上可用 `sudo rustnet -i any --no-resolve-dns` 同时捕获回环 DNS 存根和上游流量。`127.0.0.53:53` 常见于 systemd-resolved，也支持 `127.0.0.1:53` 和 `[::1]:53`。仅捕获物理接口会漏掉存根交换。若同时捕获存根与上游，它们是独立的线上事务，并非唯一的应用查询。使用 systemd-resolved 时可通过 `resolvectl status` 查看按链路配置的服务器；RustNet 仅列出观测到的端点，不修改配置或发送主动探测。
 
 诊断仅覆盖单播 UDP DNS，无法确认 TCP 回退、加密 DNS、缓存、`/etc/hosts` 或未产生 DNS 数据包的 NSS/D-Bus 请求是否成功。macOS 缓存和 mDNSResponder 也会限制应用归因，但捕获到的单播 UDP DNS 仍可提供解析器级证据。
+
+## 世界地图<a id="world-map"></a>
+
+> **尚未发布（仅 `main` 分支）。**
+
+只有加载了 GeoLite2 Country/City 或 IP2Location LITE DB1/DB11 数据库，才会显示 **Map** 标签页。可用 `rustnet --doctor` 查看数据库检测结果。
+
+按 `6` 或用 `Tab` 切换到 **Map**，查看按远端所在国家/地区汇总的连接数。地图沿用概览的过滤条件和历史连接显示设置。**Extra Private** 模式会隐藏地图和国家/地区列表。
 
 ## 接口统计<a id="interface-statistics"></a>
 
