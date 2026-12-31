@@ -1,14 +1,12 @@
 //! Map tab: world-map canvas of geolocated remote endpoints.
 //!
-//! Remote endpoints carry GeoIP data (filled by the app's GeoIP
-//! enrichment thread); this view groups connections by ISO country code
-//! and plots one dot per country at its centroid. Dot brightness follows
-//! the country's share of connections; the ranked legend lists every
-//! country with a proportional bar so the busiest ones stand out without
-//! hiding the rest. No capture-side changes: reads `Connection::geoip_info`.
+//! Group enriched connections by country. Only the static geography survives
+//! between frames. Markers, labels and the ranking reflect the current filter.
 //!
 //! The tab is available with a Country or City database. Extra Private
 //! hides the map and country list.
+
+mod terrain;
 
 use std::collections::HashMap;
 
@@ -16,35 +14,28 @@ use anyhow::Result;
 use crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::Color,
-    symbols::{Marker, border},
+    buffer::Buffer,
+    layout::{Alignment, Rect},
+    symbols::border,
     text::{Line, Span},
-    widgets::{
-        Block, Borders, Paragraph,
-        canvas::{Canvas, Map, MapResolution},
-    },
+    widgets::{Block, Borders, Paragraph},
 };
+
+pub(crate) use terrain::Terrain;
 
 use crate::network::types::Connection;
 use crate::ui::{
     ClickableRegions, Component, ComponentContext, Effect, HandlerContext, UiState,
     draw_placeholder, section_header, section_title, theme, try_handle_pane_scroll,
-    try_handle_pane_wheel, widgets::scrollbar::draw_scrolled_text,
+    try_handle_pane_wheel, widgets::scrollbar::draw_scrollbar,
 };
 
 /// Countries with the most connections labelled directly on the canvas.
 const TOP_LABELS: usize = 5;
-/// Canvas bounds in degrees. The full world, same as the ratatui example.
-const X_BOUNDS: [f64; 2] = [-180.0, 180.0];
-const Y_BOUNDS: [f64; 2] = [-90.0, 90.0];
 /// Marker glyphs: the top countries get a filled glyph, the rest a dot.
 const MARKER_TOP: &str = "●";
 const MARKER_REST: &str = "•";
-/// Fixed-width columns around the proportional bar in the legend rows.
-const LEGEND_CODE_WIDTH: usize = 3; // "US "
-const LEGEND_COUNT_WIDTH: usize = 6; // "   123"
-const LEGEND_SPACERS: usize = 3; // " bar " + right pad
+const SHARED: &str = "○";
 
 pub(in crate::ui) struct MapTab;
 
@@ -127,21 +118,56 @@ fn draw_map_tab(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) {
         return;
     }
     let summary = geo_summary(ctx.connections);
-    let (map_area, legend_area) = if area.width >= 100 {
-        let chunks = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(0), Constraint::Length(38)])
-            .split(area);
-        (chunks[0], chunks[1])
-    } else {
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(55), Constraint::Min(4)])
-            .split(area);
-        (chunks[0], chunks[1])
+    draw_summary(f, area, &summary, ctx.ui_state);
+}
+
+fn draw_summary(f: &mut Frame, area: Rect, summary: &GeoSummary<'_>, state: &UiState) {
+    let (map, legend, columns) = panels(area);
+    let shared = draw_world_map(f, map, summary, state);
+    draw_legend(f, legend, columns, summary, state, shared);
+}
+
+/// A terminal cell is typically about twice as tall as it is wide.
+/// Aim for four columns per row of a 360° by 180° map. Prefer a sidebar
+/// only when it leaves at least 3.2 columns per available map row.
+fn panels(area: Rect) -> (Rect, Rect, usize) {
+    let Rect {
+        x,
+        y,
+        width,
+        height,
+    } = area;
+    let rows = height.saturating_sub(1);
+    if width >= 96 && u32::from(width - 27) * 5 >= u32::from(rows) * 16 {
+        let sidebar = (f64::from(width) * 0.24).round().clamp(27.0, 38.0) as u16;
+        let map = Rect::new(x, y, width - sidebar, height);
+        return (map, Rect::new(map.right(), y, sidebar, height), 1);
+    }
+    let columns = match width {
+        0..48 => 1,
+        48..110 => 2,
+        _ => 3,
     };
-    draw_world_map(f, map_area, &summary);
-    draw_legend(f, legend_area, &summary, ctx.ui_state);
+    // Reserve the map heading even when only the ranking fits below it.
+    let ranking_rows: u16 = if columns == 3 { 6 } else { 5 };
+    let reserve = ranking_rows.min(height.saturating_sub(1));
+    let map_rows = (width.saturating_add(2) / 4 + 1).min(height.saturating_sub(reserve));
+    let map = Rect::new(x, y, width, map_rows);
+    let legend = Rect::new(x, map.bottom(), width, height - map_rows);
+    (map, legend, columns)
+}
+
+fn map_bounds(area: Rect) -> Rect {
+    // Limit horizontal stretching in very wide, short panes.
+    let limit = (f64::from(area.height) * 5.4).round() as u16;
+    let width = area.width.min(limit);
+    let height = area.height.min(width.saturating_add(2) / 4);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
 }
 
 /// Extra Private hides the whole map: a centered banner takes its place.
@@ -175,172 +201,200 @@ fn draw_privacy_banner(f: &mut Frame, area: Rect) {
     f.render_widget(text, banner);
 }
 
-fn draw_world_map(f: &mut Frame, area: Rect, summary: &GeoSummary<'_>) {
+fn draw_world_map(f: &mut Frame, area: Rect, summary: &GeoSummary<'_>, state: &UiState) -> bool {
     let inner = section_header(f, area, section_title(" World Map"));
-    if inner.height == 0 || inner.width == 0 {
-        return;
+    let bounds = map_bounds(inner);
+    if bounds.is_empty() {
+        return false;
     }
-    let no_color = crate::ui::NO_COLOR.load(std::sync::atomic::Ordering::Relaxed);
-    let land_color = if no_color {
-        Color::Reset
-    } else {
-        theme::faint()
-    };
-    let max_count = summary.countries.first().map_or(1, |c| c.count).max(1);
-    let labels = place_top_labels(inner, summary);
-    let canvas = Canvas::default()
-        .marker(Marker::Braille)
-        .x_bounds(X_BOUNDS)
-        .y_bounds(Y_BOUNDS)
-        .paint(|ctx| {
-            ctx.draw(&Map {
-                resolution: MapResolution::High,
-                color: land_color,
-            });
-            ctx.layer();
-            // Ascending count so the busiest countries paint last (on top).
-            for (rank, country) in summary.countries.iter().enumerate().rev() {
-                let Some((lon, lat)) = centroid(country.code) else {
-                    continue;
-                };
-                let (glyph, color) = if rank < TOP_LABELS {
-                    (MARKER_TOP, theme::fg(theme::accent()))
-                } else {
-                    let share = country.count as f64 / max_count as f64;
-                    let color = if no_color {
-                        Color::Reset
-                    } else {
-                        theme::accent_wave(0.35 + 0.65 * share)
-                    };
-                    (MARKER_REST, theme::fg(color))
-                };
-                ctx.print(lon, lat, Line::from(Span::styled(glyph.to_string(), color)));
-            }
-            for (lon, lat, text) in &labels {
-                ctx.print(
-                    *lon,
-                    *lat,
-                    Line::from(Span::styled(text.clone(), theme::fg(theme::accent()))),
-                );
-            }
-        });
-    f.render_widget(canvas, inner);
-}
+    let countries = &summary.countries;
+    let total: usize = countries.iter().map(|c| c.count).sum();
+    let count = countries.len();
+    let unit = if count == 1 { "country" } else { "countries" };
+    let missing = summary.unlocated;
+    let mut stats = format!(" {count} {unit} · {total} located · {missing} unlocated ");
+    if stats.chars().count() + 14 > usize::from(area.width) {
+        stats = format!(" {missing} unlocated ");
+    }
+    let buf = f.buffer_mut();
+    if stats.chars().count() + 14 <= usize::from(area.width) {
+        let x = area.right() - stats.chars().count() as u16;
+        buf.set_string(x, area.y, stats, theme::fg(theme::text()));
+    }
+    state.map_terrain.borrow_mut().draw(buf, bounds);
 
-/// Place `"CC count"` labels next to the top countries, skipping any
-/// label that would overlap an earlier label or a country marker.
-/// Works in canvas cells so the collision check matches what the canvas
-/// rasterizes; returns canvas-space coordinates (longitude, latitude).
-fn place_top_labels(inner: Rect, summary: &GeoSummary<'_>) -> Vec<(f64, f64, String)> {
-    let cols = f64::from(inner.width.saturating_sub(1)).max(1.0);
-    let rows = f64::from(inner.height.saturating_sub(1)).max(1.0);
-    let lon_per_cell = (X_BOUNDS[1] - X_BOUNDS[0]) / cols;
-    let lat_per_cell = (Y_BOUNDS[1] - Y_BOUNDS[0]) / rows;
-    let to_cell = |lon: f64, lat: f64| -> (i32, i32) {
-        (
-            (((lon - X_BOUNDS[0]) / lon_per_cell) as i32).clamp(0, cols as i32),
-            (((Y_BOUNDS[1] - lat) / lat_per_cell) as i32).clamp(0, rows as i32),
-        )
-    };
-    let to_lon = |x: i32| X_BOUNDS[0] + (f64::from(x) + 0.5) * lon_per_cell;
-    let to_lat = |y: i32| Y_BOUNDS[1] - (f64::from(y) + 0.5) * lat_per_cell;
-    let mut occupied: Vec<(i32, i32, i32, i32)> = Vec::new();
-    // Every country marker occupies its cell.
-    for country in &summary.countries {
-        if let Some((lon, lat)) = centroid(country.code) {
-            let (x, y) = to_cell(lon, lat);
-            occupied.push((x, y, x, y));
-        }
-    }
-    let overlaps = |rect: (i32, i32, i32, i32), taken: &[(i32, i32, i32, i32)]| {
-        taken
-            .iter()
-            .any(|t| rect.0 <= t.2 && rect.2 >= t.0 && rect.1 <= t.3 && rect.3 >= t.1)
-    };
-    let mut out = Vec::new();
-    for country in summary.countries.iter().take(TOP_LABELS) {
+    let mut shared = false;
+    let mut labels = Vec::with_capacity(TOP_LABELS);
+    let max = countries.first().map_or(1, |c| c.count);
+    for (rank, country) in countries.iter().enumerate() {
         let Some((lon, lat)) = centroid(country.code) else {
             continue;
         };
-        let (mx, my) = to_cell(lon, lat);
-        let text = format!("{} {}", country.code, country.count);
-        let len = text.len() as i32;
-        if len >= cols as i32 {
+        // Use the same rounded Braille subpixel as the coastline.
+        let col = ((lon + 180.0) * (f64::from(bounds.width) * 2.0 - 1.0) / 360.0).round();
+        let row = ((90.0 - lat) * (f64::from(bounds.height) * 4.0 - 1.0) / 180.0).round();
+        let x = bounds.x + (col as u32 / 2) as u16;
+        let y = bounds.y + (row as u32 / 4) as u16;
+        let cell = &mut buf[(x, y)];
+        let (glyph, color) = if matches!(cell.symbol(), MARKER_TOP | MARKER_REST | SHARED) {
+            shared = true;
+            (SHARED, theme::accent())
+        } else if rank < TOP_LABELS {
+            labels.push((x, y, country));
+            (MARKER_TOP, theme::accent())
+        } else {
+            let share = country.count as f64 / max as f64;
+            (MARKER_REST, theme::accent_wave(0.35 + 0.65 * share))
+        };
+        cell.set_symbol(glyph).set_style(theme::fg(color));
+    }
+    for (x, y, country) in labels {
+        if buf[(x, y)].symbol() == SHARED {
             continue;
         }
-        let candidates = [
-            (mx + 2, my),
-            (mx - len - 1, my),
-            (mx - len / 2, my - 1),
-            (mx - len / 2, my + 1),
-        ];
-        for (x, y) in candidates {
-            if x < 0 || y < 0 || x + len > cols as i32 || y > rows as i32 {
+        if bounds.width >= 90 && bounds.height >= 19 {
+            let text = format!("{} {}", country.code, country.count);
+            if place_label(buf, bounds, x, y, &text) {
                 continue;
             }
-            let rect = (x, y, x + len - 1, y);
-            if overlaps(rect, &occupied) {
-                continue;
-            }
-            occupied.push(rect);
-            out.push((to_lon(x), to_lat(y), text.clone()));
-            break;
         }
+        place_label(buf, bounds, x, y, country.code);
     }
-    out
+    shared
 }
 
-fn draw_legend(f: &mut Frame, area: Rect, summary: &GeoSummary<'_>, ui_state: &UiState) {
-    let inner = section_header(f, area, section_title(" Connections by Country"));
-    if inner.height == 0 || inner.width == 0 {
-        return;
-    }
-    if summary.countries.is_empty() {
-        let message = if summary.unlocated > 0 {
-            format!(
-                "No geolocated connections\n{} without GeoIP data",
-                summary.unlocated
+/// Try either side, then above or below. Only overwrite blank or Braille
+/// cells, leaving a cell of separation from other labels and markers.
+fn place_label(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str) -> bool {
+    let (x, y, len) = (i32::from(x), i32::from(y), text.len() as i32);
+    let candidates = [
+        (x + 2, y),
+        (x - len - 1, y),
+        (x - len / 2, y - 1),
+        (x - len / 2, y + 1),
+        (x + 1, y - 1),
+        (x - len, y - 1),
+        (x + 1, y + 1),
+        (x - len, y + 1),
+    ];
+    for (left, row) in candidates {
+        if left < i32::from(area.x)
+            || left + len > i32::from(area.right())
+            || row < i32::from(area.y)
+            || row >= i32::from(area.bottom())
+        {
+            continue;
+        }
+        let (left, row) = (left as u16, row as u16);
+        let start = left.saturating_sub(1).max(area.x);
+        let end = (left + len as u16).min(area.right() - 1);
+        let free = (start..=end).all(|col| {
+            matches!(
+                buf[(col, row)].symbol().chars().next(),
+                Some(' ' | '\u{2800}'..='\u{28ff}')
             )
-        } else {
-            "No connections yet".to_string()
-        };
-        draw_placeholder(f, inner, &message);
+        });
+        if free {
+            buf.set_string(left, row, text, theme::bold_fg(theme::text()));
+            return true;
+        }
+    }
+    false
+}
+
+fn draw_legend(
+    f: &mut Frame,
+    area: Rect,
+    columns: usize,
+    summary: &GeoSummary<'_>,
+    state: &UiState,
+    shared: bool,
+) {
+    let title = if shared && area.width >= 35 {
+        " Connections by Country · ○ shared"
+    } else if shared {
+        " Connections · ○ shared"
+    } else {
+        " Connections by Country"
+    };
+    let inner = section_header(f, area, section_title(title));
+    let scroll = &state.map_legend_scroll;
+    scroll.record_viewport(inner.height);
+    if inner.is_empty() || summary.countries.is_empty() {
+        scroll.clamp_for_render(0);
+        if !inner.is_empty() {
+            let message = if summary.unlocated > 0 {
+                format!(
+                    "No geolocated connections\n{} without GeoIP data",
+                    summary.unlocated
+                )
+            } else {
+                "No connections yet".to_string()
+            };
+            draw_placeholder(f, inner, &message);
+        }
         return;
     }
-    let max_count = summary.countries.first().map_or(1, |c| c.count).max(1);
-    let bar_width = usize::from(inner.width)
-        .saturating_sub(LEGEND_CODE_WIDTH + LEGEND_COUNT_WIDTH + LEGEND_SPACERS)
-        .max(1);
-    let mut lines: Vec<Line> = Vec::new();
-    for country in &summary.countries {
-        let fraction = country.count as f64 / max_count as f64;
-        let mut spans = vec![
-            Span::styled(
-                format!("{:<w$}", country.code, w = LEGEND_CODE_WIDTH),
-                theme::fg(theme::accent()),
-            ),
-            Span::raw(" "),
-        ];
-        spans.extend(ui_state.bar_animations.spans(
-            format!("map/country/{}", country.code),
-            fraction,
-            bar_width,
-            theme::accent(),
-        ));
-        spans.push(Span::raw(format!(
-            "{:>w$}",
-            country.count,
-            w = LEGEND_COUNT_WIDTH
-        )));
-        lines.push(Line::from(spans));
+
+    let countries = &summary.countries;
+    let max = countries[0].count;
+    let rows = countries.len().div_ceil(columns);
+    let height = usize::from(inner.height);
+    let offset = scroll.clamp_for_render_len(rows.saturating_sub(height));
+    let width = inner.width / columns as u16;
+    let buf = f.buffer_mut();
+    for (i, country) in countries
+        .iter()
+        .enumerate()
+        .skip(offset * columns)
+        .take(height * columns)
+    {
+        let x = inner.x + (i % columns) as u16 * width;
+        let y = inner.y + (i / columns - offset) as u16;
+        let style = if i < TOP_LABELS {
+            theme::bold_fg(theme::accent())
+        } else {
+            theme::fg(theme::heading())
+        };
+        let room = width.saturating_sub(2);
+        let count = country.count.to_string();
+        let count_width = (count.len() as u16).min(room);
+        let code_width = room.saturating_sub(count_width + 1);
+        buf.set_stringn(x, y, country.code, usize::from(code_width), style);
+        buf.set_stringn(
+            x + room - count_width,
+            y,
+            count,
+            usize::from(count_width),
+            theme::fg(theme::text()),
+        );
+
+        let bar_width = width.saturating_sub(6 + count_width.max(6));
+        if bar_width > 0 {
+            let fraction = state.bar_animations.fraction(
+                format!("map/country/{}", country.code),
+                country.count as f64 / max as f64,
+                usize::from(bar_width),
+            );
+            let lit = ((fraction * f64::from(bar_width)).round() as u16).max(1);
+            let track = theme::fg(theme::faint());
+            for j in 0..bar_width {
+                let cell = &mut buf[(x + 4 + j, y)];
+                if j < lit {
+                    let t = if lit == 1 {
+                        1.0
+                    } else {
+                        f64::from(j) / f64::from(lit - 1)
+                    };
+                    let color = theme::bar_tint(theme::accent(), t);
+                    cell.set_char('━').set_style(theme::fg(color));
+                } else {
+                    cell.set_char('─').set_style(track);
+                }
+            }
+        }
     }
-    if summary.unlocated > 0 {
-        lines.push(Line::from(Span::styled(
-            format!("- {} without GeoIP data", summary.unlocated),
-            theme::fg(theme::muted()),
-        )));
-    }
-    draw_scrolled_text(f, inner, Paragraph::new(lines), &ui_state.map_legend_scroll);
+    draw_scrollbar(f, inner, rows, offset, height);
 }
 
 /// Country centroid lookup: binary search over the sorted table below.
@@ -685,5 +739,84 @@ mod tests {
                 .all(|pair| pair[0].0 < pair[1].0),
             "COUNTRY_CENTROIDS must stay strictly sorted by country code"
         );
+    }
+
+    #[test]
+    fn map_and_ranking_adapt_to_both_dimensions() {
+        for (width, height, expected) in [
+            (80, 24, (80, 15, 2)),
+            (99, 24, (72, 18, 1)),
+            (100, 24, (73, 18, 1)),
+            (120, 32, (91, 23, 1)),
+            (160, 48, (160, 38, 3)),
+        ] {
+            let area = Rect::new(0, 2, width, height - 3);
+            let (mut map, legend, columns) = panels(area);
+            assert!(!map.intersects(legend));
+            map.height -= 1;
+            let bounds = map_bounds(map);
+            assert_eq!((bounds.width, bounds.height, columns), expected);
+        }
+    }
+
+    fn render(width: u16, height: u16, summary: &GeoSummary<'_>, state: &UiState) -> String {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| draw_summary(f, f.area(), summary, state))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn a_shared_marker_keeps_separate_counts_and_suppresses_labels() {
+        let connections = [
+            connection_with_country(Some("NL")),
+            connection_with_country(Some("CH")),
+            connection_with_country(None),
+        ];
+        let summary = geo_summary(&connections);
+        let state = UiState::default();
+        let out = render(80, 21, &summary, &state);
+        assert!(out.contains("2 countries · 2 located · 1 unlocated"));
+        assert!(out.contains("○ shared"));
+        assert_eq!(out.matches("○").count(), 2);
+        assert_eq!(out.matches("CH").count(), 1);
+        assert_eq!(out.matches("NL").count(), 1);
+    }
+
+    #[test]
+    fn scrolls_by_row_and_clamps_after_resize_or_empty_filter() {
+        let mut state = UiState::default();
+        let summary = GeoSummary {
+            countries: COUNTRY_CENTROIDS[..11]
+                .iter()
+                .map(|&(code, _, _)| CountryCount { code, count: 1 })
+                .collect(),
+            unlocated: 0,
+        };
+        let first = render(80, 21, &summary, &state);
+        assert!(state.map_legend_scroll.can_scroll());
+        let last = summary.countries.last().unwrap().code;
+        assert!(!first.contains(last));
+        state.map_legend_scroll.scroll_to_bottom();
+        let scrolled = render(80, 21, &summary, &state);
+        assert!(scrolled.contains(last));
+        let wide = render(120, 29, &summary, &state);
+        assert!(wide.contains("AD"));
+        assert!(!state.map_legend_scroll.can_scroll());
+        render(80, 21, &summary, &state);
+        render(80, 21, &geo_summary(&[]), &state);
+        assert!(!state.map_legend_scroll.can_scroll());
+        for (width, height) in [(1, 1), (4, 8), (24, 9), (180, 9)] {
+            render(width, height, &summary, &state);
+        }
     }
 }
