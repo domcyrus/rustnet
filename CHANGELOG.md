@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Recover split TLS ClientHello and ServerHello messages in capture order with bounded TCP reassembly.
+- Add an unsigned ZIP for Windows on Arm (`aarch64-pc-windows-msvc`), which `cargo binstall` also finds.
 - Press `Shift+P` to cycle screenshot modes: **Normal** (default), **Private** (masks addresses) and **Extra Private** (also masks processes and locations). Only the TUI changes. Captures, logs and exports are unchanged (#820).
 - Add `--trust-any-output-dir` on Unix to skip directory ownership and write-permission checks (#789).
 - Auto-discover IP2Location LITE MMDB files (`IP2LOCATION-LITE-DB1.MMDB`, `IP2LOCATION-LITE-DB11.MMDB`, `IP2LOCATION-LITE-ASN.MMDB`) for GeoIP lookups when no GeoLite2 database is found. These files can also be passed to `--geoip-country`, `--geoip-city` and `--geoip-asn`

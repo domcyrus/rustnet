@@ -154,6 +154,8 @@ jobs:
     name: build-${{ matrix.build }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # A failed Windows Arm64 build must not hold back the other platforms.
+    continue-on-error: ${{ matrix.build == 'windows-arm64-msvc' }}
     strategy:
       fail-fast: false
       matrix:
@@ -162,6 +164,7 @@ jobs:
           - macos-x64
           - windows-x64-msvc
           - windows-x86-msvc
+          - windows-arm64-msvc
         include:
           - cargo: cargo
           - build: macos-aarch64
@@ -177,6 +180,9 @@ jobs:
           - build: windows-x86-msvc
             os: windows-latest
             target: i686-pc-windows-msvc
+          - build: windows-arm64-msvc
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
 
     steps:
       - name: Checkout repository
@@ -226,6 +232,7 @@ jobs:
           sudo /usr/bin/perl -e 'alarm 15; exec @ARGV or die "exec: $!"' "$test_executable" --ignored
 
       # Windows releases package the signed binaries in windows-release.yml.
+      # The Arm64 ZIP is not signed yet and is packaged here.
       - name: Upload binary artifact
         if: ${{ !inputs.create-archives || (runner.os == 'Windows' && inputs.defer-windows-packaging) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -237,7 +244,7 @@ jobs:
 
       # For release builds: create archive with README/LICENSE
       - name: Create release archive
-        if: inputs.create-archives && (runner.os != 'Windows' || !inputs.defer-windows-packaging)
+        if: inputs.create-archives && (runner.os != 'Windows' || runner.arch == 'ARM64' || !inputs.defer-windows-packaging)
         id: archive
         uses: ./.github/actions/package-archive
         with:
@@ -247,7 +254,7 @@ jobs:
           format: ${{ contains(matrix.os, 'windows') && 'zip' || 'tar' }}
 
       - name: Upload release archive
-        if: inputs.create-archives && (runner.os != 'Windows' || !inputs.defer-windows-packaging)
+        if: inputs.create-archives && (runner.os != 'Windows' || runner.arch == 'ARM64' || !inputs.defer-windows-packaging)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           retention-days: ${{ inputs.artifact-retention-days }}

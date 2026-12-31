@@ -77,6 +77,7 @@ Pre-built packages are available for each release on the [GitHub Releases](https
 2. **Download and install** the appropriate MSI package:
    - `Rustnet_Windows_64-bit.msi` for 64-bit Windows
    - `Rustnet_Windows_32-bit.msi` for 32-bit Windows
+   - Windows on Arm (unreleased): there is no MSI yet. Extract `rustnet-vX.Y.Z-aarch64-pc-windows-msvc.zip` instead. It is not signed
 
 3. **Run the installer** and follow the installation wizard
 

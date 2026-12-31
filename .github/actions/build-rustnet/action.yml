@@ -24,7 +24,8 @@ runs:
     - name: Build binary
       shell: bash
       env:
-        RUSTFLAGS: ${{ inputs.strip-symbols == 'true' && '-C strip=symbols' || '' }}
+        # Arm64 PCs often lack the VC++ runtime, so link it into that executable.
+        RUSTFLAGS: ${{ inputs.strip-symbols == 'true' && '-C strip=symbols' || '' }}${{ inputs.target == 'aarch64-pc-windows-msvc' && ' -C target-feature=+crt-static' || '' }}
       run: |
         BUILD_CMD="${{ inputs.cargo-command }} build --verbose --release --target ${{ inputs.target }}"
 

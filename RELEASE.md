@@ -179,7 +179,7 @@ The release process runs via [`.github/workflows/release.yml`](.github/workflows
    - Linux: x64, ARM64, ARMv7, plus static x64 and ARM64 archives
    - Android: static archives for supported architectures
    - macOS: Intel (x64) and Apple Silicon (ARM64)
-   - Windows: 64-bit and 32-bit
+   - Windows: 64-bit and 32-bit, plus an unsigned ARM64 ZIP
 
 2. **Creates installer packages:**
    - **Linux:** DEB packages (amd64, arm64, armhf) and RPM packages (x86_64, aarch64)
