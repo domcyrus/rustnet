@@ -27,6 +27,10 @@ pub struct GeoIpInfo {
     pub postal_code: Option<String>,
     /// city name (e.g., "Mountain View")
     pub city: Option<String>,
+    /// latitude in degrees from a City database
+    pub latitude: Option<f64>,
+    /// longitude in degrees from a City database
+    pub longitude: Option<f64>,
 }
 
 impl GeoIpInfo {
@@ -330,6 +334,12 @@ impl GeoIpResolver {
             info.postal_code = city.postal.code.map(|s| s.to_string());
             // NOTE: City names can be in multiple languages, we take English if available
             info.city = city.city.names.english.map(|s| s.to_string());
+            if let (Some(lat), Some(lon)) = (city.location.latitude, city.location.longitude)
+                && valid_coordinates(lat, lon)
+            {
+                info.latitude = Some(lat);
+                info.longitude = Some(lon);
+            }
             // Fall back to country info from City DB if Country DB was not loaded
             if info.country_code.is_none() {
                 info.country_code = city.country.iso_code.map(|s| s.to_string());
@@ -371,6 +381,16 @@ fn is_private_or_local(ip: &IpAddr) -> bool {
     !matches!(classify(*ip), Scope::Public | Scope::Ipv4Mapped)
 }
 
+/// Validate City database coordinates, rejecting non-finite, out-of-range,
+/// and the `(0.0, 0.0)` Null Island sentinel emitted when coordinates are absent.
+fn valid_coordinates(lat: f64, lon: f64) -> bool {
+    lat.is_finite()
+        && lon.is_finite()
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+        && (lat != 0.0 || lon != 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +404,8 @@ mod tests {
             as_org: Some("GOOGLE".to_string()),
             postal_code: Some("94043".to_string()),
             city: Some("Mountain View".to_string()),
+            latitude: Some(37.386),
+            longitude: Some(-122.0838),
         };
 
         assert!(info.has_data());
@@ -395,10 +417,7 @@ mod tests {
         let info = GeoIpInfo {
             country_code: Some("DE".to_string()),
             country_name: Some("Germany".to_string()),
-            asn: None,
-            as_org: None,
-            postal_code: None,
-            city: None,
+            ..Default::default()
         };
 
         assert!(info.has_data());
@@ -408,16 +427,23 @@ mod tests {
     #[test]
     fn test_geoip_info_asn_only() {
         let info = GeoIpInfo {
-            country_code: None,
-            country_name: None,
             asn: Some(13335),
             as_org: Some("CLOUDFLARENET".to_string()),
-            postal_code: None,
-            city: None,
+            ..Default::default()
         };
 
         assert!(info.has_data());
         assert_eq!(info.country_display(), "-");
+    }
+
+    #[test]
+    fn test_valid_coordinates() {
+        assert!(valid_coordinates(37.386, -122.0838));
+        assert!(valid_coordinates(-90.0, 180.0));
+        assert!(!valid_coordinates(0.0, 0.0));
+        assert!(!valid_coordinates(91.0, 0.0));
+        assert!(!valid_coordinates(0.0, 181.0));
+        assert!(!valid_coordinates(f64::NAN, 10.0));
     }
 
     #[test]

@@ -1781,9 +1781,9 @@ fn details_tab_keeps_section_anchors_across_metadata_shapes() {
         country_code: Some("DE".to_string()),
         country_name: Some("Germany".to_string()),
         city: Some("Falkenstein".to_string()),
-        postal_code: None,
         asn: Some(24_940),
         as_org: Some("Hetzner Online GmbH".to_string()),
+        ..Default::default()
     });
     app.set_connections_snapshot_for_test(connections.clone());
 

@@ -777,6 +777,7 @@ Use keyword filters for targeted searches:
 | `app:` | `application:` | Detected application protocol | `app:ssh` matches SSH connections |
 | `state:` | | Protocol states | `state:established` matches established connections |
 | `proto:` | `protocol:` | Protocol type | `proto:tcp` matches TCP connections |
+| `country:` | `loc:`, `location:` | GeoIP ISO country code (exact for 2-letter codes) or country name | `country:DE`, `loc:US`, `country:germany` |
 | `pod:` | | Kubernetes pod name or UID * | `pod:nginx` matches nginx-86644db9cc-mf5lx |
 | `ns:` | `namespace:` | Kubernetes pod namespace * | `ns:kube-system` matches pods in kube-system |
 | `container:` | `cont:` | Container name or ID (generic Linux support since v1.7.0) | `container:nginx` matches the nginx container |
@@ -1328,13 +1329,14 @@ These diagnostics cover unicast UDP DNS. They cannot establish success of TCP fa
 
 ## World Map
 
-Press `6` for **Map** (or Tab until it). The tab plots the remote endpoints of captured connections on a world map using the GeoIP data already gathered by the background enrichment, grouped by country:
+Press `6` for **Map** (or Tab until it). The tab plots the remote endpoints of captured connections on a world map using the GeoIP data already gathered by the background enrichment:
 
-- Dots mark country centers. A hollow circle means multiple countries share a cell. The five busiest countries get labels where space permits. Small maps show just the country code.
-- **Connections by Country** lists each country separately with a proportional bar and exact count. The ranking appears beside or below the map depending on terminal size. Scroll by row with `j` / `k`, the arrows, Page Up/Down, `g` / `G`, or the mouse wheel.
-- The map header summarizes located and unlocated connections when space permits. Local endpoints and pending GeoIP lookups can appear as unlocated.
+- Dots mark country centers, or city-level clusters when a City database (`GeoLite2-City` / `IP2LOCATION-LITE-DB11`) is loaded. A hollow circle (`○`) means multiple countries share a cell (with a `CC+` label when one country dominates); `◆` highlights the selected country. The five busiest countries get labels where space permits; small maps show just the country code.
+- The ranked panel lists each country separately (with its full name when space permits), a proportional bar, and the active metric. Press `m` to cycle between **connections**, **traffic bytes**, and **live rate**, and `z` to cycle region zoom (**World**, **Europe**, **Americas**, **Asia-Pacific**).
+- Navigate countries with `j` / `k`, the arrows, Page Up/Down, `g` / `G` (`Home` / `End`), the mouse wheel, or a click. Selecting a country shows a detail strip with its top cities, processes, and ASN; press `Enter` or `o` (or double-click) to jump to **Overview** filtered to `country:<CODE>`.
+- The map header summarizes located and unlocated connections (and shows `filtered` / `historic` indicators) when space permits. Local endpoints and pending GeoIP lookups can appear as unlocated.
 - The view mirrors the Overview filter and historic toggle. The tab appears only when a GeoIP database is installed — a GeoLite2 Country/City database or an IP2Location LITE DB1/DB11 database; `rustnet --doctor` reports whether one is found (`--geoip-country` / `--geoip-city`).
-- **Extra Private** mode hides the map and country list.
+- **Extra Private** mode hides the map, country list, and map controls.
 
 ## Interface Statistics
 

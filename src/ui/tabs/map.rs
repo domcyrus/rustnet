@@ -1,7 +1,9 @@
 //! Map tab: world-map canvas of geolocated remote endpoints.
 //!
-//! Group enriched connections by country. Only the static geography survives
-//! between frames. Markers, labels and the ranking reflect the current filter.
+//! Group enriched connections by country (and City coordinates when a City
+//! database is loaded). Only the static geography survives between frames.
+//! Markers, labels, selection, and the ranking reflect the current filter,
+//! metric mode, and region zoom preset.
 //!
 //! The tab is available with a Country or City database. Extra Private
 //! hides the map and country list.
@@ -11,7 +13,7 @@ mod terrain;
 use std::collections::HashMap;
 
 use anyhow::Result;
-use crossterm::event::{KeyEvent, MouseEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -25,14 +27,17 @@ pub(crate) use terrain::Terrain;
 
 use crate::network::types::Connection;
 use crate::ui::{
-    ClickableRegions, Component, ComponentContext, Effect, HandlerContext, UiState,
-    draw_placeholder, section_header, section_title, theme, try_handle_pane_scroll,
-    try_handle_pane_wheel, widgets::scrollbar::draw_scrollbar,
+    ClickAction, ClickableRegions, Component, ComponentContext, Effect, HandlerContext, MapMetric,
+    MapRegion, UiState, draw_placeholder,
+    format::{format_bytes, format_rate, truncate_with_ellipsis},
+    section_header, section_title, theme, try_handle_pane_scroll, try_handle_pane_wheel,
+    widgets::scrollbar::draw_scrollbar,
 };
 
-/// Countries with the most connections labelled directly on the canvas.
+/// Countries with the highest metric labelled directly on the canvas.
 const TOP_LABELS: usize = 5;
-/// Marker glyphs: the top countries get a filled glyph, the rest a dot.
+/// Marker glyphs: selected, top countries, remaining countries, and shared cells.
+const MARKER_SELECTED: &str = "◆";
 const MARKER_TOP: &str = "●";
 const MARKER_REST: &str = "•";
 const SHARED: &str = "○";
@@ -45,19 +50,87 @@ impl Component for MapTab {
         f: &mut Frame,
         area: Rect,
         ctx: &ComponentContext<'_>,
-        _click_regions: &mut ClickableRegions,
+        click_regions: &mut ClickableRegions,
     ) -> Result<()> {
-        draw_map_tab(f, area, ctx);
+        draw_map_tab(f, area, ctx, click_regions);
         Ok(())
     }
 
     fn handle_key(&mut self, key: KeyEvent, ctx: &mut HandlerContext<'_>) -> Option<Vec<Effect>> {
-        // Extra Private hides the legend and its scroll controls.
+        // Extra Private hides the map, legend, and all interactive controls.
         if ctx.ui_state.privacy.extra() {
             return None;
         }
-        let page = usize::from(ctx.ui_state.map_legend_scroll.viewport_rows());
-        try_handle_pane_scroll(key, page, &mut ctx.ui_state.map_legend_scroll)
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('m'), KeyModifiers::NONE) => {
+                ctx.ui_state.map_metric = ctx.ui_state.map_metric.next();
+                return Some(Vec::new());
+            }
+            (KeyCode::Char('z'), KeyModifiers::NONE) => {
+                ctx.ui_state.map_region = ctx.ui_state.map_region.next();
+                return Some(Vec::new());
+            }
+            (KeyCode::Char('o'), KeyModifiers::NONE) | (KeyCode::Enter, KeyModifiers::NONE) => {
+                let selected = selected_visible_country(ctx.ui_state);
+                if let Some(code) = selected {
+                    ctx.ui_state.open_country_in_overview(&code);
+                    return Some(vec![Effect::RefreshData]);
+                }
+                return Some(Vec::new());
+            }
+            _ => {}
+        }
+
+        let visible = ctx.ui_state.map_visible_countries.borrow().clone();
+        let page = usize::from(ctx.ui_state.map_legend_scroll.viewport_rows()).max(1);
+        if visible.is_empty() {
+            return try_handle_pane_scroll(key, page, &mut ctx.ui_state.map_legend_scroll);
+        }
+
+        let cols = ctx.ui_state.map_legend_columns.get().max(1);
+        let len = visible.len();
+        let current = ctx
+            .ui_state
+            .map_selected_country
+            .borrow()
+            .as_deref()
+            .and_then(|code| visible.iter().position(|c| c == code));
+        let next = match (key.code, key.modifiers) {
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => Some(match current {
+                Some(0) | None => len - 1,
+                Some(i) => i - 1,
+            }),
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => Some(match current {
+                None => 0,
+                Some(i) => (i + 1) % len,
+            }),
+            (KeyCode::Left, KeyModifiers::NONE) => {
+                Some(current.map_or(len - 1, |i| i.saturating_sub(1)))
+            }
+            (KeyCode::Right, KeyModifiers::NONE) => {
+                Some(current.map_or(0, |i| (i + 1).min(len - 1)))
+            }
+            (KeyCode::PageUp, _) | (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
+                Some(current.map_or(0, |i| i.saturating_sub(page * cols)))
+            }
+            (KeyCode::PageDown, _) | (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
+                Some(current.map_or(0, |i| (i + page * cols).min(len - 1)))
+            }
+            (KeyCode::Char('g'), KeyModifiers::NONE) | (KeyCode::Home, _) => Some(0),
+            (KeyCode::Char('G'), _)
+            | (KeyCode::Char('g'), KeyModifiers::SHIFT)
+            | (KeyCode::End, _) => Some(len - 1),
+            _ => None,
+        };
+        if let Some(index) = next {
+            *ctx.ui_state.map_selected_country.borrow_mut() = Some(visible[index].clone());
+            let row = index / cols;
+            ctx.ui_state
+                .map_legend_scroll
+                .follow_row(row, 1, page, None);
+            return Some(Vec::new());
+        }
+        None
     }
 
     fn handle_mouse(
@@ -72,59 +145,282 @@ impl Component for MapTab {
     }
 }
 
-/// One country's connection count. Borrows the code from `Connection`
-/// so a render frame does not clone strings.
-#[derive(Debug, PartialEq, Eq)]
-struct CountryCount<'a> {
-    code: &'a str,
-    count: usize,
+fn selected_visible_country(state: &UiState) -> Option<String> {
+    let selected = state.map_selected_country.borrow();
+    let code = selected.as_deref()?;
+    let visible = state.map_visible_countries.borrow();
+    visible.iter().any(|c| c == code).then(|| code.to_string())
 }
 
-/// Per-frame aggregation: countries sorted by count desc (ties by code),
-/// plus the count of connections without GeoIP data.
-#[derive(Debug, PartialEq, Eq)]
+/// One country's aggregated stats. Borrows strings from `Connection`
+/// so a render frame does not clone per connection.
+#[derive(Debug, PartialEq)]
+struct CountryCount<'a> {
+    code: &'a str,
+    name: Option<&'a str>,
+    count: usize,
+    bytes: u64,
+    rate_bps: f64,
+}
+
+impl CountryCount<'_> {
+    fn metric_value(&self, metric: MapMetric) -> f64 {
+        match metric {
+            MapMetric::Connections => self.count as f64,
+            MapMetric::Bytes => self.bytes as f64,
+            MapMetric::Rate => self.rate_bps,
+        }
+    }
+
+    fn format_metric(&self, metric: MapMetric, state: &UiState) -> String {
+        match metric {
+            MapMetric::Connections => self.count.to_string(),
+            MapMetric::Bytes => format_bytes(self.bytes),
+            MapMetric::Rate => format_rate(self.rate_bps, state.rate_unit).into_owned(),
+        }
+    }
+}
+
+/// A geographic point to plot on the map: either a City DB coordinate cluster
+/// or the fallback country centroid.
+#[derive(Debug)]
+struct PlotPoint<'a> {
+    code: &'a str,
+    lon: f64,
+    lat: f64,
+    count: usize,
+    bytes: u64,
+    rate_bps: f64,
+}
+
+impl PlotPoint<'_> {
+    fn metric_value(&self, metric: MapMetric) -> f64 {
+        match metric {
+            MapMetric::Connections => self.count as f64,
+            MapMetric::Bytes => self.bytes as f64,
+            MapMetric::Rate => self.rate_bps,
+        }
+    }
+}
+
+/// Per-frame aggregation: countries sorted by the active metric desc (ties by
+/// code), geographic points to plot, and the count of unlocated connections.
+#[derive(Debug)]
 struct GeoSummary<'a> {
     countries: Vec<CountryCount<'a>>,
+    points: Vec<PlotPoint<'a>>,
     unlocated: usize,
 }
 
-fn geo_summary(connections: &[Connection]) -> GeoSummary<'_> {
-    let mut counts: HashMap<&str, usize> = HashMap::new();
+/// Additional breakdown computed only for the single selected country.
+struct CountryDetail<'a> {
+    top_processes: Vec<(&'a str, usize)>,
+    top_cities: Vec<&'a str>,
+    top_asn: Option<(u32, Option<&'a str>)>,
+}
+
+fn sanitize_rate(rate: f64) -> f64 {
+    if rate.is_finite() && rate > 0.0 {
+        rate
+    } else {
+        0.0
+    }
+}
+
+fn geo_summary(connections: &[Connection], metric: MapMetric) -> GeoSummary<'_> {
+    let mut country_map: HashMap<&str, CountryCount<'_>> = HashMap::new();
+    let mut point_map: HashMap<(&str, i32, i32), PlotPoint<'_>> = HashMap::new();
     let mut unlocated = 0usize;
+
     for connection in connections {
-        match connection
-            .geoip_info
-            .as_ref()
-            .and_then(|info| info.country_code.as_deref())
-        {
-            Some(code) => *counts.entry(code).or_insert(0) += 1,
-            None => unlocated += 1,
+        let Some(info) = connection.geoip_info.as_ref() else {
+            unlocated += 1;
+            continue;
+        };
+        let Some(code) = info.country_code.as_deref() else {
+            unlocated += 1;
+            continue;
+        };
+        let bytes = connection
+            .bytes_sent
+            .saturating_add(connection.bytes_received);
+        let rate_bps = sanitize_rate(connection.current_incoming_rate_bps)
+            + sanitize_rate(connection.current_outgoing_rate_bps);
+
+        let entry = country_map.entry(code).or_insert_with(|| CountryCount {
+            code,
+            name: info.country_name.as_deref(),
+            count: 0,
+            bytes: 0,
+            rate_bps: 0.0,
+        });
+        if entry.name.is_none() {
+            entry.name = info.country_name.as_deref();
+        }
+        entry.count += 1;
+        entry.bytes = entry.bytes.saturating_add(bytes);
+        entry.rate_bps += rate_bps;
+
+        let coords = match (info.longitude, info.latitude) {
+            (Some(lon), Some(lat))
+                if lon.is_finite()
+                    && lat.is_finite()
+                    && (-180.0..=180.0).contains(&lon)
+                    && (-90.0..=90.0).contains(&lat) =>
+            {
+                Some((
+                    lon,
+                    lat,
+                    (lon * 2.0).round() as i32,
+                    (lat * 2.0).round() as i32,
+                ))
+            }
+            _ => centroid(code).map(|(lon, lat)| (lon, lat, i32::MIN, i32::MIN)),
+        };
+        if let Some((lon, lat, bx, by)) = coords {
+            let point = point_map
+                .entry((code, bx, by))
+                .or_insert_with(|| PlotPoint {
+                    code,
+                    lon,
+                    lat,
+                    count: 0,
+                    bytes: 0,
+                    rate_bps: 0.0,
+                });
+            point.count += 1;
+            point.bytes = point.bytes.saturating_add(bytes);
+            point.rate_bps += rate_bps;
         }
     }
-    let mut countries: Vec<CountryCount<'_>> = counts
-        .into_iter()
-        .map(|(code, count)| CountryCount { code, count })
-        .collect();
-    countries.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.code.cmp(b.code)));
+
+    let mut countries: Vec<CountryCount<'_>> = country_map.into_values().collect();
+    countries.sort_by(|a, b| match metric {
+        MapMetric::Connections => b
+            .count
+            .cmp(&a.count)
+            .then_with(|| b.bytes.cmp(&a.bytes))
+            .then_with(|| a.code.cmp(b.code)),
+        MapMetric::Bytes => b
+            .bytes
+            .cmp(&a.bytes)
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| a.code.cmp(b.code)),
+        MapMetric::Rate => b
+            .rate_bps
+            .total_cmp(&a.rate_bps)
+            .then_with(|| b.bytes.cmp(&a.bytes))
+            .then_with(|| b.count.cmp(&a.count))
+            .then_with(|| a.code.cmp(b.code)),
+    });
+
+    let points: Vec<PlotPoint<'_>> = point_map.into_values().collect();
     GeoSummary {
         countries,
+        points,
         unlocated,
     }
 }
 
-fn draw_map_tab(f: &mut Frame, area: Rect, ctx: &ComponentContext<'_>) {
+fn selected_country_detail<'a>(connections: &'a [Connection], code: &str) -> CountryDetail<'a> {
+    let mut processes: HashMap<&'a str, usize> = HashMap::new();
+    let mut cities: HashMap<&'a str, usize> = HashMap::new();
+    let mut asns: HashMap<u32, (usize, Option<&'a str>)> = HashMap::new();
+
+    for conn in connections {
+        let Some(info) = conn.geoip_info.as_ref() else {
+            continue;
+        };
+        if info.country_code.as_deref() != Some(code) {
+            continue;
+        }
+        if let Some(proc_name) = conn.process_name.as_deref() {
+            *processes.entry(proc_name).or_insert(0) += 1;
+        }
+        if let Some(city) = info.city.as_deref() {
+            *cities.entry(city).or_insert(0) += 1;
+        }
+        if let Some(asn) = info.asn {
+            let entry = asns.entry(asn).or_insert((0, info.as_org.as_deref()));
+            entry.0 += 1;
+            if entry.1.is_none() {
+                entry.1 = info.as_org.as_deref();
+            }
+        }
+    }
+
+    let mut top_processes: Vec<(&'a str, usize)> = processes.into_iter().collect();
+    top_processes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    top_processes.truncate(2);
+
+    let mut city_list: Vec<(&'a str, usize)> = cities.into_iter().collect();
+    city_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let top_cities = city_list.into_iter().take(2).map(|(c, _)| c).collect();
+
+    let top_asn = asns
+        .into_iter()
+        .max_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| b.0.cmp(&a.0)))
+        .map(|(asn, (_, org))| (asn, org));
+
+    CountryDetail {
+        top_processes,
+        top_cities,
+        top_asn,
+    }
+}
+
+fn draw_map_tab(
+    f: &mut Frame,
+    area: Rect,
+    ctx: &ComponentContext<'_>,
+    click_regions: &mut ClickableRegions,
+) {
     if ctx.ui_state.privacy.extra() {
         draw_privacy_banner(f, area);
         return;
     }
-    let summary = geo_summary(ctx.connections);
-    draw_summary(f, area, &summary, ctx.ui_state);
+    let summary = geo_summary(ctx.connections, ctx.ui_state.map_metric);
+    draw_summary(
+        f,
+        area,
+        &summary,
+        ctx.connections,
+        ctx.ui_state,
+        click_regions,
+    );
 }
 
-fn draw_summary(f: &mut Frame, area: Rect, summary: &GeoSummary<'_>, state: &UiState) {
+fn draw_summary(
+    f: &mut Frame,
+    area: Rect,
+    summary: &GeoSummary<'_>,
+    connections: &[Connection],
+    state: &UiState,
+    click_regions: &mut ClickableRegions,
+) {
     let (map, legend, columns) = panels(area);
-    let shared = draw_world_map(f, map, summary, state);
-    draw_legend(f, legend, columns, summary, state, shared);
+    let selected_code = {
+        let selected = state.map_selected_country.borrow();
+        selected
+            .as_deref()
+            .filter(|code| summary.countries.iter().any(|c| c.code == *code))
+            .map(str::to_string)
+    };
+    let shared = draw_world_map(f, map, summary, state, selected_code.as_deref());
+    let legend_ctx = LegendContext {
+        columns,
+        shared,
+        selected: selected_code.as_deref(),
+        connections,
+    };
+    draw_legend(f, legend, summary, state, &legend_ctx, click_regions);
+}
+
+struct LegendContext<'a> {
+    columns: usize,
+    shared: bool,
+    selected: Option<&'a str>,
+    connections: &'a [Connection],
 }
 
 /// A terminal cell is typically about twice as tall as it is wide.
@@ -157,11 +453,25 @@ fn panels(area: Rect) -> (Rect, Rect, usize) {
     (map, legend, columns)
 }
 
-fn map_bounds(area: Rect) -> Rect {
-    // Limit horizontal stretching in very wide, short panes.
-    let limit = (f64::from(area.height) * 5.4).round() as u16;
-    let width = area.width.min(limit);
-    let height = area.height.min(width.saturating_add(2) / 4);
+fn map_bounds(area: Rect, region: MapRegion) -> Rect {
+    if area.is_empty() {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    let (width, height) = if region == MapRegion::World {
+        // Limit horizontal stretching in very wide, short panes.
+        let limit = (f64::from(area.height) * 5.4).round() as u16;
+        let width = area.width.min(limit);
+        let height = area.height.min(width.saturating_add(2) / 4);
+        (width, height)
+    } else {
+        let ratio = region.ideal_cols_per_row();
+        let limit = (f64::from(area.height) * ratio * 1.35).round().max(1.0) as u16;
+        let width = area.width.min(limit);
+        let height = area
+            .height
+            .min((f64::from(width) / ratio).round().max(1.0) as u16);
+        (width, height)
+    };
     Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 2,
@@ -201,72 +511,312 @@ fn draw_privacy_banner(f: &mut Frame, area: Rect) {
     f.render_widget(text, banner);
 }
 
-fn draw_world_map(f: &mut Frame, area: Rect, summary: &GeoSummary<'_>, state: &UiState) -> bool {
-    let inner = section_header(f, area, section_title(" World Map"));
-    let bounds = map_bounds(inner);
+struct CellBucket<'a> {
+    countries: Vec<&'a str>,
+    best_rank: usize,
+    primary_code: &'a str,
+    primary_metric: f64,
+    runner_up_metric: f64,
+    total_metric: f64,
+    contains_selected: bool,
+}
+
+fn project_to_cell(bounds: Rect, region: MapRegion, lon: f64, lat: f64) -> Option<(u16, u16)> {
+    if !region.contains(lon, lat) {
+        return None;
+    }
+    let [x0, x1] = region.x_bounds();
+    let [y0, y1] = region.y_bounds();
+    let max_col = f64::from(bounds.width) * 2.0 - 1.0;
+    let max_row = f64::from(bounds.height) * 4.0 - 1.0;
+    // Match Ratatui's rounded Braille subpixel mapping.
+    let col = ((lon - x0) * max_col / (x1 - x0))
+        .round()
+        .clamp(0.0, max_col);
+    let row = ((y1 - lat) * max_row / (y1 - y0))
+        .round()
+        .clamp(0.0, max_row);
+    let x = bounds.x + (col as u32 / 2) as u16;
+    let y = bounds.y + (row as u32 / 4) as u16;
+    Some((x, y))
+}
+
+fn build_map_title(state: &UiState) -> (Line<'static>, usize) {
+    let mut spans = vec![section_title(" World Map")];
+    if state.map_region != MapRegion::World {
+        spans.push(Span::styled(
+            format!(" · {}", state.map_region.label()),
+            theme::fg(theme::accent()),
+        ));
+    }
+    if state.has_active_filter() {
+        spans.push(Span::styled(" · filtered", theme::fg(theme::accent())));
+    }
+    if state.show_historic {
+        spans.push(Span::styled(" · historic", theme::fg(theme::muted())));
+    }
+    let line = Line::from(spans);
+    // Reserve leading "▎ " (2 cells) + at least 2 cells of rule gap.
+    let reserved = line.width() + 4;
+    (line, reserved)
+}
+
+fn format_header_stats(summary: &GeoSummary<'_>, available_width: usize) -> Option<String> {
+    let count = summary.countries.len();
+    let total: usize = summary.countries.iter().map(|c| c.count).sum();
+    let unit = if count == 1 { "country" } else { "countries" };
+    let missing = summary.unlocated;
+
+    let full = format!(" {count} {unit} · {total} located · {missing} unlocated ");
+    if full.chars().count() <= available_width {
+        return Some(full);
+    }
+    if count > 0 {
+        let compact = format!(" {count} {unit} · {total} located ");
+        if compact.chars().count() <= available_width {
+            return Some(compact);
+        }
+    }
+    if missing > 0 {
+        let unlocated = format!(" {missing} unlocated ");
+        if unlocated.chars().count() <= available_width {
+            return Some(unlocated);
+        }
+    }
+    None
+}
+
+fn draw_world_map(
+    f: &mut Frame,
+    area: Rect,
+    summary: &GeoSummary<'_>,
+    state: &UiState,
+    selected: Option<&str>,
+) -> bool {
+    let (title_line, reserved_left) = build_map_title(state);
+    let inner = section_header(f, area, title_line);
+    let buf = f.buffer_mut();
+
+    if area.height > 0 {
+        let available = usize::from(area.width).saturating_sub(reserved_left);
+        if let Some(stats) = format_header_stats(summary, available) {
+            let x = area.right() - stats.chars().count() as u16;
+            buf.set_string(x, area.y, stats, theme::fg(theme::text()));
+        }
+    }
+
+    let region = state.map_region;
+    let bounds = map_bounds(inner, region);
     if bounds.is_empty() {
         return false;
     }
-    let countries = &summary.countries;
-    let total: usize = countries.iter().map(|c| c.count).sum();
-    let count = countries.len();
-    let unit = if count == 1 { "country" } else { "countries" };
-    let missing = summary.unlocated;
-    let mut stats = format!(" {count} {unit} · {total} located · {missing} unlocated ");
-    if stats.chars().count() + 14 > usize::from(area.width) {
-        stats = format!(" {missing} unlocated ");
-    }
-    let buf = f.buffer_mut();
-    if stats.chars().count() + 14 <= usize::from(area.width) {
-        let x = area.right() - stats.chars().count() as u16;
-        buf.set_string(x, area.y, stats, theme::fg(theme::text()));
-    }
-    state.map_terrain.borrow_mut().draw(buf, bounds);
 
-    let mut shared = false;
-    let mut labels = Vec::with_capacity(TOP_LABELS);
-    let max = countries.first().map_or(1, |c| c.count);
-    for (rank, country) in countries.iter().enumerate() {
-        let Some((lon, lat)) = centroid(country.code) else {
+    state.map_terrain.borrow_mut().draw(buf, bounds, region);
+
+    let metric = state.map_metric;
+    let rank_of: HashMap<&str, usize> = summary
+        .countries
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| (c.code, idx))
+        .collect();
+    let max_metric = summary
+        .countries
+        .first()
+        .map_or(1.0, |c| c.metric_value(metric))
+        .max(1e-9);
+
+    // Aggregate plotted points per terminal cell and track each country's strongest cell.
+    let mut cells: HashMap<(u16, u16), CellBucket<'_>> = HashMap::new();
+    let mut per_cell_country_metric: HashMap<((u16, u16), &str), f64> = HashMap::new();
+    let mut primary_cell: HashMap<&str, ((u16, u16), f64)> = HashMap::new();
+
+    for point in &summary.points {
+        let Some(pos) = project_to_cell(bounds, region, point.lon, point.lat) else {
             continue;
         };
-        // Use the same rounded Braille subpixel as the coastline.
-        let col = ((lon + 180.0) * (f64::from(bounds.width) * 2.0 - 1.0) / 360.0).round();
-        let row = ((90.0 - lat) * (f64::from(bounds.height) * 4.0 - 1.0) / 180.0).round();
-        let x = bounds.x + (col as u32 / 2) as u16;
-        let y = bounds.y + (row as u32 / 4) as u16;
-        let cell = &mut buf[(x, y)];
-        let (glyph, color) = if matches!(cell.symbol(), MARKER_TOP | MARKER_REST | SHARED) {
-            shared = true;
-            (SHARED, theme::accent())
-        } else if rank < TOP_LABELS {
-            labels.push((x, y, country));
-            (MARKER_TOP, theme::accent())
-        } else {
-            let share = country.count as f64 / max as f64;
-            (MARKER_REST, theme::accent_wave(0.35 + 0.65 * share))
-        };
-        cell.set_symbol(glyph).set_style(theme::fg(color));
+        let val = point.metric_value(metric);
+        let cell_country_total = per_cell_country_metric
+            .entry((pos, point.code))
+            .or_insert(0.0);
+        *cell_country_total += val;
+        let combined = *cell_country_total;
+
+        primary_cell
+            .entry(point.code)
+            .and_modify(|best| {
+                if combined > best.1 {
+                    *best = (pos, combined);
+                }
+            })
+            .or_insert((pos, combined));
     }
-    for (x, y, country) in labels {
-        if buf[(x, y)].symbol() == SHARED {
-            continue;
-        }
-        if bounds.width >= 90 && bounds.height >= 19 {
-            let text = format!("{} {}", country.code, country.count);
-            if place_label(buf, bounds, x, y, &text) {
-                continue;
+
+    for ((pos, code), country_metric) in per_cell_country_metric {
+        let rank = rank_of.get(code).copied().unwrap_or(usize::MAX);
+        let is_selected = selected == Some(code);
+        let bucket = cells.entry(pos).or_insert_with(|| CellBucket {
+            countries: Vec::new(),
+            best_rank: rank,
+            primary_code: code,
+            primary_metric: country_metric,
+            runner_up_metric: 0.0,
+            total_metric: 0.0,
+            contains_selected: is_selected,
+        });
+        bucket.countries.push(code);
+        bucket.best_rank = bucket.best_rank.min(rank);
+        bucket.total_metric += country_metric;
+        bucket.contains_selected |= is_selected;
+        if bucket.countries.len() > 1 {
+            let primary_rank = rank_of
+                .get(bucket.primary_code)
+                .copied()
+                .unwrap_or(usize::MAX);
+            if country_metric > bucket.primary_metric
+                || (country_metric == bucket.primary_metric && rank < primary_rank)
+            {
+                bucket.runner_up_metric = bucket.primary_metric;
+                bucket.primary_code = code;
+                bucket.primary_metric = country_metric;
+            } else if country_metric > bucket.runner_up_metric {
+                bucket.runner_up_metric = country_metric;
             }
         }
-        place_label(buf, bounds, x, y, country.code);
+    }
+
+    let mut shared = false;
+    for (&(x, y), bucket) in &cells {
+        let is_shared = bucket.countries.len() > 1;
+        if is_shared {
+            shared = true;
+        }
+        let cell = &mut buf[(x, y)];
+        if bucket.contains_selected {
+            cell.set_symbol(MARKER_SELECTED)
+                .set_style(theme::bold_fg(theme::accent()));
+        } else if is_shared {
+            let color = if bucket.best_rank < TOP_LABELS {
+                theme::accent()
+            } else {
+                let share = (bucket.total_metric / max_metric).clamp(0.0, 1.0);
+                theme::accent_wave(0.35 + 0.65 * share)
+            };
+            cell.set_symbol(SHARED).set_style(theme::fg(color));
+        } else if bucket.best_rank < TOP_LABELS {
+            cell.set_symbol(MARKER_TOP)
+                .set_style(theme::fg(theme::accent()));
+        } else {
+            let share = (bucket.total_metric / max_metric).clamp(0.0, 1.0);
+            cell.set_symbol(MARKER_REST)
+                .set_style(theme::fg(theme::accent_wave(0.35 + 0.65 * share)));
+        }
+    }
+
+    // Label the selected country first so it stays clearly identified even if outside top 5.
+    let mut labeled_cells: Vec<(u16, u16)> = Vec::with_capacity(TOP_LABELS + 1);
+    if let Some(sel_code) = selected
+        && let Some(country) = summary.countries.iter().find(|c| c.code == sel_code)
+        && let Some(&((x, y), _)) = primary_cell.get(sel_code)
+    {
+        let placed = if bounds.width >= 90 && bounds.height >= 19 {
+            let text = format!("{} {}", country.code, country.format_metric(metric, state));
+            place_label(buf, bounds, x, y, &text, theme::bold_fg(theme::accent()))
+                || place_label(
+                    buf,
+                    bounds,
+                    x,
+                    y,
+                    country.code,
+                    theme::bold_fg(theme::accent()),
+                )
+        } else {
+            place_label(
+                buf,
+                bounds,
+                x,
+                y,
+                country.code,
+                theme::bold_fg(theme::accent()),
+            )
+        };
+        if placed {
+            labeled_cells.push((x, y));
+        }
+    }
+
+    // Place labels for up to TOP_LABELS plotted countries, skipping unplotted
+    // codes and ambiguous shared cells without wasting the label budget.
+    let mut labels_placed = 0usize;
+    for country in &summary.countries {
+        if labels_placed >= TOP_LABELS {
+            break;
+        }
+        let Some(&((x, y), _)) = primary_cell.get(country.code) else {
+            continue;
+        };
+        if labeled_cells.contains(&(x, y)) {
+            continue;
+        }
+        let Some(bucket) = cells.get(&(x, y)) else {
+            continue;
+        };
+        let is_shared = bucket.countries.len() > 1;
+        if is_shared {
+            // Only label a shared cell when one country clearly dominates it.
+            let dominant = bucket.primary_code == country.code
+                && bucket.runner_up_metric > 0.0
+                && bucket.primary_metric >= bucket.runner_up_metric * 2.0;
+            if !dominant {
+                continue;
+            }
+            let text = format!("{}+", country.code);
+            if place_label(buf, bounds, x, y, &text, theme::bold_fg(theme::text())) {
+                labeled_cells.push((x, y));
+                labels_placed += 1;
+            }
+            continue;
+        }
+        let placed = if bounds.width >= 90 && bounds.height >= 19 {
+            let text = format!("{} {}", country.code, country.format_metric(metric, state));
+            place_label(buf, bounds, x, y, &text, theme::bold_fg(theme::text()))
+                || place_label(
+                    buf,
+                    bounds,
+                    x,
+                    y,
+                    country.code,
+                    theme::bold_fg(theme::text()),
+                )
+        } else {
+            place_label(
+                buf,
+                bounds,
+                x,
+                y,
+                country.code,
+                theme::bold_fg(theme::text()),
+            )
+        };
+        if placed {
+            labeled_cells.push((x, y));
+            labels_placed += 1;
+        }
     }
     shared
 }
 
 /// Try either side, then above or below. Only overwrite blank or Braille
 /// cells, leaving a cell of separation from other labels and markers.
-fn place_label(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str) -> bool {
-    let (x, y, len) = (i32::from(x), i32::from(y), text.len() as i32);
+fn place_label(
+    buf: &mut Buffer,
+    area: Rect,
+    x: u16,
+    y: u16,
+    text: &str,
+    style: ratatui::style::Style,
+) -> bool {
+    let (x, y, len) = (i32::from(x), i32::from(y), text.chars().count() as i32);
     let candidates = [
         (x + 2, y),
         (x - len - 1, y),
@@ -295,7 +845,7 @@ fn place_label(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str) -> bool
             )
         });
         if free {
-            buf.set_string(left, row, text, theme::bold_fg(theme::text()));
+            buf.set_string(left, row, text, style);
             return true;
         }
     }
@@ -305,22 +855,30 @@ fn place_label(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str) -> bool
 fn draw_legend(
     f: &mut Frame,
     area: Rect,
-    columns: usize,
     summary: &GeoSummary<'_>,
     state: &UiState,
-    shared: bool,
+    legend: &LegendContext<'_>,
+    click_regions: &mut ClickableRegions,
 ) {
-    let title = if shared && area.width >= 35 {
-        " Connections by Country · ○ shared"
-    } else if shared {
-        " Connections · ○ shared"
+    let metric = state.map_metric;
+    let title = if legend.shared && area.width >= 35 {
+        format!(" {} · ○ shared", metric.legend_title())
+    } else if legend.shared {
+        format!(" {} · ○ shared", metric.short_legend_title())
     } else {
-        " Connections by Country"
+        format!(" {}", metric.legend_title())
     };
     let inner = section_header(f, area, section_title(title));
     let scroll = &state.map_legend_scroll;
-    scroll.record_viewport(inner.height);
+    state.map_legend_columns.set(legend.columns.max(1));
+    {
+        let mut visible = state.map_visible_countries.borrow_mut();
+        visible.clear();
+        visible.extend(summary.countries.iter().map(|c| c.code.to_string()));
+    }
+
     if inner.is_empty() || summary.countries.is_empty() {
+        scroll.record_viewport(inner.height);
         scroll.clamp_for_render(0);
         if !inner.is_empty() {
             let message = if summary.unlocated > 0 {
@@ -328,6 +886,8 @@ fn draw_legend(
                     "No geolocated connections\n{} without GeoIP data",
                     summary.unlocated
                 )
+            } else if state.has_active_filter() {
+                "No matching connections\nPress Esc to clear filter".to_string()
             } else {
                 "No connections yet".to_string()
             };
@@ -336,65 +896,171 @@ fn draw_legend(
         return;
     }
 
+    // Reserve one bottom row for the selected-country detail strip when space allows.
+    let selected_country = legend
+        .selected
+        .and_then(|code| summary.countries.iter().find(|c| c.code == code));
+    let (list_area, detail_area) = if selected_country.is_some() && inner.height >= 3 {
+        (
+            Rect::new(inner.x, inner.y, inner.width, inner.height - 1),
+            Some(Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)),
+        )
+    } else {
+        (inner, None)
+    };
+
+    scroll.record_viewport(list_area.height);
+
     let countries = &summary.countries;
-    let max = countries[0].count;
+    let max_val = countries[0].metric_value(metric).max(1e-9);
+    let columns = legend.columns.max(1);
     let rows = countries.len().div_ceil(columns);
-    let height = usize::from(inner.height);
+    let height = usize::from(list_area.height);
     let offset = scroll.clamp_for_render_len(rows.saturating_sub(height));
-    let width = inner.width / columns as u16;
+    let width = list_area.width / columns as u16;
     let buf = f.buffer_mut();
+
     for (i, country) in countries
         .iter()
         .enumerate()
         .skip(offset * columns)
         .take(height * columns)
     {
-        let x = inner.x + (i % columns) as u16 * width;
-        let y = inner.y + (i / columns - offset) as u16;
-        let style = if i < TOP_LABELS {
-            theme::bold_fg(theme::accent())
-        } else {
-            theme::fg(theme::heading())
-        };
+        let x = list_area.x + (i % columns) as u16 * width;
+        let y = list_area.y + (i / columns - offset) as u16;
+        let is_selected = legend.selected == Some(country.code);
+        click_regions.register(
+            Rect::new(x, y, width, 1),
+            ClickAction::SelectMapCountry(country.code.to_string()),
+        );
+
         let room = width.saturating_sub(2);
-        let count = country.count.to_string();
-        let count_width = (count.len() as u16).min(room);
-        let code_width = room.saturating_sub(count_width + 1);
-        buf.set_stringn(x, y, country.code, usize::from(code_width), style);
+        let value_text = country.format_metric(metric, state);
+        let value_width = (value_text.chars().count() as u16).min(room);
+        let min_value_col = match metric {
+            MapMetric::Connections => 6u16,
+            MapMetric::Bytes => 9u16,
+            MapMetric::Rate => 10u16,
+        };
+        let value_col = value_width.max(min_value_col).min(room);
+
+        // Show full country name alongside the ISO code when the column is wide enough
+        // to still leave a readable proportional bar.
+        let show_name = country.name.is_some() && room >= value_col + 18;
+        let label_area = if show_name {
+            let max_label = (room - value_col).saturating_sub(10).clamp(10, 15);
+            let name = country.name.unwrap_or_default();
+            let full = format!("{} {}", country.code, name);
+            let truncated = truncate_with_ellipsis(&full, usize::from(max_label));
+            let style = if is_selected || i < TOP_LABELS {
+                theme::bold_fg(theme::accent())
+            } else {
+                theme::fg(theme::heading())
+            };
+            buf.set_stringn(x, y, truncated, usize::from(max_label), style);
+            max_label + 1
+        } else {
+            let code_width = room.saturating_sub(value_width + 1);
+            let style = if is_selected || i < TOP_LABELS {
+                theme::bold_fg(theme::accent())
+            } else {
+                theme::fg(theme::heading())
+            };
+            buf.set_stringn(x, y, country.code, usize::from(code_width), style);
+            4u16
+        };
+
         buf.set_stringn(
-            x + room - count_width,
+            x + room - value_width,
             y,
-            count,
-            usize::from(count_width),
+            &value_text,
+            usize::from(value_width),
             theme::fg(theme::text()),
         );
 
-        let bar_width = width.saturating_sub(6 + count_width.max(6));
+        let bar_start = x + label_area;
+        let bar_end = x + room.saturating_sub(value_col);
+        let bar_width = bar_end.saturating_sub(bar_start).saturating_sub(1);
         if bar_width > 0 {
-            let fraction = state.bar_animations.fraction(
+            let fraction = (country.metric_value(metric) / max_val).clamp(0.0, 1.0);
+            let spans = state.bar_animations.spans(
                 format!("map/country/{}", country.code),
-                country.count as f64 / max as f64,
+                fraction,
                 usize::from(bar_width),
+                theme::accent(),
             );
-            let lit = ((fraction * f64::from(bar_width)).round() as u16).max(1);
-            let track = theme::fg(theme::faint());
-            for j in 0..bar_width {
-                let cell = &mut buf[(x + 4 + j, y)];
-                if j < lit {
-                    let t = if lit == 1 {
-                        1.0
-                    } else {
-                        f64::from(j) / f64::from(lit - 1)
-                    };
-                    let color = theme::bar_tint(theme::accent(), t);
-                    cell.set_char('━').set_style(theme::fg(color));
-                } else {
-                    cell.set_char('─').set_style(track);
+            let mut cursor = bar_start;
+            for span in spans {
+                for ch in span.content.chars() {
+                    if cursor >= bar_start + bar_width {
+                        break;
+                    }
+                    buf[(cursor, y)].set_char(ch).set_style(span.style);
+                    cursor += 1;
                 }
             }
         }
+
+        if is_selected {
+            let sel = theme::selection_row();
+            for col in x..x + room {
+                buf[(col, y)].set_style(sel);
+            }
+        }
     }
-    draw_scrollbar(f, inner, rows, offset, height);
+
+    draw_scrollbar(f, list_area, rows, offset, height);
+
+    if let (Some(country), Some(strip)) = (selected_country, detail_area) {
+        draw_selected_detail(f, strip, country, legend.connections, state);
+    }
+}
+
+fn draw_selected_detail(
+    f: &mut Frame,
+    area: Rect,
+    country: &CountryCount<'_>,
+    connections: &[Connection],
+    state: &UiState,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let detail = selected_country_detail(connections, country.code);
+    let mut parts = Vec::new();
+    let heading = match country.name {
+        Some(name) => format!("{} {name}", country.code),
+        None => country.code.to_string(),
+    };
+    parts.push(heading);
+    let conn_word = if country.count == 1 { "conn" } else { "conns" };
+    parts.push(format!("{} {conn_word}", country.count));
+    if country.bytes > 0 {
+        parts.push(format_bytes(country.bytes));
+    }
+    if country.rate_bps > 0.0 {
+        parts.push(format_rate(country.rate_bps, state.rate_unit).into_owned());
+    }
+    if !detail.top_cities.is_empty() {
+        parts.push(detail.top_cities.join(", "));
+    }
+    if !detail.top_processes.is_empty() {
+        let procs: Vec<String> = detail
+            .top_processes
+            .iter()
+            .map(|(name, n)| format!("{name} ({n})"))
+            .collect();
+        parts.push(procs.join(", "));
+    }
+    if let Some((asn, org)) = detail.top_asn {
+        match org {
+            Some(org) => parts.push(format!("AS{asn} {org}")),
+            None => parts.push(format!("AS{asn}")),
+        }
+    }
+    let text = truncate_with_ellipsis(&format!("▸ {}", parts.join(" · ")), usize::from(area.width));
+    f.buffer_mut()
+        .set_string(area.x, area.y, text, theme::fg(theme::muted()));
 }
 
 /// Country centroid lookup: binary search over the sorted table below.
@@ -405,11 +1071,11 @@ fn centroid(code: &str) -> Option<(f64, f64)> {
         .map(|index| (COUNTRY_CENTROIDS[index].1, COUNTRY_CENTROIDS[index].2))
 }
 
-// Centroides por país (ISO 3166-1 alpha-2) -> (longitud, latitud) en grados.
-// Fuente: https://developers.google.com/public-data/docs/canonical/countries_csv (dataset público, 2026-12-22).
-// AX/BL/BQ/CW/MF/SS/SX/UM faltan en ese dataset: centroides de
-// world-countries-centroids (gavinr), salvo AX de tadast (gist 8827699).
-// Ordenada por código para binary_search_by_key.
+// Country centroids (ISO 3166-1 alpha-2) -> (longitude, latitude) in degrees.
+// Source: https://developers.google.com/public-data/docs/canonical/countries_csv (public dataset, 2026-12-22).
+// AX/BL/BQ/CW/MF/SS/SX/UM are absent from that dataset: centroids from
+// world-countries-centroids (gavinr), except AX from tadast (gist 8827699).
+// Sorted by code for binary_search_by_key.
 const COUNTRY_CENTROIDS: [(&str, f64, f64); 252] = [
     ("AD", 1.601554, 42.546245),
     ("AE", 53.847818, 23.424076),
@@ -696,21 +1362,13 @@ mod tests {
             connection_with_country(Some("US")),
             connection_with_country(None),
         ];
-        let summary = geo_summary(&connections);
+        let summary = geo_summary(&connections, MapMetric::Connections);
         assert_eq!(summary.unlocated, 1);
-        assert_eq!(
-            summary.countries,
-            vec![
-                CountryCount {
-                    code: "DE",
-                    count: 3
-                },
-                CountryCount {
-                    code: "US",
-                    count: 1
-                },
-            ]
-        );
+        assert_eq!(summary.countries.len(), 2);
+        assert_eq!(summary.countries[0].code, "DE");
+        assert_eq!(summary.countries[0].count, 3);
+        assert_eq!(summary.countries[1].code, "US");
+        assert_eq!(summary.countries[1].count, 1);
     }
 
     #[test]
@@ -719,9 +1377,37 @@ mod tests {
             connection_with_country(Some("US")),
             connection_with_country(Some("DE")),
         ];
-        let summary = geo_summary(&connections);
+        let summary = geo_summary(&connections, MapMetric::Connections);
         assert_eq!(summary.countries[0].code, "DE");
         assert_eq!(summary.countries[1].code, "US");
+    }
+
+    #[test]
+    fn metric_modes_sort_by_connections_bytes_and_rate() {
+        let mut us = connection_with_country(Some("US"));
+        us.bytes_received = 100;
+        let mut us2 = connection_with_country(Some("US"));
+        us2.bytes_received = 100;
+        let mut de = connection_with_country(Some("DE"));
+        de.bytes_received = 5_000_000;
+        de.current_incoming_rate_bps = 1_000.0;
+        let mut jp = connection_with_country(Some("JP"));
+        jp.bytes_received = 10_000;
+        jp.current_outgoing_rate_bps = 500_000.0;
+        let connections = [us, us2, de, jp];
+
+        assert_eq!(
+            geo_summary(&connections, MapMetric::Connections).countries[0].code,
+            "US"
+        );
+        assert_eq!(
+            geo_summary(&connections, MapMetric::Bytes).countries[0].code,
+            "DE"
+        );
+        assert_eq!(
+            geo_summary(&connections, MapMetric::Rate).countries[0].code,
+            "JP"
+        );
     }
 
     #[test]
@@ -754,17 +1440,42 @@ mod tests {
             let (mut map, legend, columns) = panels(area);
             assert!(!map.intersects(legend));
             map.height -= 1;
-            let bounds = map_bounds(map);
+            let bounds = map_bounds(map, MapRegion::World);
             assert_eq!((bounds.width, bounds.height, columns), expected);
         }
+    }
+
+    fn render_with_connections(
+        width: u16,
+        height: u16,
+        connections: &[Connection],
+        state: &UiState,
+    ) -> (String, ClickableRegions) {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let summary = geo_summary(connections, state.map_metric);
+        let mut regions = ClickableRegions::default();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| draw_summary(f, f.area(), &summary, connections, state, &mut regions))
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        (text, regions)
     }
 
     fn render(width: u16, height: u16, summary: &GeoSummary<'_>, state: &UiState) -> String {
         use ratatui::{Terminal, backend::TestBackend};
 
+        let mut regions = ClickableRegions::default();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|f| draw_summary(f, f.area(), summary, state))
+            .draw(|f| draw_summary(f, f.area(), summary, &[], state, &mut regions))
             .unwrap();
         terminal
             .backend()
@@ -776,13 +1487,13 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_marker_keeps_separate_counts_and_suppresses_labels() {
+    fn a_shared_marker_keeps_separate_counts_and_suppresses_tied_labels() {
         let connections = [
             connection_with_country(Some("NL")),
             connection_with_country(Some("CH")),
             connection_with_country(None),
         ];
-        let summary = geo_summary(&connections);
+        let summary = geo_summary(&connections, MapMetric::Connections);
         let state = UiState::default();
         let out = render(80, 21, &summary, &state);
         assert!(out.contains("2 countries · 2 located · 1 unlocated"));
@@ -793,12 +1504,185 @@ mod tests {
     }
 
     #[test]
+    fn dominant_country_in_shared_cell_gets_plus_label() {
+        let mut connections = Vec::new();
+        for _ in 0..10 {
+            connections.push(connection_with_country(Some("NL")));
+        }
+        connections.push(connection_with_country(Some("CH")));
+        let state = UiState::default();
+        let (out, _) = render_with_connections(80, 21, &connections, &state);
+        assert!(out.contains("○ shared"), "{out}");
+        assert!(out.contains("NL+"), "{out}");
+    }
+
+    #[test]
+    fn city_coordinates_plot_separate_points_within_one_country() {
+        let mut west = connection_with_country(Some("US"));
+        if let Some(info) = west.geoip_info.as_mut() {
+            info.country_name = Some("United States".into());
+            info.city = Some("San Francisco".into());
+            info.latitude = Some(37.7749);
+            info.longitude = Some(-122.4194);
+        }
+        let mut east = connection_with_country(Some("US"));
+        if let Some(info) = east.geoip_info.as_mut() {
+            info.country_name = Some("United States".into());
+            info.city = Some("New York".into());
+            info.latitude = Some(40.7128);
+            info.longitude = Some(-74.0060);
+        }
+        let connections = [west, east];
+        let summary = geo_summary(&connections, MapMetric::Connections);
+        assert_eq!(summary.countries.len(), 1);
+        assert_eq!(summary.points.len(), 2);
+        let state = UiState::default();
+        let (out, _) = render_with_connections(120, 32, &connections, &state);
+        assert!(!out.contains("○ shared"), "{out}");
+        assert_eq!(out.matches(MARKER_TOP).count(), 2, "{out}");
+    }
+
+    #[test]
+    fn unplotted_non_iso_codes_do_not_consume_top_label_budget() {
+        let mut connections = Vec::new();
+        for _ in 0..10 {
+            connections.push(connection_with_country(Some("EU")));
+        }
+        for code in ["US", "JP", "BR", "AU", "ZA"] {
+            connections.push(connection_with_country(Some(code)));
+        }
+        let state = UiState::default();
+        let (out, _) = render_with_connections(140, 36, &connections, &state);
+        for code in ["US", "JP", "BR", "AU", "ZA"] {
+            assert!(
+                out.matches(code).count() >= 2,
+                "expected {code} to be labelled on the map as well as in the legend: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_header_prefers_country_and_located_counts_over_zero_unlocated() {
+        let connections = [
+            connection_with_country(Some("US")),
+            connection_with_country(Some("DE")),
+        ];
+        let summary = geo_summary(&connections, MapMetric::Connections);
+        assert_eq!(
+            format_header_stats(&summary, 28).as_deref(),
+            Some(" 2 countries · 2 located ")
+        );
+        // When nothing fits for countries and unlocated is zero, omit the stale "0 unlocated".
+        assert_eq!(format_header_stats(&summary, 15), None);
+    }
+
+    #[test]
+    fn selection_detail_strip_zoom_and_overview_drilldown() {
+        let mut de = connection_with_country(Some("DE"));
+        de.process_name = Some("firefox".into());
+        de.bytes_received = 4096;
+        if let Some(info) = de.geoip_info.as_mut() {
+            info.country_name = Some("Germany".into());
+            info.city = Some("Frankfurt".into());
+            info.asn = Some(24940);
+            info.as_org = Some("HETZNER".into());
+        }
+        let connections = [de, connection_with_country(Some("US"))];
+        let mut state = UiState {
+            has_geoip: true,
+            selected_tab: 5,
+            ..Default::default()
+        };
+        let (initial, regions) = render_with_connections(120, 32, &connections, &state);
+        // Wide sidebar shows country name next to ISO code.
+        assert!(initial.contains("DE Germany"), "{initial}");
+        // Click region registered for countries.
+        assert!(
+            (0..32u16).any(|y| (0..120u16).any(|x| matches!(
+                regions.hit_test(x, y),
+                Some(ClickAction::SelectMapCountry(code)) if code == "DE"
+            ))),
+            "expected clickable country row for DE"
+        );
+
+        let app = crate::test_support::test_app();
+        let mut ctx = crate::ui::test_support::empty_ctx(&app, &mut state, &regions);
+        // Select first country with 'j', toggle metric with 'm', zoom with 'z'.
+        MapTab.handle_key(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &mut ctx,
+        );
+        assert_eq!(
+            ctx.ui_state.map_selected_country.borrow().as_deref(),
+            Some("DE")
+        );
+        MapTab.handle_key(
+            KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+            &mut ctx,
+        );
+        assert_eq!(ctx.ui_state.map_metric, MapMetric::Bytes);
+        MapTab.handle_key(
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
+            &mut ctx,
+        );
+        assert_eq!(ctx.ui_state.map_region, MapRegion::Europe);
+
+        let (selected_out, _) = render_with_connections(120, 32, &connections, &state);
+        assert!(selected_out.contains("Europe"), "{selected_out}");
+        assert!(
+            selected_out.contains("Traffic by Country"),
+            "{selected_out}"
+        );
+        assert!(selected_out.contains(MARKER_SELECTED), "{selected_out}");
+        assert!(selected_out.contains("Frankfurt"), "{selected_out}");
+        assert!(selected_out.contains("firefox (1)"), "{selected_out}");
+
+        // Press Enter to filter Overview by the selected country.
+        let mut ctx = crate::ui::test_support::empty_ctx(&app, &mut state, &regions);
+        let effects =
+            MapTab.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &mut ctx);
+        assert!(effects.is_some());
+        assert_eq!(ctx.ui_state.selected_tab, 0);
+        assert_eq!(ctx.ui_state.filter_query, "country:DE");
+    }
+
+    #[test]
+    fn empty_filtered_state_explains_active_filter() {
+        let state = UiState {
+            filter_query: "port:9999".into(),
+            show_historic: true,
+            ..Default::default()
+        };
+        let (out, _) = render_with_connections(100, 24, &[], &state);
+        assert!(out.contains("filtered"), "{out}");
+        assert!(out.contains("historic"), "{out}");
+        assert!(out.contains("No matching connections"), "{out}");
+    }
+
+    #[test]
     fn scrolls_by_row_and_clamps_after_resize_or_empty_filter() {
         let mut state = UiState::default();
         let summary = GeoSummary {
             countries: COUNTRY_CENTROIDS[..11]
                 .iter()
-                .map(|&(code, _, _)| CountryCount { code, count: 1 })
+                .map(|&(code, _, _)| CountryCount {
+                    code,
+                    name: None,
+                    count: 1,
+                    bytes: 0,
+                    rate_bps: 0.0,
+                })
+                .collect(),
+            points: COUNTRY_CENTROIDS[..11]
+                .iter()
+                .map(|&(code, lon, lat)| PlotPoint {
+                    code,
+                    lon,
+                    lat,
+                    count: 1,
+                    bytes: 0,
+                    rate_bps: 0.0,
+                })
                 .collect(),
             unlocated: 0,
         };
@@ -813,7 +1697,7 @@ mod tests {
         assert!(wide.contains("AD"));
         assert!(!state.map_legend_scroll.can_scroll());
         render(80, 21, &summary, &state);
-        render(80, 21, &geo_summary(&[]), &state);
+        render(80, 21, &geo_summary(&[], MapMetric::Connections), &state);
         assert!(!state.map_legend_scroll.can_scroll());
         for (width, height) in [(1, 1), (4, 8), (24, 9), (180, 9)] {
             render(width, height, &summary, &state);

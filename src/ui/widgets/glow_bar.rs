@@ -72,7 +72,7 @@ impl BarAnimations {
         self.active.get()
     }
 
-    pub(in crate::ui) fn fraction(&self, key: String, target: f64, width: usize) -> f64 {
+    fn fraction(&self, key: String, target: f64, width: usize) -> f64 {
         let target = if target.is_finite() {
             target.clamp(0.0, 1.0)
         } else {

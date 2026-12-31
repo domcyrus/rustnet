@@ -89,7 +89,8 @@ impl HelpContext {
             ],
             Self::Map => &[
                 "Map plots the remote endpoints of captured traffic on a world map using GeoIP.",
-                "Each dot is a country; brighter dots and the ranked list show where connections concentrate.",
+                "Dots mark country centers (or city locations with a City DB); ○ marks cells shared by multiple countries.",
+                "Select a country to inspect its processes, cities, and ASN, or press Enter / o to filter Overview to it.",
             ],
             Self::HostSockets => &[
                 "Host shows the operating system's sockets, even without captured packets.",
@@ -562,8 +563,27 @@ const DNS_CONCEPTS: &[HelpRow] = &[
 ];
 
 const MAP_KEYS: &[HelpRow] = &[
-    ("↑/k, ↓/j", "Scroll the country ranking"),
-    ("Page Up/Down", "Scroll one page (also Ctrl+B/F)"),
+    (
+        "↑/k, ↓/j",
+        "Select previous or next country (←/→ also step)",
+    ),
+    ("g, G", "Jump to first or last country (also Home/End)"),
+    (
+        "Page Up/Down",
+        "Scroll one page (also Ctrl+B/F or mouse wheel)",
+    ),
+    (
+        "Enter, o",
+        "Filter Overview to the selected country (or double-click)",
+    ),
+    (
+        "m",
+        "Cycle metric: connections, traffic bytes, or live rate",
+    ),
+    (
+        "z",
+        "Cycle region zoom: World, Europe, Americas, Asia-Pacific",
+    ),
     ("Esc", "Back to Overview"),
 ];
 

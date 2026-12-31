@@ -314,9 +314,28 @@ fn view_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
         // Map
         5 => {
             let mut hints = Vec::new();
-            // Extra Private hides the legend: no scroll hint for it.
-            if !ui_state.privacy.extra() && ui_state.map_legend_scroll.can_scroll() {
-                hints.push(Hint::action("j/k", "scroll"));
+            // Extra Private hides the map, legend, and all interactive controls.
+            if !ui_state.privacy.extra() {
+                let has_countries = !ui_state.map_visible_countries.borrow().is_empty();
+                let has_selected = ui_state
+                    .map_selected_country
+                    .borrow()
+                    .as_deref()
+                    .is_some_and(|code| {
+                        ui_state
+                            .map_visible_countries
+                            .borrow()
+                            .iter()
+                            .any(|c| c == code)
+                    });
+                if has_countries || ui_state.map_legend_scroll.can_scroll() {
+                    hints.push(Hint::action("j/k", "select"));
+                }
+                if has_selected {
+                    hints.push(Hint::action("enter", "overview"));
+                }
+                hints.push(Hint::action("m", ui_state.map_metric.label()));
+                hints.push(Hint::action("z", ui_state.map_region.label()));
             }
             hints.push(Hint::action("esc", "back"));
             hints

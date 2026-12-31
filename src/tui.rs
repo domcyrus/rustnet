@@ -237,6 +237,14 @@ where
                                         ui_state.open_activity_details();
                                     }
                                 }
+                                ui::ClickAction::SelectMapCountry(code) => {
+                                    *ui_state.map_selected_country.borrow_mut() =
+                                        Some(code.clone());
+                                    if is_double_click {
+                                        ui_state.open_country_in_overview(&code);
+                                        needs_data_refresh = true;
+                                    }
+                                }
                                 ui::ClickAction::SwitchTab(tab_idx) => {
                                     ui_state.jump_to_tab(tab_idx);
                                 }
