@@ -415,7 +415,7 @@ impl std::fmt::Display for ApplicationProtocol {
             ApplicationProtocol::Ftp(info) => match info.message_type {
                 FtpMessageType::Request => {
                     if let Some(cmd) = &info.command {
-                        if let Some(args) = &info.args {
+                        if let Some(args) = info.display_args() {
                             write!(f, "FTP {} {}", cmd, args)
                         } else {
                             write!(f, "FTP {}", cmd)
@@ -505,6 +505,8 @@ static_names! {
 pub struct FtpInfo {
     pub message_type: FtpMessageType,
     pub command: Option<String>,
+    /// Command arguments for non-credential commands. Always `None` for
+    /// `PASS` and `ACCT` when decoded by DPI.
     pub args: Option<String>,
     pub response_code: Option<u16>,
     pub response_message: Option<String>,
@@ -514,6 +516,32 @@ pub struct FtpInfo {
     /// `Windows_NT`, etc. Kept separate from `server_software` so the TUI
     /// can label them distinctly; they describe different things.
     pub system_type: Option<String>,
+}
+
+impl FtpInfo {
+    /// Whether an FTP command carries credentials whose arguments must not be
+    /// retained or displayed (RFC 959 §4.1.1).
+    pub fn is_credential_command(command: &str) -> bool {
+        command.eq_ignore_ascii_case("PASS") || command.eq_ignore_ascii_case("ACCT")
+    }
+
+    /// Whether this record's command carries credentials (`PASS` or `ACCT`).
+    pub fn has_credential_command(&self) -> bool {
+        self.command
+            .as_deref()
+            .is_some_and(Self::is_credential_command)
+    }
+
+    /// Command arguments safe to surface in UI, logs, and snapshots.
+    /// Always returns `None` for credential commands even if `args` was
+    /// populated manually.
+    pub fn display_args(&self) -> Option<&str> {
+        if self.has_credential_command() {
+            None
+        } else {
+            self.args.as_deref()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

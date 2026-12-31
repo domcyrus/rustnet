@@ -535,9 +535,7 @@ pub fn evaluate_extended_findings(
                     });
                 }
             }
-            ApplicationProtocol::Ftp(f)
-                if f.username.is_some() || f.command.as_deref() == Some("PASS") =>
-            {
+            ApplicationProtocol::Ftp(f) if f.username.is_some() || f.has_credential_command() => {
                 cleartext.record_connection(
                     FindingSeverity::Warning,
                     conn,

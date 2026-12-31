@@ -142,16 +142,21 @@ pub(super) fn analyze_ftp(payload: &[u8]) -> Option<FtpInfo> {
     // `String::from_utf8` always succeeds; the `?` stays as a defensive guard
     // against a future change that widens the accepted byte range.
     let command = String::from_utf8(upper).ok()?;
-    // Trim leading command + whitespace to expose the argument.
-    let args = std::str::from_utf8(line)
-        .ok()
-        .map(|s| s.trim())
-        .and_then(|s| {
-            s.split_once(char::is_whitespace)
-                .map(|(_, rest)| rest.trim())
-        })
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+    // Trim leading command + whitespace to expose the argument, except for
+    // credential commands (PASS, ACCT) whose arguments must never be retained.
+    let args = if FtpInfo::is_credential_command(&command) {
+        None
+    } else {
+        std::str::from_utf8(line)
+            .ok()
+            .map(|s| s.trim())
+            .and_then(|s| {
+                s.split_once(char::is_whitespace)
+                    .map(|(_, rest)| rest.trim())
+            })
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+    };
     // RFC 959 §5.4: `USER` carries the login name, useful as a per-flow
     // identity hint (plaintext anyway; FTP-AUTH/TLS encrypts later).
     let username = if command == "USER" {
@@ -364,5 +369,28 @@ mod tests {
         let payload = b"EPSV\r\n";
         let info = analyze_ftp(payload).expect("should parse");
         assert_eq!(info.command.as_deref(), Some("EPSV"));
+    }
+
+    #[test]
+    fn discards_pass_and_acct_arguments() {
+        for (payload, expected_cmd, secret) in [
+            (b"PASS hunter2\r\n".as_slice(), "PASS", "hunter2"),
+            (b"pass mixedSecret!\r\n".as_slice(), "PASS", "mixedSecret!"),
+            (
+                b"ACCT billing-secret\r\n".as_slice(),
+                "ACCT",
+                "billing-secret",
+            ),
+            (b"acct other-secret\r\n".as_slice(), "ACCT", "other-secret"),
+        ] {
+            let info = analyze_ftp(payload).expect("should parse");
+            assert!(matches!(info.message_type, FtpMessageType::Request));
+            assert_eq!(info.command.as_deref(), Some(expected_cmd));
+            assert!(info.args.is_none(), "{expected_cmd} must discard arguments");
+            assert!(!format!("{info:?}").contains(secret));
+            let label = crate::network::types::ApplicationProtocol::Ftp(info).to_string();
+            assert_eq!(label, format!("FTP {expected_cmd}"));
+            assert!(!label.contains(secret));
+        }
     }
 }
