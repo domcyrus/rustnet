@@ -3,7 +3,7 @@
 //! Every color the UI emits routes through this module. A [`ThemeSpec`]
 //! (per-token definitions, see `definitions`) resolves into a [`Theme`]
 //! (final `Color` per role plus precomputed gradient ramps, see `derive`)
-//! which is stored once at startup in the `ACTIVE` static. Helper fns read
+//! with a startup palette and optional per-frame preview. Helper fns read
 //! the active theme, so call sites stay theme-agnostic, and every style
 //! builder respects the `ui::NO_COLOR` flag.
 
@@ -53,7 +53,13 @@ macro_rules! ramp_accessors {
 /// set a theme, so they keep rendering the muted default).
 static ACTIVE: OnceLock<Theme> = OnceLock::new();
 
+mod preview;
+pub(super) use preview::Picker;
+
 fn active() -> &'static Theme {
+    if let Some(palette) = preview::current() {
+        return palette;
+    }
     ACTIVE.get_or_init(|| Theme::resolve(&ThemeSpec::builtin(ThemePreset::Muted), false))
 }
 

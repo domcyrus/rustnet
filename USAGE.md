@@ -383,6 +383,8 @@ Reverse DNS lookups are **enabled by default**: IP addresses are resolved to hos
 
 #### `--theme <PRESET>`
 
+**Unreleased** — Press F2 to preview a palette on the live screen. Use ← / → or F2 to cycle presets. Enter keeps the choice for this session and Esc cancels. Choose `startup` to restore the original theme including custom overrides. Presets use their built-in colors. This leaves your config file unchanged and respects `NO_COLOR`.
+
 Select the color theme preset:
 
 - **`muted`** (default): A restrained palette with one cyan accent. Addresses
