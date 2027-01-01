@@ -24,6 +24,7 @@ expression: output
     │   c               Copy the selected remote address                                       │    
     │   p               Toggle service names and port numbers                                  │    
     │   d               Toggle hostnames and IP addresses                                      │    
+    │   F4              Toggle private connection view for sharing the TUI                     │    
     │   s, S            Change sort column or direction                                        │    
     │   a               Toggle process grouping                                                │    
     │   Space           Expand or collapse the selected group                                  │    
@@ -36,5 +37,4 @@ expression: output
     │   Window & Scope  Outbound SYNs over fixed 5m (ignores Host window/filters; excludes     │    
     │ inbound/midstream)                                                                       │    
     │   Outcomes        Established (SYN-ACK + ACK), Reset (peer RST+ACK), No handshake        │    
-    │ (10s, not proof of loss), Superseded                                                     │    
     ╰──────────────────────────────────────────────────────────────────────────────────────────╯

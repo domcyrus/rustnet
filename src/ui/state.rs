@@ -644,6 +644,7 @@ const TAB_HISTORY_LEN: usize = 16;
 pub struct UiState {
     /// Interface and link-layer fields actually visible in the current header.
     pub capture_header_visibility: Cell<(bool, bool)>,
+    pub(crate) private_view: super::private::PrivateView,
     pub selected_tab: usize,
     pub privacy: super::PrivacyMode,
     pub selected_connection_key: Option<String>,
@@ -767,6 +768,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             capture_header_visibility: Cell::new((false, false)),
+            private_view: Default::default(),
             selected_tab: 0,
             privacy: super::PrivacyMode::Normal,
             selected_connection_key: None,
