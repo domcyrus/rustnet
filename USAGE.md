@@ -747,6 +747,8 @@ Both the "Connection Information" and "Traffic Statistics" panels support click-
 
 ## Filtering
 
+**Unreleased** — At the end of a filter, press Tab to accept the dim suggestion. Type `pro` then Tab for `process:`, or `sni:ex` to complete an observed hostname. Values come from the first 256 matching rows. Keep typing to narrow the suggestion. Regexes and edits in the middle of a query stay manual.
+
 Press `/` to enter filter mode. Type to filter connections in real-time, navigate with arrow keys while typing.
 
 ### Basic Search

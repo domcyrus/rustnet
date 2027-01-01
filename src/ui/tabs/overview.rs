@@ -274,6 +274,16 @@ impl Component for OverviewTab {
 /// `ui_state.filter_mode` is true.
 fn handle_filter_mode_key(key: KeyEvent, ctx: &mut HandlerContext<'_>) -> Option<Vec<Effect>> {
     match key.code {
+        KeyCode::Tab if key.modifiers == KeyModifiers::NONE => {
+            if let Some(suffix) =
+                crate::ui::widgets::filter_input::completion(ctx.ui_state, ctx.connections)
+            {
+                ctx.ui_state.filter_query.push_str(&suffix);
+                ctx.ui_state.filter_cursor_position = ctx.ui_state.filter_query.len();
+                return Some(vec![Effect::RefreshData]);
+            }
+            Some(Vec::new())
+        }
         KeyCode::Enter => {
             debug!(
                 "Exiting filter mode. Filter: '{}'",
