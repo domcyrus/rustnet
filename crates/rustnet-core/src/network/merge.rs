@@ -913,9 +913,15 @@ fn merge_quic_info(old_info: &mut QuicInfo, new_info: &QuicInfo) {
 
     old_info.packet_type = new_info.packet_type;
 
-    if old_info.connection_id.is_empty() && !new_info.connection_id.is_empty() {
-        old_info.connection_id = new_info.connection_id.clone();
-        old_info.connection_id_hex = new_info.connection_id_hex.clone();
+    if old_info.connection_id_hex.is_none() && new_info.connection_id_hex.is_some() {
+        old_info
+            .connection_id_hex
+            .clone_from(&new_info.connection_id_hex);
+        if !new_info.connection_id.is_empty() {
+            old_info.connection_id.clone_from(&new_info.connection_id);
+        }
+    } else if old_info.connection_id.is_empty() && !new_info.connection_id.is_empty() {
+        old_info.connection_id.clone_from(&new_info.connection_id);
     }
 
     set_if_absent(&mut old_info.version_string, &new_info.version_string);
@@ -1415,6 +1421,40 @@ mod tests {
                 .next()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn quic_merge_adopts_tracking_id_when_connection_id_already_present() {
+        // An earlier non-tracking packet (e.g. Retry, Handshake, or non-CRYPTO
+        // Initial) already populated `connection_id` while leaving
+        // `connection_id_hex` unset.
+        let mut old = QuicInfo::new(1);
+        old.connection_id = vec![0xaa, 0xbb, 0xcc, 0xdd];
+        old.connection_id_hex = None;
+
+        let mut client_initial = QuicInfo::new(1);
+        client_initial.connection_id = vec![0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08];
+        client_initial.connection_id_hex = Some("83:94:c8:f0:3e:51:57:08".to_string());
+        client_initial.has_crypto_frame = true;
+
+        merge_quic_info(&mut old, &client_initial);
+        assert_eq!(
+            old.connection_id_hex.as_deref(),
+            Some("83:94:c8:f0:3e:51:57:08")
+        );
+        assert_eq!(old.connection_id, client_initial.connection_id);
+
+        // Once set, a later packet carrying a different tracking ID must not
+        // overwrite the original connection tracking ID.
+        let mut later = QuicInfo::new(1);
+        later.connection_id = vec![0x01, 0x02, 0x03, 0x04];
+        later.connection_id_hex = Some("01:02:03:04".to_string());
+        merge_quic_info(&mut old, &later);
+        assert_eq!(
+            old.connection_id_hex.as_deref(),
+            Some("83:94:c8:f0:3e:51:57:08")
+        );
+        assert_eq!(old.connection_id, client_initial.connection_id);
     }
 
     fn create_test_connection() -> Connection {
