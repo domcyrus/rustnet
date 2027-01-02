@@ -850,6 +850,10 @@ pub struct UiState {
     pub(crate) map_visible_countries: RefCell<Vec<String>>,
     /// Number of ranking columns rendered on the most recent Map frame.
     pub(crate) map_legend_columns: Cell<usize>,
+    /// Visual row of the selected country on the last Map frame (for live-reorder following).
+    pub(crate) map_selected_row: Cell<Option<usize>>,
+    /// True after manual mouse-wheel scrolling on Map so selection following does not snap back.
+    pub(crate) map_user_scrolled: Cell<bool>,
     pub(crate) map_terrain: RefCell<super::tabs::map::Terrain>,
     /// Whether the last Graph frame showed only the selected section.
     pub graph_compact: Cell<bool>,
@@ -944,6 +948,8 @@ impl Default for UiState {
             map_selected_country: RefCell::default(),
             map_visible_countries: RefCell::default(),
             map_legend_columns: Cell::new(1),
+            map_selected_row: Cell::new(None),
+            map_user_scrolled: Cell::new(false),
             map_terrain: RefCell::default(),
             graph_compact: Cell::new(false),
             graph_animation_visible: Cell::new(false),
@@ -1240,9 +1246,23 @@ impl UiState {
         self.show_tab(target);
     }
 
-    /// Jump to Overview filtered to a single ISO country code (e.g. from Map).
+    /// Jump to Overview filtered to a single ISO country code (e.g. from Map),
+    /// preserving any existing non-country filter terms.
     pub fn open_country_in_overview(&mut self, code: &str) {
-        self.filter_query = format!("country:{code}");
+        let country_term = format!("country:{code}");
+        let mut terms: Vec<&str> = self
+            .filter_query
+            .split_whitespace()
+            .filter(|part| {
+                !part.split_once(':').is_some_and(|(kw, _)| {
+                    kw.eq_ignore_ascii_case("country")
+                        || kw.eq_ignore_ascii_case("loc")
+                        || kw.eq_ignore_ascii_case("location")
+                })
+            })
+            .collect();
+        terms.push(&country_term);
+        self.filter_query = terms.join(" ");
         self.filter_cursor_position = self.filter_query.len();
         self.filter_mode = false;
         self.overview_section = OverviewSection::Connections;

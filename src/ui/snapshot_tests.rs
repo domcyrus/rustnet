@@ -6767,3 +6767,39 @@ fn sixth_tab_digit_jumps_to_map() {
     assert!(handled.is_none());
     assert_eq!(ctx.ui_state.selected_tab, 0);
 }
+
+#[test]
+fn map_sidebar_detail_shows_metadata_at_120x32() {
+    let app = test_app();
+    let mut state = UiState {
+        has_geoip: true,
+        ..Default::default()
+    };
+    state.jump_to_tab(5);
+    *state.map_selected_country.borrow_mut() = Some("DE".to_string());
+
+    let mut de = local_tcp(51001, "firefox");
+    de.bytes_received = 4096;
+    de.geoip_info = Some(GeoIpInfo {
+        country_code: Some("DE".to_string()),
+        country_name: Some("Germany".to_string()),
+        city: Some("Frankfurt".to_string()),
+        asn: Some(24940),
+        as_org: Some("HETZNER".to_string()),
+        ..Default::default()
+    });
+    let mut us = local_tcp(51002, "curl");
+    us.geoip_info = Some(GeoIpInfo {
+        country_code: Some("US".to_string()),
+        country_name: Some("United States".to_string()),
+        ..Default::default()
+    });
+    let connections = [de, us];
+
+    // Full app render at 120x32 puts the ranking in a 29-column sidebar.
+    let out = render_app(&app, &mut state, &connections, None, 120, 32);
+    assert!(out.contains("DE Germany"), "{out}");
+    assert!(out.contains("Frankfurt"), "{out}");
+    assert!(out.contains("firefox (1)"), "{out}");
+    assert!(out.contains("AS24940"), "{out}");
+}
