@@ -678,6 +678,7 @@ pub struct UiState {
     /// Whether a GeoIP country database is available (enables the Location
     /// sort column and the Map tab)
     pub has_geoip: bool,
+    pub uses_dbip: bool,
     /// Last mouse click position and time, for double-click detection
     pub last_click: Option<(u16, u16, std::time::Instant)>,
     /// Whether to show historic (closed) connections
@@ -788,6 +789,7 @@ impl Default for UiState {
             expanded_groups: HashSet::new(),
             selected_group: None,
             has_geoip: false,
+            uses_dbip: false,
             last_click: None,
             show_historic: false,
             overview_section: OverviewSection::default(),

@@ -657,6 +657,9 @@ fn help_lines(context: HelpContext, ui_state: &UiState) -> Vec<Line<'static>> {
         .map(|&text| Line::from(Span::styled(text, theme::key_hint_label())))
         .collect::<Vec<_>>();
 
+    if ui_state.uses_dbip {
+        lines.push(Line::from(crate::network::geoip::DBIP_CREDIT));
+    }
     if ui_state.section_navigation {
         let hint = if context == HelpContext::Details {
             (
