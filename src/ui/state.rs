@@ -213,6 +213,114 @@ impl DnsSort {
     }
 }
 
+/// Metric driving Map tab country ranking and marker intensity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapMetric {
+    #[default]
+    Connections,
+    Bytes,
+    Rate,
+}
+
+impl MapMetric {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Connections => Self::Bytes,
+            Self::Bytes => Self::Rate,
+            Self::Rate => Self::Connections,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connections => "connections",
+            Self::Bytes => "bytes",
+            Self::Rate => "rate",
+        }
+    }
+
+    pub fn legend_title(self) -> &'static str {
+        match self {
+            Self::Connections => "Connections by Country",
+            Self::Bytes => "Traffic by Country",
+            Self::Rate => "Live Rate by Country",
+        }
+    }
+
+    pub fn short_legend_title(self) -> &'static str {
+        match self {
+            Self::Connections => "Connections",
+            Self::Bytes => "Traffic",
+            Self::Rate => "Rate",
+        }
+    }
+}
+
+/// Geographic viewport preset for the Map tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapRegion {
+    #[default]
+    World,
+    Europe,
+    Americas,
+    AsiaPacific,
+}
+
+impl MapRegion {
+    pub fn next(self) -> Self {
+        match self {
+            Self::World => Self::Europe,
+            Self::Europe => Self::Americas,
+            Self::Americas => Self::AsiaPacific,
+            Self::AsiaPacific => Self::World,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::World => "World",
+            Self::Europe => "Europe",
+            Self::Americas => "Americas",
+            Self::AsiaPacific => "Asia-Pacific",
+        }
+    }
+
+    pub fn x_bounds(self) -> [f64; 2] {
+        match self {
+            Self::World => [-180.0, 180.0],
+            Self::Europe => [-25.0, 55.0],
+            Self::Americas => [-140.0, -30.0],
+            Self::AsiaPacific => [60.0, 180.0],
+        }
+    }
+
+    pub fn y_bounds(self) -> [f64; 2] {
+        match self {
+            Self::World => [-90.0, 90.0],
+            Self::Europe => [32.0, 72.0],
+            Self::Americas => [-56.0, 72.0],
+            Self::AsiaPacific => [-48.0, 62.0],
+        }
+    }
+
+    /// Approximate terminal columns per row for balanced proportions
+    /// (assuming a terminal cell is roughly twice as tall as it is wide).
+    pub fn ideal_cols_per_row(self) -> f64 {
+        match self {
+            Self::World => 4.0,
+            Self::Europe => 2.5,
+            Self::Americas => 1.75,
+            Self::AsiaPacific => 2.2,
+        }
+    }
+
+    pub fn contains(self, lon: f64, lat: f64) -> bool {
+        let [x0, x1] = self.x_bounds();
+        let [y0, y1] = self.y_bounds();
+        (x0..=x1).contains(&lon) && (y0..=y1).contains(&lat)
+    }
+}
+
 /// Time window displayed by the Graph tab's scrolling traffic and
 /// lifecycle waves (`60s` full history or `30s` zoomed live view).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -586,6 +694,8 @@ pub enum ClickAction {
     OpenFinding(super::HealthFinding),
     /// Select a process from the rendered Activity snapshot.
     SelectActivityProcess(ProcessIdentity),
+    /// Select a country from the rendered Map ranking.
+    SelectMapCountry(String),
     /// Select a connection by index in the current sorted/filtered list
     SelectConnection(usize),
     /// Select a connection by its stable key. Used where an index would
@@ -730,6 +840,20 @@ pub struct UiState {
     pub graph_states_scroll: PaneScroll,
     /// Scroll state for the Map tab's country ranking.
     pub map_legend_scroll: PaneScroll,
+    /// Metric driving the Map tab's ranking and marker brightness.
+    pub map_metric: MapMetric,
+    /// Geographic viewport preset for the Map tab.
+    pub map_region: MapRegion,
+    /// Selected ISO country code on the Map tab, preserved across live reorderings.
+    pub map_selected_country: RefCell<Option<String>>,
+    /// Ordered ISO country codes from the most recent Map render.
+    pub(crate) map_visible_countries: RefCell<Vec<String>>,
+    /// Number of ranking columns rendered on the most recent Map frame.
+    pub(crate) map_legend_columns: Cell<usize>,
+    /// Visual row of the selected country on the last Map frame (for live-reorder following).
+    pub(crate) map_selected_row: Cell<Option<usize>>,
+    /// True after manual mouse-wheel scrolling on Map so selection following does not snap back.
+    pub(crate) map_user_scrolled: Cell<bool>,
     pub(crate) map_terrain: RefCell<super::tabs::map::Terrain>,
     /// Whether the last Graph frame showed only the selected section.
     pub graph_compact: Cell<bool>,
@@ -819,6 +943,13 @@ impl Default for UiState {
             rate_unit: RateUnit::default(),
             graph_states_scroll: PaneScroll::default(),
             map_legend_scroll: PaneScroll::default(),
+            map_metric: MapMetric::default(),
+            map_region: MapRegion::default(),
+            map_selected_country: RefCell::default(),
+            map_visible_countries: RefCell::default(),
+            map_legend_columns: Cell::new(1),
+            map_selected_row: Cell::new(None),
+            map_user_scrolled: Cell::new(false),
             map_terrain: RefCell::default(),
             graph_compact: Cell::new(false),
             graph_animation_visible: Cell::new(false),
@@ -1113,6 +1244,33 @@ impl UiState {
         }
         self.record_tab_change(target);
         self.show_tab(target);
+    }
+
+    /// Jump to Overview filtered to a single ISO country code (e.g. from Map),
+    /// preserving any existing non-country filter terms.
+    pub fn open_country_in_overview(&mut self, code: &str) {
+        let country_term = format!("country:{code}");
+        let mut terms: Vec<&str> = self
+            .filter_query
+            .split_whitespace()
+            .filter(|part| {
+                !part.split_once(':').is_some_and(|(kw, _)| {
+                    kw.eq_ignore_ascii_case("country")
+                        || kw.eq_ignore_ascii_case("loc")
+                        || kw.eq_ignore_ascii_case("location")
+                })
+            })
+            .collect();
+        terms.push(&country_term);
+        self.filter_query = terms.join(" ");
+        self.filter_cursor_position = self.filter_query.len();
+        self.filter_mode = false;
+        self.overview_section = OverviewSection::Connections;
+        self.jump_to_tab(0);
+        self.scroll_offset = 0;
+        self.grouped_scroll_offset = 0;
+        self.selected_group = None;
+        self.set_connection_key(None);
     }
 
     /// Remember the current tab for `go_back` before switching to `target`.

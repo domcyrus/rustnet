@@ -1,5 +1,5 @@
 //! Vim/fzf-style connection filter: parses `port:`, `src:`, `dst:`,
-//! `sni:`, `process:`, `state:`, `proto:`, `container:`, `runtime:`,
+//! `sni:`, `process:`, `state:`, `proto:`, `country:`, `container:`, `runtime:`,
 //! (and `pod:`, `ns:` when the `kubernetes` feature is enabled) keyword
 //! expressions (with
 //! optional `(?i)…` regex literals via `regex-lite`) and matches them
@@ -56,6 +56,8 @@ enum FilterCriteria {
     Application(FilterValue),
     /// Match connection state (e.g., ESTABLISHED, SYN_RECV)
     State(FilterValue),
+    /// Match GeoIP country code or country name
+    Country(FilterValue),
     /// Match Kubernetes pod name or UID
     #[cfg(feature = "kubernetes")]
     Pod(FilterValue),
@@ -134,6 +136,29 @@ fn any_text_matches<'a>(
     fields.into_iter().flatten().any(|s| match_text(s, fv))
 }
 
+/// Match GeoIP country code or country name.
+///
+/// Two-letter ASCII literals (like `country:US`) match `country_code`
+/// strictly so `US` does not accidentally match "Australia" or "Russia".
+/// Longer literals and regexes match either `country_code` or `country_name`.
+fn matches_country(connection: &Connection, fv: &FilterValue) -> bool {
+    let Some(geoip) = connection.geoip_info.as_ref() else {
+        return false;
+    };
+    match fv {
+        FilterValue::Literal(s) if s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            geoip
+                .country_code
+                .as_deref()
+                .is_some_and(|code| code.eq_ignore_ascii_case(s))
+        }
+        _ => any_text_matches(
+            fv,
+            [geoip.country_code.as_deref(), geoip.country_name.as_deref()],
+        ),
+    }
+}
+
 impl ConnectionFilter {
     pub fn parse(query: &str) -> Self {
         let mut criteria = Vec::new();
@@ -180,6 +205,9 @@ impl ConnectionFilter {
                     }
                     "state" => {
                         criteria.push(FilterCriteria::State(parse_filter_value(value)));
+                    }
+                    "country" | "loc" | "location" => {
+                        criteria.push(FilterCriteria::Country(parse_filter_value(value)));
                     }
                     #[cfg(feature = "kubernetes")]
                     "pod" => {
@@ -243,6 +271,7 @@ impl ConnectionFilter {
             FilterCriteria::Sni(fv) => self.matches_sni(connection, fv),
             FilterCriteria::Application(fv) => self.matches_application(connection, fv),
             FilterCriteria::State(fv) => match_text(&connection.state(), fv),
+            FilterCriteria::Country(fv) => matches_country(connection, fv),
             #[cfg(feature = "kubernetes")]
             FilterCriteria::Pod(fv) => connection.k8s_info.as_ref().is_some_and(|k| {
                 k.pod_name.as_deref().is_some_and(|n| match_text(n, fv))
@@ -768,5 +797,36 @@ mod tests {
         ] {
             assert!(!ConnectionFilter::parse(query).matches(&conn), "{query}");
         }
+    }
+
+    #[test]
+    fn country_filters_match_iso_codes_names_and_regexes() {
+        use crate::network::geoip::GeoIpInfo;
+
+        let mut us = conn(Protocol::Tcp, "10.0.0.2:50000", "8.8.8.8:443");
+        us.geoip_info = Some(GeoIpInfo {
+            country_code: Some("US".into()),
+            country_name: Some("United States".into()),
+            ..Default::default()
+        });
+        let mut au = conn(Protocol::Tcp, "10.0.0.2:50001", "1.1.1.1:443");
+        au.geoip_info = Some(GeoIpInfo {
+            country_code: Some("AU".into()),
+            country_name: Some("Australia".into()),
+            ..Default::default()
+        });
+        let bare = conn(Protocol::Tcp, "10.0.0.2:50002", "192.168.1.1:443");
+
+        assert!(ConnectionFilter::parse("country:US").matches(&us));
+        assert!(ConnectionFilter::parse("country:us").matches(&us));
+        assert!(ConnectionFilter::parse("loc:US").matches(&us));
+        assert!(ConnectionFilter::parse("location:united").matches(&us));
+        assert!(ConnectionFilter::parse("country:/^(US|AU)$/").matches(&us));
+        assert!(ConnectionFilter::parse("country:/^(US|AU)$/").matches(&au));
+
+        // Exact ISO matching prevents "US" from matching "Australia".
+        assert!(!ConnectionFilter::parse("country:US").matches(&au));
+        assert!(ConnectionFilter::parse("country:australia").matches(&au));
+        assert!(!ConnectionFilter::parse("country:US").matches(&bare));
     }
 }

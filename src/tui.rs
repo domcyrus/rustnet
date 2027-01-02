@@ -215,12 +215,12 @@ where
                         ui_state.clear_confirmation = false;
 
                         // Detect double-click (two clicks within 400ms at the same row)
-                        let is_double_click =
-                            if let Some((_, prev_row, prev_time)) = ui_state.last_click {
-                                prev_row == mouse.row && prev_time.elapsed().as_millis() < 400
-                            } else {
-                                false
-                            };
+                        let prev_click = ui_state.last_click;
+                        let is_double_click = if let Some((_, prev_row, prev_time)) = prev_click {
+                            prev_row == mouse.row && prev_time.elapsed().as_millis() < 400
+                        } else {
+                            false
+                        };
                         ui_state.last_click = Some((mouse.column, mouse.row, Instant::now()));
 
                         if let Some(action) = click_regions.hit_test(mouse.column, mouse.row) {
@@ -235,6 +235,31 @@ where
                                     ui_state.activity_list().borrow_mut().selected = Some(identity);
                                     if is_double_click {
                                         ui_state.open_activity_details();
+                                    }
+                                }
+                                ui::ClickAction::SelectMapCountry(code) => {
+                                    let same_country_double_click = prev_click.is_some_and(
+                                        |(prev_col, prev_row, prev_time)| {
+                                            prev_row == mouse.row
+                                                && prev_time.elapsed().as_millis() < 400
+                                                && matches!(
+                                                    click_regions.hit_test(prev_col, prev_row),
+                                                    Some(ui::ClickAction::SelectMapCountry(prev))
+                                                        if prev == &code
+                                                )
+                                        },
+                                    );
+                                    let changed = ui_state.map_selected_country.borrow().as_deref()
+                                        != Some(code.as_str());
+                                    if changed {
+                                        ui_state.map_selected_row.set(None);
+                                    }
+                                    ui_state.map_user_scrolled.set(false);
+                                    *ui_state.map_selected_country.borrow_mut() =
+                                        Some(code.clone());
+                                    if same_country_double_click {
+                                        ui_state.open_country_in_overview(&code);
+                                        needs_data_refresh = true;
                                     }
                                 }
                                 ui::ClickAction::SwitchTab(tab_idx) => {

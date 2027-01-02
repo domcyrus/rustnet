@@ -122,6 +122,11 @@ pub fn clear_all_with_confirmation(ui_state: &mut UiState, app: &App) -> bool {
         ui_state.show_historic = false;
         ui_state.set_connection_key(None);
         ui_state.dns_questions_scroll.reset();
+        ui_state.map_legend_scroll.reset();
+        ui_state.map_selected_country.borrow_mut().take();
+        ui_state.map_selected_row.set(None);
+        ui_state.map_user_scrolled.set(false);
+        ui_state.map_visible_countries.borrow_mut().clear();
         ui_state.clipboard_message = Some(("All connections cleared".to_string(), Instant::now()));
         true
     } else {

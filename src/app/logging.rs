@@ -415,11 +415,8 @@ mod vlan_tests {
         conn.observed_vlan_ids = vec![0, 42, 100];
         conn.geoip_info = Some(GeoIpInfo {
             country_code: Some("DE".into()),
-            country_name: None,
-            city: None,
-            postal_code: None,
             asn: Some(64500),
-            as_org: None,
+            ..Default::default()
         });
         conn.container_info = Some(crate::network::types::ContainerInfo {
             runtime: crate::network::types::ContainerRuntime::Docker,
