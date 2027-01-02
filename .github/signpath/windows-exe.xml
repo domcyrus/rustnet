@@ -9,5 +9,8 @@
     <pe-file path="x86/rustnet.exe" product-name="RustNet" product-version="${version}" original-filename="rustnet.exe">
       <authenticode-sign />
     </pe-file>
+    <pe-file path="arm64/rustnet.exe" min-matches="0" product-name="RustNet" product-version="${version}" original-filename="rustnet.exe">
+      <authenticode-sign />
+    </pe-file>
   </zip-file>
 </artifact-configuration>

@@ -76,7 +76,7 @@ RustNet 追求小而快。并不是每个协议或功能都适合放在核心工
 
 1. 在 SignPath 的 RustNet 项目中关联受信任的构建系统 GitHub.com。创建 [`windows-exe`](.github/signpath/windows-exe.xml) 和 [`windows-msi`](.github/signpath/windows-msi.xml) 制品配置，并授予 CI 用户向 `test-signing` 策略提交签名请求的权限。
 2. 在 GitHub 的 **Settings > Secrets and variables > Actions** 中，将 CI 令牌保存为机密 `SIGNPATH_API_TOKEN`。设置仓库变量 `SIGNPATH_ORGANIZATION_ID`、`SIGNPATH_PROJECT_SLUG`、`SIGNPATH_TEST_SIGNING_POLICY_SLUG` 和 `SIGNPATH_TEST_CERT_THUMBPRINT`（测试证书的 SHA-1 指纹，40 位十六进制数，不含空格）。
-3. 在 **Actions > Test-sign Windows > Run workflow** 中选择待测试的分支。工作流先用自签名测试证书签署两个架构的可执行文件，生成 ZIP 和 MSI，再签署两个安装包。可在七天内下载两个 Windows ZIP 文件和 `build-windows-msi`。请勿分发测试制品。
+3. 在 **Actions > Test-sign Windows > Run workflow** 中选择待测试的分支。工作流先用自签名测试证书签署 x64、x86 和 ARM64 可执行文件，生成 ZIP 和 MSI，再签署两个安装包。可在七天内下载三个 Windows ZIP 文件和 `build-windows-msi`。请勿分发测试制品。
 
 正式发布时，需授予 CI 用户向 `release-signing` 提交请求的权限，并单独设置 `SIGNPATH_RELEASE_SIGNING_POLICY_SLUG` 和 `SIGNPATH_RELEASE_CERT_THUMBPRINT`。[发布工作流](RELEASE.md#5-create-and-push-git-tag)要求逐批手动批准签名。
 
