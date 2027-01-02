@@ -1024,7 +1024,10 @@ rustnet geoip status         # Show auto-discovered files, types and ages offlin
 Run the same update command again each month, then restart RustNet. Only
 `update` contacts DB-IP. It skips current files and tries the previous
 month if the new edition returns HTTP 404. Files are replaced individually
-after validation. Switching options leaves earlier downloads in place.
+after validation. Switching options keeps both files on disk. When DB-IP
+City is at least as new as DB-IP Country, RustNet uses City for both and
+releases the redundant Country database. A newer Country takes priority
+again for country lookups. `status` reports the selected files.
 
 Files are stored under `$XDG_DATA_HOME/rustnet/geoip` (default
 `~/.local/share/rustnet/geoip`) or `%LOCALAPPDATA%\rustnet\geoip` on Windows.

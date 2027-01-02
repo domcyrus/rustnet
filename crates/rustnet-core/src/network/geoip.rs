@@ -6,7 +6,7 @@
 use crate::network::bogon::{Scope, classify};
 use dashmap::DashMap;
 use log::{debug, info, warn};
-use maxminddb::{Reader, geoip2};
+use maxminddb::{Metadata, Reader, geoip2};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -111,10 +111,26 @@ pub struct GeoIpResolver {
 
 impl GeoIpResolver {
     /// Create a new GeoIP resolver with the given configuration
-    pub fn new(config: GeoIpConfig) -> Self {
-        let country_reader = Self::open_reader(config.country_db_path.as_ref(), "Country");
+    pub fn new(mut config: GeoIpConfig) -> Self {
+        let mut country_reader = Self::open_reader(config.country_db_path.as_ref(), "Country");
         let asn_reader = Self::open_reader(config.asn_db_path.as_ref(), "ASN");
         let city_reader = Self::open_reader(config.city_db_path.as_ref(), "City");
+
+        // Keep older files on disk. Only compare successfully opened DB-IP
+        // readers, never file timestamps or names. A newer Country can take
+        // precedence again on a later default update.
+        if let (Some(country), Some(city)) = (&country_reader, &city_reader)
+            && country
+                .metadata()
+                .database_type
+                .starts_with("DBIP-Country-Lite")
+            && city.metadata().database_type.starts_with("DBIP-City-Lite")
+            && city.metadata().build_epoch >= country.metadata().build_epoch
+            && city.metadata().build_time().is_ok()
+        {
+            country_reader = None;
+            config.country_db_path = None;
+        }
 
         Self {
             country_reader,
@@ -129,7 +145,7 @@ impl GeoIpResolver {
     ///
     /// Returns `None` when no path is configured or the database cannot be opened.
     fn open_reader(path: Option<&PathBuf>, label: &str) -> Option<Reader<Vec<u8>>> {
-        let path = path?;
+        let path = path.filter(|path| path.is_file())?;
         match Reader::open_readfile(path) {
             Ok(reader) => {
                 info!("Loaded GeoIP {} database from: {:?}", label, path);
@@ -214,12 +230,32 @@ impl GeoIpResolver {
         config
     }
 
+    /// Selected files after provider resolution. A missing metadata value
+    /// means the configured file could not be opened.
+    pub fn databases(&self) -> impl Iterator<Item = (&'static str, &Path, Option<&Metadata>)> {
+        [
+            (
+                "Country",
+                &self.config.country_db_path,
+                &self.country_reader,
+            ),
+            ("City", &self.config.city_db_path, &self.city_reader),
+            ("ASN", &self.config.asn_db_path, &self.asn_reader),
+        ]
+        .into_iter()
+        .filter_map(|(kind, path, reader)| {
+            Some((
+                kind,
+                path.as_deref()?,
+                reader.as_ref().map(Reader::metadata),
+            ))
+        })
+    }
+
     /// Use MMDB metadata for attribution even if the user renamed the file.
     pub fn uses_dbip(&self) -> bool {
-        [&self.country_reader, &self.asn_reader, &self.city_reader]
-            .into_iter()
-            .flatten()
-            .any(|reader| reader.metadata().database_type.starts_with("DBIP-"))
+        self.databases()
+            .any(|(_, _, meta)| meta.is_some_and(|m| m.database_type.starts_with("DBIP-")))
     }
 
     /// Per-user installation directory shared by discovery and the updater.
@@ -232,7 +268,7 @@ impl GeoIpResolver {
             .filter(|path| path.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
         base.filter(|path| path.is_absolute())
-            .map(|path| path.join("rustnet/geoip"))
+            .map(|path| path.join("rustnet").join("geoip"))
     }
 
     /// Check whether the runtime's MaxMind reader can open a database.

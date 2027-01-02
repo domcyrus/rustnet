@@ -36,6 +36,9 @@ crossbeam = "0.8"
 pcap = "2.4.0"
 rustc-hash = "2"
 clap = { version = "4.6", features = ["derive"] }
+caps = "0.5"
+flate2 = "1"
+maxminddb = "0.33"
 windows = "0.101"
 
 [package]
@@ -86,8 +89,8 @@ log.workspace = true
 pcap.workspace = true
 clap.workspace = true
 simplelog = "0.12"
-flate2 = "1"
-maxminddb = "0.33"
+flate2.workspace = true
+maxminddb.workspace = true
 tempfile = "3"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing"] }
 ratatui = { version = "0.30", features = ["all-widgets", "unstable-rendered-line-info"] }
@@ -95,10 +98,9 @@ serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 toml = "1.1"
 
-# libbpf-rs moved to the rustnet-host crate (process attribution);
 # The standalone updater clears capabilities even without Landlock.
 [target.'cfg(target_os = "linux")'.dependencies]
-caps = "0.5"
+caps.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
