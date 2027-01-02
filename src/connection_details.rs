@@ -617,7 +617,7 @@ pub(crate) fn visit_application_fields(conn: &Connection, emit: impl FnMut(Detai
                 details.app_rows([
                     ("Message Type", Some(info.message_type.to_string())),
                     ("Command", info.command.clone()),
-                    ("Arguments", info.args.clone()),
+                    ("Arguments", info.display_args().map(str::to_owned)),
                     ("Response", response),
                     ("Username", info.username.clone()),
                     ("Server Software", info.server_software.clone()),

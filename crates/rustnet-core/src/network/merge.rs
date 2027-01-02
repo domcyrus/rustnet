@@ -615,8 +615,14 @@ fn merge_dpi_info(conn: &mut Connection, dpi_result: &DpiResult, outgoing: bool)
         None => {
             // No existing DPI info, use the new one
             let mut application = dpi_result.application.clone();
-            if let ApplicationProtocol::Ssh(info) = &mut application {
-                orient_ssh_banners(info, connection_direction, local_port, remote_port);
+            match &mut application {
+                ApplicationProtocol::Ssh(info) => {
+                    orient_ssh_banners(info, connection_direction, local_port, remote_port);
+                }
+                ApplicationProtocol::Ftp(info) if info.has_credential_command() => {
+                    info.args = None;
+                }
+                _ => {}
             }
             conn.dpi_info = Some(DpiInfo { application });
 
@@ -1226,10 +1232,16 @@ fn merge_ftp_info(old_info: &mut FtpInfo, new_info: &FtpInfo) {
     set_if_absent(&mut old_info.server_software, &new_info.server_software);
     set_if_absent(&mut old_info.system_type, &new_info.system_type);
     old_info.message_type = new_info.message_type;
-    overwrite_if_present(&mut old_info.command, &new_info.command);
-    overwrite_if_present(&mut old_info.args, &new_info.args);
-    overwrite_if_present(&mut old_info.response_code, &new_info.response_code);
-    overwrite_if_present(&mut old_info.response_message, &new_info.response_message);
+    if let Some(command) = &new_info.command {
+        old_info.command = Some(command.clone());
+        old_info.args = new_info.display_args().map(str::to_owned);
+    } else if old_info.has_credential_command() {
+        old_info.args = None;
+    }
+    if let Some(code) = new_info.response_code {
+        old_info.response_code = Some(code);
+        old_info.response_message = new_info.response_message.clone();
+    }
 }
 
 /// Merge MQTT information
@@ -1933,6 +1945,85 @@ mod tests {
             Some(SnmpV3SecurityLevel::NoAuthNoPriv)
         );
         assert!(!flow.v3_discovery);
+    }
+
+    #[test]
+    fn test_merge_ftp_clears_stale_args_and_drops_credential_args() {
+        use crate::network::types::FtpMessageType;
+
+        let mut flow = FtpInfo {
+            message_type: FtpMessageType::Request,
+            command: Some("USER".into()),
+            args: Some("alice".into()),
+            response_code: None,
+            response_message: None,
+            username: Some("alice".into()),
+            server_software: None,
+            system_type: None,
+        };
+
+        // A response preserves the last request's command/args pair.
+        let reply_331 = FtpInfo {
+            message_type: FtpMessageType::Response,
+            command: None,
+            args: None,
+            response_code: Some(331),
+            response_message: Some("Password required".into()),
+            username: None,
+            server_software: None,
+            system_type: None,
+        };
+        merge_ftp_info(&mut flow, &reply_331);
+        assert_eq!(flow.command.as_deref(), Some("USER"));
+        assert_eq!(flow.args.as_deref(), Some("alice"));
+        assert_eq!(flow.response_code, Some(331));
+
+        // PASS (even if args was populated manually) must clear stale USER args
+        // and never retain the password.
+        let pass = FtpInfo {
+            message_type: FtpMessageType::Request,
+            command: Some("PASS".into()),
+            args: Some("sentinel-password".into()),
+            response_code: None,
+            response_message: None,
+            username: None,
+            server_software: None,
+            system_type: None,
+        };
+        merge_ftp_info(&mut flow, &pass);
+        assert_eq!(flow.command.as_deref(), Some("PASS"));
+        assert_eq!(flow.args, None);
+        assert_eq!(flow.username.as_deref(), Some("alice"));
+        assert!(!format!("{flow:?}").contains("sentinel-password"));
+
+        // A later argument-less command must not keep the previous command's args.
+        let retr = FtpInfo {
+            message_type: FtpMessageType::Request,
+            command: Some("RETR".into()),
+            args: Some("/pub/file.iso".into()),
+            response_code: None,
+            response_message: None,
+            username: None,
+            server_software: None,
+            system_type: None,
+        };
+        merge_ftp_info(&mut flow, &retr);
+        assert_eq!(flow.command.as_deref(), Some("RETR"));
+        assert_eq!(flow.args.as_deref(), Some("/pub/file.iso"));
+
+        let quit = FtpInfo {
+            message_type: FtpMessageType::Request,
+            command: Some("QUIT".into()),
+            args: None,
+            response_code: None,
+            response_message: None,
+            username: None,
+            server_software: None,
+            system_type: None,
+        };
+        merge_ftp_info(&mut flow, &quit);
+        assert_eq!(flow.command.as_deref(), Some("QUIT"));
+        assert_eq!(flow.args, None);
     }
 
     /// A follow-up query on the same socket must not erase the last response

@@ -1006,6 +1006,37 @@ mod tests {
     }
 
     #[test]
+    fn full_details_never_emit_ftp_credentials() {
+        use crate::network::types::{ApplicationProtocol, DpiInfo, FtpInfo, FtpMessageType};
+
+        for (command, secret) in [
+            ("PASS", "sentinel-ftp-password"),
+            ("pass", "sentinel-lower-pass"),
+            ("ACCT", "sentinel-ftp-account"),
+        ] {
+            let mut conn = app_with_connections().get_connections().pop().unwrap();
+            // Even manually populated metadata must stay out of protocol labels and Details.
+            conn.dpi_info = Some(DpiInfo {
+                application: ApplicationProtocol::Ftp(FtpInfo {
+                    message_type: FtpMessageType::Request,
+                    command: Some(command.into()),
+                    args: Some(secret.into()),
+                    response_code: None,
+                    response_message: None,
+                    username: Some("alice".into()),
+                    server_software: None,
+                    system_type: None,
+                }),
+            });
+            let label = conn.dpi_info.as_ref().unwrap().application.to_string();
+            assert_eq!(label, format!("FTP {command}"));
+            let json =
+                serde_json::to_string(&FullConnectionSnapshot::from_connection(&conn)).unwrap();
+            assert!(!json.contains(secret), "leaked {command} secret in {json}");
+        }
+    }
+
+    #[test]
     fn rich_connection_details_keep_observations_and_missing_measurements_distinct() {
         use crate::network::types::{
             ApplicationProtocol, DpiInfo, HttpsInfo, TlsInfo, TlsVersion, WindowSample,
