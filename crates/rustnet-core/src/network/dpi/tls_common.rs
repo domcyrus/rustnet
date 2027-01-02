@@ -297,6 +297,7 @@ fn parse_client_hello(data: &[u8], info: &mut TlsInfo, opts: TlsParseOptions) {
         && let Some(version) = version_from_bytes(data[0], data[1])
     {
         info.version = Some(version);
+        info.version_from_client = true;
     }
 
     let Some(mut offset) = skip_hello_prefix(data) else {
@@ -583,6 +584,7 @@ fn parse_extensions(
                     // ALPN (Application-Layer Protocol Negotiation)
                     if let Some(alpn) = parse_alpn_extension(ext_data, opts.emit_partial_alpn()) {
                         info.alpn = alpn;
+                        info.alpn_from_server = !is_client;
                     }
                 }
                 0x002b if is_client => {
