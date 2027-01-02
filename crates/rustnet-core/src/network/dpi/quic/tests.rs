@@ -260,3 +260,195 @@ fn test_coalesced_initials_with_split_crypto_yield_sni() {
         }
     }
 }
+
+fn encode_crypto_frame(offset: usize, data: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0x06];
+    frame.extend_from_slice(&(0x4000u16 | offset as u16).to_be_bytes());
+    frame.extend_from_slice(&(0x4000u16 | data.len() as u16).to_be_bytes());
+    frame.extend_from_slice(data);
+    frame
+}
+
+/// Decrypted Client Initial packets carrying partial CRYPTO frames (for example
+/// a large post-quantum ClientHello split across Initial packets) must still
+/// record `connection_id_hex` for tracking, both standalone and coalesced.
+#[test]
+fn test_split_client_initial_packets_preserve_tracking_id() {
+    let client_hello = from_hex(RFC9001_CLIENT_HELLO);
+    let sni_mid = client_hello
+        .windows(11)
+        .position(|bytes| bytes == b"example.com")
+        .unwrap()
+        + 4;
+    let dcid = from_hex("8394c8f03e515708");
+    let expected_hex = "83:94:c8:f0:3e:51:57:08";
+
+    for split in [60, sni_mid] {
+        let (part1, part2) = client_hello.split_at(split);
+        let first = protect_client_initial(&dcid, 0, &encode_crypto_frame(0, part1));
+        let second = protect_client_initial(&dcid, 1, &encode_crypto_frame(split, part2));
+
+        let info1 = parse_quic_packet(&first).expect("first split Initial should parse");
+        assert!(info1.has_crypto_frame);
+        assert_eq!(
+            info1.connection_id_hex.as_deref(),
+            Some(expected_hex),
+            "first split Client Initial (split={split}) must set connection_id_hex"
+        );
+
+        let info2 = parse_quic_packet(&second).expect("second split Initial should parse");
+        assert!(info2.has_crypto_frame);
+        assert_eq!(
+            info2.connection_id_hex.as_deref(),
+            Some(expected_hex),
+            "second split Client Initial (split={split}) must set connection_id_hex"
+        );
+
+        for datagram in [
+            [first.clone(), second.clone()].concat(),
+            [second, first].concat(),
+        ] {
+            let combined = parse_quic_packet(&datagram).expect("coalesced datagram should parse");
+            assert!(combined.has_crypto_frame);
+            assert_eq!(
+                combined.connection_id_hex.as_deref(),
+                Some(expected_hex),
+                "coalesced split Client Initials (split={split}) must preserve connection_id_hex"
+            );
+            let tls = combined
+                .tls_info
+                .expect("coalesced split Client Initials should yield TLS info");
+            assert_eq!(tls.sni.as_deref(), Some("example.com"));
+            assert_eq!(tls.alpn, vec!["alpn".to_string()]);
+            assert_eq!(tls.version, Some(TlsVersion::Tls13));
+        }
+    }
+}
+
+/// Coalesced Initial packets must preserve `has_crypto_frame`, `connection_id_hex`,
+/// and `connection_close` even when an earlier packet in the datagram already set
+/// `connection_id` without those fields.
+#[test]
+fn test_coalesced_initial_merges_crypto_flag_tracking_id_and_close() {
+    let client_hello = from_hex(RFC9001_CLIENT_HELLO);
+    let dcid = from_hex("8394c8f03e515708");
+    let expected_hex = "83:94:c8:f0:3e:51:57:08";
+
+    // Packet 1 has only PADDING (no CRYPTO frame, no connection_id_hex),
+    // followed by a Client Initial carrying the ClientHello.
+    let padding_pkt = protect_client_initial(&dcid, 0, &[0x00; 24]);
+    let crypto_pkt = protect_client_initial(&dcid, 1, &encode_crypto_frame(0, &client_hello));
+    let combined =
+        parse_quic_packet(&[padding_pkt, crypto_pkt].concat()).expect("coalesced datagram");
+    assert!(
+        combined.has_crypto_frame,
+        "coalesced merge must propagate has_crypto_frame"
+    );
+    assert_eq!(
+        combined.connection_id_hex.as_deref(),
+        Some(expected_hex),
+        "coalesced merge must adopt connection_id_hex even when connection_id is non-empty"
+    );
+    assert_eq!(
+        combined.tls_info.as_ref().and_then(|t| t.sni.as_deref()),
+        Some("example.com")
+    );
+
+    // Packet 1 has a partial CRYPTO fragment, followed by a CONNECTION_CLOSE
+    // transport error frame (0x1c, error_code=0x0a, trigger_frame=0x06, reason="").
+    let partial_crypto =
+        protect_client_initial(&dcid, 0, &encode_crypto_frame(0, &client_hello[..60]));
+    let mut close_frames = vec![0x1c, 0x0a, 0x06, 0x00];
+    close_frames.resize(24, 0x00); // pad so header protection sample is 16 bytes
+    let close_pkt = protect_client_initial(&dcid, 1, &close_frames);
+    let closed = parse_quic_packet(&[partial_crypto, close_pkt].concat()).expect("coalesced close");
+    assert!(closed.has_crypto_frame);
+    assert_eq!(closed.connection_id_hex.as_deref(), Some(expected_hex));
+    assert_eq!(closed.connection_state, QuicConnectionState::Closed);
+    let close_info = closed
+        .connection_close
+        .as_ref()
+        .expect("coalesced merge must preserve CONNECTION_CLOSE metadata");
+    assert_eq!(close_info.frame_type, 0x1c);
+    assert_eq!(close_info.error_code, 0x0a);
+    let reassembler = closed.crypto_reassembler.as_ref().unwrap();
+    assert!(reassembler.extraction_finished());
+    assert!(reassembler.get_fragments().next().is_none());
+}
+
+/// Split Client Initial packets arriving across separate UDP datagrams (including
+/// across a local port change) must coalesce via `quic_map` and reassemble TLS
+/// metadata into a single tracked connection.
+#[test]
+fn test_tracker_coalesces_split_client_initials_across_port_migration() {
+    use crate::network::parser::ParsedPacket;
+    use crate::network::tracker::ConnectionTracker;
+    use crate::network::types::ApplicationProtocol;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::time::{Duration, SystemTime};
+
+    let client_hello = from_hex(RFC9001_CLIENT_HELLO);
+    let sni_mid = client_hello
+        .windows(11)
+        .position(|bytes| bytes == b"example.com")
+        .unwrap()
+        + 4;
+    let (part1, part2) = client_hello.split_at(sni_mid);
+    let dcid = from_hex("8394c8f03e515708");
+
+    let first_quic = parse_quic_packet(&protect_client_initial(
+        &dcid,
+        0,
+        &encode_crypto_frame(0, part1),
+    ))
+    .expect("first split Initial");
+    let second_quic = parse_quic_packet(&protect_client_initial(
+        &dcid,
+        1,
+        &encode_crypto_frame(sni_mid, part2),
+    ))
+    .expect("second split Initial");
+
+    let remote = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443);
+    let mut pkt1 = ParsedPacket::test_udp(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)), 50_000),
+        remote,
+        ApplicationProtocol::Quic(Box::new(first_quic)),
+    );
+    pkt1.is_outgoing = true;
+    let mut pkt2 = ParsedPacket::test_udp(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)), 50_001),
+        remote,
+        ApplicationProtocol::Quic(Box::new(second_quic)),
+    );
+    pkt2.is_outgoing = true;
+
+    let tracker = ConnectionTracker::new();
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let out1 = tracker.ingest_at(&pkt1, t0);
+    let out2 = tracker.ingest_at(&pkt2, t0 + Duration::from_millis(5));
+
+    assert_eq!(
+        out1.key, out2.key,
+        "split Client Initials with the same DCID must coalesce onto one connection"
+    );
+    let conn = tracker
+        .connections()
+        .get(&out1.key)
+        .expect("tracked connection must exist");
+    let Some(ApplicationProtocol::Quic(quic)) = conn.dpi_info.as_ref().map(|d| &d.application)
+    else {
+        panic!("expected QUIC DPI info");
+    };
+    assert_eq!(
+        quic.connection_id_hex.as_deref(),
+        Some("83:94:c8:f0:3e:51:57:08")
+    );
+    let tls = quic
+        .tls_info
+        .as_ref()
+        .expect("reassembled split Client Initials should yield TLS info");
+    assert_eq!(tls.sni.as_deref(), Some("example.com"));
+    assert_eq!(tls.alpn, vec!["alpn".to_string()]);
+    assert_eq!(tls.version, Some(TlsVersion::Tls13));
+}

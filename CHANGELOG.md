@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Raise the minimum supported Rust version to 1.89.0, in preparation for the libbpf 1.8.0 update (#812).
 
 ### Fixed
+- Preserve QUIC Client Initial connection tracking IDs, `CRYPTO` presence, and `CONNECTION_CLOSE` metadata across split Initial handshakes, coalesced UDP datagrams, and flow merges.
 - Distinguish provisional TLS versions from negotiated versions in Health and Details.
 - Detect Redis authentication in pipelined RESP commands without storing credentials.
 - Check Linux effective `CAP_NET_RAW` capability during startup privilege preflight even when running as UID 0 (such as restricted containers), unifying the capability check with `--doctor`

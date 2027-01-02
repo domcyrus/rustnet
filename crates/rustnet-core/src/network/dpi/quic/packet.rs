@@ -119,16 +119,32 @@ fn merge_quic_packet_info(existing: Option<QuicInfo>, new: QuicInfo) -> QuicInfo
         None => new,
         Some(mut existing) => {
             // Prefer higher connection state
-            if new.connection_state.priority() > existing.connection_state.priority() {
+            let new_state_priority = new.connection_state.priority();
+            if new_state_priority > existing.connection_state.priority() {
                 existing.connection_state = new.connection_state;
             }
 
             // Merge TLS info - prefer complete SNI over partial
             merge_tls_info(&mut existing.tls_info, &new.tls_info);
 
-            if existing.connection_id.is_empty() && !new.connection_id.is_empty() {
-                existing.connection_id = new.connection_id;
+            if existing.connection_id_hex.is_none() && new.connection_id_hex.is_some() {
                 existing.connection_id_hex = new.connection_id_hex;
+                if !new.connection_id.is_empty() {
+                    existing.connection_id = new.connection_id;
+                }
+            } else if existing.connection_id.is_empty() && !new.connection_id.is_empty() {
+                existing.connection_id = new.connection_id;
+            }
+
+            if new.has_crypto_frame {
+                existing.has_crypto_frame = true;
+            }
+
+            if let Some(new_close) = new.connection_close
+                && (existing.connection_close.is_none()
+                    || new_state_priority >= existing.connection_state.priority())
+            {
+                existing.connection_close = Some(new_close);
             }
 
             if existing.version_string.is_none() && new.version_string.is_some() {
@@ -164,6 +180,15 @@ fn merge_quic_packet_info(existing: Option<QuicInfo>, new: QuicInfo) -> QuicInfo
                     merge_tls_info(&mut existing.tls_info, &extracted);
                 }
                 _ => {}
+            }
+
+            if matches!(
+                existing.connection_state,
+                QuicConnectionState::Draining | QuicConnectionState::Closed
+            ) && let Some(reassembler) = &mut existing.crypto_reassembler
+                && !reassembler.extraction_finished()
+            {
+                reassembler.finish_extraction(existing.tls_info.clone());
             }
 
             existing
@@ -422,12 +447,15 @@ fn extract_tls_from_long_header_packet(
                     process_crypto_frames_in_packet(&decrypted_payload, quic_info)
                 {
                     quic_info.tls_info = Some(tls_info);
+                }
+                if quic_info.has_crypto_frame {
                     // This is a Client Initial packet with crypto frames - mark it for connection tracking
-                    quic_info.connection_id_hex = Some(hex_encode(dcid, ":"));
+                    let dcid_hex = hex_encode(dcid, ":");
                     debug!(
                         "QUIC: Marking Client Initial packet with DCID {} for connection tracking",
-                        hex_encode(dcid, ":")
+                        dcid_hex
                     );
+                    quic_info.connection_id_hex = Some(dcid_hex);
                 }
             } else {
                 debug!(
