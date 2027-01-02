@@ -24,6 +24,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       tag: ${{ steps.check.outputs.tag }}
+      arm64: ${{ steps.check.outputs.arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,6 +37,12 @@ jobs:
         with:
           name: rustnet-windows-x86-msvc
           path: unsigned/x86
+      # A pattern, because a failed Arm64 build leaves no artifact and must not stop the release.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: rustnet-windows-arm64-msvc
+          merge-multiple: true
+          path: unsigned/arm64
 
       - name: Check signing policy, release tag and executable metadata
         id: check
@@ -51,7 +58,10 @@ jobs:
             if ($env:POLICY -cne 'release-signing') { throw 'Expected release-signing policy' }
           } elseif ($env:POLICY -cne 'test-signing') { throw 'Expected test-signing policy' }
           if ($env:PIN -notmatch '^[0-9A-F]{40}$') { throw 'Missing or invalid certificate pin' }
-          foreach ($arch in 'x64', 'x86') {
+          $arches = @('x64', 'x86')
+          $arm64 = Test-Path unsigned/arm64/rustnet.exe
+          if ($arm64) { $arches += 'arm64' } else { Write-Host '::warning::No Arm64 executable, continuing without it' }
+          foreach ($arch in $arches) {
             $info = (Get-Item "unsigned/$arch/rustnet.exe").VersionInfo
             if ($info.ProductName -cne 'RustNet' -or $info.ProductVersion -cne $version) {
               throw "Incorrect $arch product name or version"
@@ -59,8 +69,9 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
+          "arm64=$arm64" >> $env:GITHUB_OUTPUT
 
-      - name: Bundle both executables
+      - name: Bundle the executables
         id: bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -69,7 +80,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Sign both executables
+      - name: Sign the executables
         uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -84,10 +95,12 @@ jobs:
           wait-for-completion-timeout-in-seconds: 7200
           output-artifact-directory: signed
 
-      - name: Verify both executables
+      - name: Verify the executables
         shell: pwsh
         run: |
-          ./.github/signpath/verify.ps1 -Paths 'signed/x64/rustnet.exe','signed/x86/rustnet.exe' -Thumbprint $env:PIN -Production $${{ inputs.production }}
+          $paths = @('signed/x64/rustnet.exe', 'signed/x86/rustnet.exe')
+          if ('${{ steps.check.outputs.arm64 }}' -eq 'true') { $paths += 'signed/arm64/rustnet.exe' }
+          ./.github/signpath/verify.ps1 -Paths $paths -Thumbprint $env:PIN -Production $${{ inputs.production }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -202,6 +215,39 @@ jobs:
         with:
           name: installer-${{ matrix.arch }}
           path: Rustnet_Windows_${{ matrix.arch }}.msi
+          if-no-files-found: error
+          retention-days: 7
+
+  # There is no Arm64 MSI yet, only the ZIP.
+  package-windows-arm64:
+    runs-on: windows-latest
+    needs: sign-exe
+    if: needs.sign-exe.outputs.arm64 == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download verified executables
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-exe
+          path: signed
+
+      - name: Create signed binary ZIP
+        id: archive
+        uses: ./.github/actions/package-archive
+        with:
+          binary: signed/arm64/rustnet.exe
+          target: aarch64-pc-windows-msvc
+          version: ${{ needs.sign-exe.outputs.tag }}
+          format: zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: build-aarch64-pc-windows-msvc
+          path: ${{ steps.archive.outputs.asset }}
           if-no-files-found: error
           retention-days: 7
 

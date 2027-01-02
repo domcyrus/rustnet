@@ -154,6 +154,8 @@ jobs:
     name: build-${{ matrix.build }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # A failed Windows Arm64 build must not hold back the other platforms.
+    continue-on-error: ${{ matrix.build == 'windows-arm64-msvc' }}
     strategy:
       fail-fast: false
       matrix:
@@ -162,6 +164,7 @@ jobs:
           - macos-x64
           - windows-x64-msvc
           - windows-x86-msvc
+          - windows-arm64-msvc
         include:
           - cargo: cargo
           - build: macos-aarch64
@@ -177,6 +180,9 @@ jobs:
           - build: windows-x86-msvc
             os: windows-latest
             target: i686-pc-windows-msvc
+          - build: windows-arm64-msvc
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
 
     steps:
       - name: Checkout repository
@@ -194,6 +200,8 @@ jobs:
           key: ${{ matrix.build }}-${{ inputs.strip-symbols }}-${{ hashFiles('.github/actions/build-rustnet/**', '.github/actions/cache-cargo/**', '.github/workflows/build-platforms.yml', 'Cross.toml') }}
 
       - name: Build
+        # A job timeout counts as cancelled, which continue-on-error doesn't cover.
+        timeout-minutes: ${{ matrix.build == 'windows-arm64-msvc' && 45 || 60 }}
         uses: ./.github/actions/build-rustnet
         with:
           target: ${{ matrix.target }}

@@ -95,7 +95,7 @@ PR を作成すると、CI パイプラインで次のようなチェックが�
 
 1. SignPath の RustNet プロジェクトに信頼済みビルドシステム GitHub.com を関連付けます。[`windows-exe`](.github/signpath/windows-exe.xml) と [`windows-msi`](.github/signpath/windows-msi.xml) の成果物構成を作成し、CI ユーザーに `test-signing` への申請権限を付与します。
 2. GitHub の **Settings > Secrets and variables > Actions** で、CI トークンをシークレット `SIGNPATH_API_TOKEN` に保存します。リポジトリ変数 `SIGNPATH_ORGANIZATION_ID`、`SIGNPATH_PROJECT_SLUG`、`SIGNPATH_TEST_SIGNING_POLICY_SLUG`、`SIGNPATH_TEST_CERT_THUMBPRINT`（テスト証明書の SHA-1 拇印。空白を含まない 40 桁の十六進数）を設定します。
-3. **Actions > Test-sign Windows > Run workflow** で対象ブランチを選びます。両アーキテクチャの実行ファイルに自己署名のテスト証明書で署名し、ZIP と MSI を作成してから両方のインストーラーに署名します。7日以内に Windows 用 ZIP 2件と `build-windows-msi` をダウンロードできます。テスト成果物は配布しないでください。
+3. **Actions > Test-sign Windows > Run workflow** で対象ブランチを選びます。x64、x86、ARM64 の実行ファイルに自己署名のテスト証明書で署名し、ZIP と MSI を作成してから両方のインストーラーに署名します。7日以内に Windows 用 ZIP 3件と `build-windows-msi` をダウンロードできます。テスト成果物は配布しないでください。
 
 本番では CI ユーザーに `release-signing` への申請権限を付与し、`SIGNPATH_RELEASE_SIGNING_POLICY_SLUG` と `SIGNPATH_RELEASE_CERT_THUMBPRINT` を別途設定します。[リリースワークフロー](RELEASE.md#5-create-and-push-git-tag)では各申請を手動で承認します。
 

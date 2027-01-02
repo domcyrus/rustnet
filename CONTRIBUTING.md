@@ -76,7 +76,7 @@ Please address failures in applicable CI checks before merging. You can open a P
 
 1. Link GitHub.com to the RustNet project in SignPath. Create the [`windows-exe`](.github/signpath/windows-exe.xml) and [`windows-msi`](.github/signpath/windows-msi.xml) artifact configurations. Allow the CI user to submit requests to `test-signing`.
 2. In GitHub under **Settings > Secrets and variables > Actions**, save the CI token as the secret `SIGNPATH_API_TOKEN`. Set the repository variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_TEST_SIGNING_POLICY_SLUG`, and `SIGNPATH_TEST_CERT_THUMBPRINT` (the test certificate's SHA-1 thumbprint, 40 hex digits without spaces).
-3. Run **Actions > Test-sign Windows > Run workflow** on the branch to check. It signs both executables with the self-signed test certificate, builds the ZIPs and MSIs, then signs both installers. Download the two Windows ZIPs and `build-windows-msi` from the run within seven days. Never distribute test artifacts.
+3. Run **Actions > Test-sign Windows > Run workflow** on the branch to check. It signs the x64, x86 and ARM64 executables with the self-signed test certificate, builds the ZIPs and MSIs, then signs both installers. Download the three Windows ZIPs and `build-windows-msi` from the run within seven days. Never distribute test artifacts.
 
 For production, grant CI submission rights to `release-signing` and set `SIGNPATH_RELEASE_SIGNING_POLICY_SLUG` and `SIGNPATH_RELEASE_CERT_THUMBPRINT` separately. The [release workflow](RELEASE.md#5-create-and-push-git-tag) requires manual approval for each batch.
 

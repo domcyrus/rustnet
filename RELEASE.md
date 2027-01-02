@@ -131,8 +131,9 @@ After pushing the tag, review the repository, tag, commit, workflow run and
 file list in SignPath before approving each request. Each request has a
 two-hour timeout.
 
-1. Approve `windows-exe` for both architectures. The product version must
+1. Approve `windows-exe` for x64, x86 and ARM64. The product version must
    match the tag with a fourth component of zero (e.g. `1.9.0.0` for `v1.9.0`).
+   If the ARM64 build failed, its file is missing and the release has no ARM64 ZIP.
 2. Approve `windows-msi` for the two installers built with those signed binaries.
 
 The workflow verifies the signer thumbprint, Authenticode trust and timestamp
@@ -160,8 +161,8 @@ Once the GitHub Actions workflow completes:
 3. Check the Windows downloads on a clean Windows machine. For each
    architecture, extract the ZIP and check both the executable and MSI with
    `Get-AuthenticodeSignature -FilePath <file>`. Expect `Valid` and the release
-   certificate thumbprint. WinGet uses both MSIs, Chocolatey uses the x64 ZIP
-   and Scoop Main tracks both ZIPs. Check the new versions before announcing
+   certificate thumbprint. ARM64 has only the ZIP. WinGet uses both MSIs,
+   Chocolatey uses the x64 ZIP and Scoop Main tracks the x64 and x86 ZIPs. Check the new versions before announcing
    package availability.
 4. Review the automatically extracted release notes
 5. Check downstream package updates completed (Homebrew, Chocolatey, WinGet, Scoop, FreeBSD, AUR, crates.io/docs.rs, Docker, COPR, PPA, and OBS). The PPA, COPR, and OBS jobs only confirm submission. Verify the remote build status for every series/chroot/architecture on Launchpad, COPR, and OBS.
@@ -179,7 +180,7 @@ The release process runs via [`.github/workflows/release.yml`](.github/workflows
    - Linux: x64, ARM64, ARMv7, plus static x64 and ARM64 archives
    - Android: static archives for supported architectures
    - macOS: Intel (x64) and Apple Silicon (ARM64)
-   - Windows: 64-bit and 32-bit
+   - Windows: 64-bit and 32-bit, plus an ARM64 ZIP
 
 2. **Creates installer packages:**
    - **Linux:** DEB packages (amd64, arm64, armhf) and RPM packages (x86_64, aarch64)
