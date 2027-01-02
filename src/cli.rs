@@ -35,6 +35,23 @@ pub fn build_cli() -> Command {
     let cmd = Command::new("rustnet")
         .version(env!("CARGO_PKG_VERSION"))
         .author("Network Monitor")
+        .args_conflicts_with_subcommands(true)
+        .subcommand(
+            Command::new("geoip")
+                .about("Manage offline GeoIP databases")
+                .subcommand_required(true)
+                .subcommand(Command::new("status").about("Show auto-discovered GeoIP databases"))
+                .subcommand(
+                    Command::new("update")
+                        .about("Download DB-IP Lite Country and ASN via curl as a regular user")
+                        .arg(
+                            Arg::new("city")
+                                .long("city")
+                                .action(clap::ArgAction::SetTrue)
+                                .help("Download City instead of Country (includes country data)"),
+                        ),
+                ),
+        )
         .about("Cross-platform network monitoring tool")
         .arg(
             Arg::new("interface")
@@ -339,6 +356,21 @@ pub fn build_cli() -> Command {
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    #[test]
+    fn geoip_commands_are_explicit_and_separate_from_capture() {
+        for args in [
+            vec!["geoip"],
+            vec!["geoip", "status", "--city"],
+            vec!["--no-geoip", "geoip", "update"],
+        ] {
+            let result = build_cli().try_get_matches_from(["rustnet"].into_iter().chain(args));
+            assert!(result.is_err());
+        }
+        let matches = build_cli().get_matches_from(["rustnet", "geoip", "update", "--city"]);
+        let geoip = matches.subcommand_matches("geoip").unwrap();
+        assert!(geoip.subcommand_matches("update").unwrap().get_flag("city"));
+    }
 
     #[test]
     fn refresh_interval_defaults_to_500ms() {

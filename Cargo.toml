@@ -86,17 +86,19 @@ log.workspace = true
 pcap.workspace = true
 clap.workspace = true
 simplelog = "0.12"
+flate2 = "1"
+maxminddb = "0.33"
+tempfile = "3"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing"] }
 ratatui = { version = "0.30", features = ["all-widgets", "unstable-rendered-line-info"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 toml = "1.1"
-# Note: dns-lookup, ring, aes, flate2, and maxminddb moved to rustnet-core,
-# which is the only place they are used. They are re-exported transitively
-# through the `crate::network` facade in src/network/mod.rs.
 
 # libbpf-rs moved to the rustnet-host crate (process attribution);
-# landlock + caps moved to the rustnet-sandbox crate (sandboxing).
+# The standalone updater clears capabilities even without Landlock.
+[target.'cfg(target_os = "linux")'.dependencies]
+caps = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

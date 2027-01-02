@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650
 
 ### Added
+- Add DB-IP Lite support and `rustnet geoip update` / `rustnet geoip status` for optional offline geolocation.
 - Recover split TLS ClientHello and ServerHello messages in capture order with bounded TCP reassembly.
 - Press `Shift+P` to cycle screenshot modes: **Normal** (default), **Private** (masks addresses) and **Extra Private** (also masks processes and locations). Only the TUI changes. Captures, logs and exports are unchanged (#820).
 - Add `--trust-any-output-dir` on Unix to skip directory ownership and write-permission checks (#789).

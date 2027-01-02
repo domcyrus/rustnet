@@ -919,7 +919,7 @@ rustnet --help
 
 ## GeoIP Databases (Optional)
 
-RustNet supports GeoIP lookups to show country codes, city names, and ASN information for remote IPs. Enable this with the free [IP2Location LITE](#ip2location-lite-databases) databases, or install the [GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) databases using MaxMind's `geoipupdate` tool (requires a free [MaxMind account](https://www.maxmind.com/en/geolite2/signup)).
+RustNet supports GeoIP lookups to show country codes, city names, and ASN information for remote IPs. On development builds, try [DB-IP Lite](#db-ip-lite-unreleased) without an account. Alternatively, use the free [IP2Location LITE](#ip2location-lite-databases) databases, or install the [GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) databases using MaxMind's `geoipupdate` tool (requires a free [MaxMind account](https://www.maxmind.com/en/geolite2/signup)).
 
 **Available databases:**
 
@@ -1010,6 +1010,43 @@ rustnet --geoip-city /path/to/GeoLite2-City.mmdb --geoip-asn /path/to/GeoLite2-A
 ```
 
 RustNet auto-discovers databases from standard locations. Run `rustnet --help` to see the full search path list.
+
+### DB-IP Lite (unreleased)
+
+Run as a regular user with `curl` (7.63 or newer) on your PATH:
+
+```bash
+rustnet geoip update         # Country + ASN, enough for the Map tab
+rustnet geoip update --city  # City (includes country) + ASN, larger download
+rustnet geoip status         # Show auto-discovered files, types and ages offline
+```
+
+Run the same update command again each month, then restart RustNet. Only
+`update` contacts DB-IP. It skips current files and tries the previous
+month if the new edition returns HTTP 404. Files are replaced individually
+after validation. Switching options leaves earlier downloads in place.
+
+Files are stored under `$XDG_DATA_HOME/rustnet/geoip` (default
+`~/.local/share/rustnet/geoip`) or `%LOCALAPPDATA%\rustnet\geoip` on Windows.
+For manual installation, decompress the [Lite MMDBs](https://db-ip.com/db/lite.php)
+and use `dbip-country-lite.mmdb`, `dbip-city-lite.mmdb` or `dbip-asn-lite.mmdb`.
+Auto-discovery prefers GeoLite2, then IP2Location LITE, then DB-IP Lite for
+each lookup. Country data from a preferred City file takes precedence over
+a lower-priority Country file.
+
+If `sudo` changes your home directory, pass the paths explicitly (replace
+`country` with `city` in both places for City). Any explicit path disables
+auto-discovery for all types.
+
+```bash
+dir="${XDG_DATA_HOME:-$HOME/.local/share}/rustnet/geoip"
+sudo rustnet --geoip-country "$dir/dbip-country-lite.mmdb" --geoip-asn "$dir/dbip-asn-lite.mmdb"
+```
+
+IP Geolocation by [DB-IP](https://db-ip.com). [DB-IP Lite data](https://db-ip.com/db/lite.php)
+is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+RustNet decompresses the files without changing the records. Keep attribution
+and the license link when sharing the data, and indicate any changes.
 
 ### IP2Location LITE databases
 
