@@ -311,6 +311,16 @@ fn view_hints(ui_state: &UiState, clipboard: bool) -> Vec<Hint> {
             ));
             hints
         }
+        // Map
+        5 => {
+            let mut hints = Vec::new();
+            // Extra Private hides the legend: no scroll hint for it.
+            if !ui_state.privacy.extra() && ui_state.map_legend_scroll.can_scroll() {
+                hints.push(Hint::action("j/k", "scroll"));
+            }
+            hints.push(Hint::action("esc", "back"));
+            hints
+        }
         _ => vec![Hint::action("esc", "back")],
     }
 }
@@ -535,7 +545,7 @@ mod tests {
         assert_eq!(hints.first().map(|hint| hint.key), Some("\u{2191}\u{2193}"));
         assert!(advertises(&hints, "/"));
         // Tab navigation is advertised by the numbered tab bar itself.
-        assert!(!advertises(&hints, "1-5"));
+        assert!(!advertises(&hints, "1-6"));
         assert!(!advertises(&hints, "tab"));
     }
 

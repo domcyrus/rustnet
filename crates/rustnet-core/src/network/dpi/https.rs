@@ -2,18 +2,43 @@ use super::tls_common::{self, TlsParseOptions};
 use crate::network::types::{HttpsInfo, TlsAlert, TlsInfo};
 use log::debug;
 
+/// Whether the payload starts with a TLS handshake record that carries a
+/// ClientHello or ServerHello. Data in the middle of a file copy can start like
+/// a record header, so the header alone is not enough.
 pub(super) fn is_tls_handshake(payload: &[u8]) -> bool {
-    if payload.len() < 5 {
-        return false;
-    }
+    let mut records = payload;
+    let mut hello_bytes = 0;
 
     // TLS record header:
     // - Content type (1 byte): 0x16 for handshake
     // - Version (2 bytes): 0x0300-0x0304 for SSL 3.0 / TLS 1.0-1.3
     // - Length (2 bytes)
-    payload[0] == 0x16 && // Handshake content type
-        payload[1] == 0x03 && // Major version 3
-        payload[2] <= 0x04 // Minor version 0-4
+    while let [0x16, 0x03, 0x00..=0x04, high, low, data @ ..] = records {
+        let record_length = usize::from(u16::from_be_bytes([*high, *low]));
+
+        // The hello starts with the message type (1 byte), its length (3 bytes)
+        // and the major version. It can be split at any byte over several
+        // records, so only read as far as this record goes.
+        for &byte in data.iter().take(record_length) {
+            let plausible = match hello_bytes {
+                0 => matches!(byte, 0x01 | 0x02),
+                1 => byte == 0,
+                4 => return byte == 0x03,
+                _ => true,
+            };
+            if !plausible {
+                return false;
+            }
+            hello_bytes += 1;
+        }
+
+        // The payload can end before the major version or the next header.
+        if data.len() < record_length + 5 {
+            return true;
+        }
+        records = &data[record_length..];
+    }
+    false
 }
 
 /// Unencrypted TLS alert record (`content_type == 0x15`, length == 2, valid
@@ -112,6 +137,42 @@ mod tests {
         assert_eq!(info.sni, Some("example.com".to_string()));
         assert_eq!(info.alpn, vec!["alpn".to_string()]);
         assert_eq!(info.version, Some(TlsVersion::Tls13));
+    }
+
+    #[test]
+    fn test_hello_split_over_several_records_is_a_tls_handshake() {
+        for handshake in [
+            rfc9001_client_hello(),
+            build_server_hello(&from_hex("002b00020304")),
+        ] {
+            for size in [1, 2, 3, 4, 5, 6, 100] {
+                let payload: Vec<u8> = handshake.chunks(size).flat_map(tls_record).collect();
+                // The TCP segment can end anywhere after the first header.
+                for end in 5..=payload.len() {
+                    assert!(
+                        is_tls_handshake(&payload[..end]),
+                        "records of {size} bytes, segment of {end} bytes"
+                    );
+                }
+            }
+        }
+
+        // The second record is not a handshake record, or not of a hello.
+        assert!(!is_tls_handshake(&[
+            0x16, 3, 1, 0, 1, 1, 0x17, 3, 1, 0, 4, 0, 0, 0x40, 3
+        ]));
+        assert!(!is_tls_handshake(&[
+            0x16, 3, 1, 0, 1, 1, 0x16, 3, 1, 0, 4, 9, 0, 0x40, 3
+        ]));
+    }
+
+    #[test]
+    fn test_file_data_is_not_a_tls_handshake() {
+        // Two spots in ordinary program files.
+        assert!(!is_tls_handshake(&[0x16, 3, 0, 0, 0x12, 0, 0, 0, 0, 0]));
+        assert!(!is_tls_handshake(&[
+            0x16, 3, 0, 0x16, 0, 1, 0, 0x27, 0, 1, 0, 1
+        ]));
     }
 
     #[test]

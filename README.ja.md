@@ -14,11 +14,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache 2.0 ライセンス"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <strong>日本語</strong></p>
+<p align="center"><a href="https://domcyrus.github.io/rustnet/">公式サイト</a> · <a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <strong>日本語</strong></p>
 
-**どのアプリが外部と通信しているか、どこへ通信しているか、いつ接続が壊れたかをターミナル上でリアルタイムに把握できます。**
+<p align="center"><strong>ネットワークを、ターミナルで。</strong></p>
 
-RustNet は、`ss`/`iftop` と Wireshark の間を埋める独立したローカルファーストのターミナル向けネットワークモニターです。Linux、macOS、Windows、FreeBSD 上で TCP、UDP、QUIC の接続をパッシブに観測し、カーネルレベルのプロセス特定、深いプロトコル解析、起動後サンドボックスを提供します。SSH 越しでも軽快に動作し、ネットワークへ能動的なプローブパケットを一切送信しません。
+RustNet は Rust 製のオープンソースのネットワーク監視ツールです。複数の OS に対応し、各プロセスの接続先をリアルタイムで確認できます。
+
+RustNet は `ss`/`iftop` と Wireshark の間を埋めるツールです。Linux、macOS、Windows、FreeBSD で TCP、UDP、QUIC の通信を受動的に監視します。SSH 経由でも利用でき、クラウドサービスや能動的なプローブは不要です。
 
 <p align="center">
   <img src="./assets/rustnet.gif" alt="RustNet デモ" width="800">

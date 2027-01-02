@@ -47,6 +47,7 @@ pub(crate) use tls_common::test_fixtures;
 // Well-known port numbers used for DPI protocol detection.
 const PORT_DNS: u16 = 53;
 const PORT_FTP: u16 = 21;
+const PORT_SSH: u16 = 22;
 const PORT_DHCP_SERVER: u16 = 67;
 const PORT_DHCP_CLIENT: u16 = 68;
 const PORT_NTP: u16 = 123;
@@ -156,8 +157,10 @@ pub(crate) fn analyze_tcp_packet(
         });
     }
 
-    // 5. Check for SSH signatures on any port
-    if let Some(ssh_result) = ssh::analyze_ssh(payload, _is_outgoing) {
+    // 5. Check for SSH (port 22, or a distinctive signature on any port)
+    if (local_port == PORT_SSH || remote_port == PORT_SSH || ssh::is_ssh_signature(payload))
+        && let Some(ssh_result) = ssh::analyze_ssh(payload, _is_outgoing)
+    {
         return Some(DpiResult {
             application: ApplicationProtocol::Ssh(ssh_result),
         });
@@ -200,7 +203,7 @@ pub(crate) fn analyze_tcp_packet(
 /// Whether a TCP payload is recognisably SSH (an identification string or a
 /// binary packet) or an OpenVPN hard reset, whichever port it is on.
 fn is_ssh_or_openvpn_signature(payload: &[u8]) -> bool {
-    ssh::is_likely_ssh(payload) || openvpn::analyze_openvpn_tcp(payload, false).is_some()
+    ssh::is_ssh_signature(payload) || openvpn::analyze_openvpn_tcp(payload, false).is_some()
 }
 
 /// Analyze a UDP packet payload
@@ -361,6 +364,32 @@ mod tests {
     use super::*;
     use crate::network::types::{OpenVpnPacketType, SshConnectionState, WireGuardPacketType};
 
+    /// An SSH key exchange packet that offers one algorithm of each kind.
+    fn ssh_kexinit() -> Vec<u8> {
+        let mut packet = vec![0, 0, 0, 0, 4, 20];
+        packet.extend([0x5a; 16]); // cookie
+        for names in [
+            "curve25519-sha256",
+            "ssh-ed25519",
+            "aes128-ctr",
+            "aes128-ctr",
+            "hmac-sha2-256",
+            "hmac-sha2-256",
+            "none",
+            "none",
+            "",
+            "",
+        ] {
+            packet.extend((names.len() as u32).to_be_bytes());
+            packet.extend(names.as_bytes());
+        }
+        packet.extend([0; 5]); // first_kex_packet_follows, reserved
+        packet.extend([0; 4]); // padding
+        let length = packet.len() as u32 - 4;
+        packet[..4].copy_from_slice(&length.to_be_bytes());
+        packet
+    }
+
     #[test]
     fn dispatches_ssh_signatures_on_standard_and_alternate_ports() {
         for (local, remote) in [
@@ -388,9 +417,7 @@ mod tests {
                 assert!(analyze_tcp_packet(b"SSH", local, remote, outgoing).is_none());
 
                 // The key exchange that follows the banners.
-                let mut kexinit = vec![0, 0, 0, 100, 10, 20];
-                kexinit.resize(104, 0);
-                let result = analyze_tcp_packet(&kexinit, local, remote, outgoing)
+                let result = analyze_tcp_packet(&ssh_kexinit(), local, remote, outgoing)
                     .expect("SSH packet should be classified");
                 let ApplicationProtocol::Ssh(info) = result.application else {
                     panic!("expected SSH KEXINIT on {local}:{remote}");
@@ -398,6 +425,48 @@ mod tests {
                 assert_eq!(info.connection_state, SshConnectionState::KeyExchange);
             }
         }
+    }
+
+    #[test]
+    fn other_traffic_that_resembles_an_ssh_packet_is_not_ssh() {
+        let mut smb_file_data = vec![0, 0, 0x48, 0x0e, 0x50, 2];
+        smb_file_data.resize(1448, 0x59);
+        // A payment in a Bitcoin block: end of the amount, script length, script.
+        let mut bitcoin_block = vec![0, 0, 0x19, 0x76, 0xa9, 0x14];
+        bitcoin_block.resize(1448, 0x59);
+        let peer_exchange =
+            b"\0\0\0\x1f\x14\x01d5:added6:\x7f\0\0\x01\x1a\xe57:added.f1:\x0ce".to_vec();
+
+        for (payload, port) in [
+            (smb_file_data, 445),
+            (bitcoin_block, 8333),
+            (peer_exchange, 6881),
+        ] {
+            for (local, remote) in [(50_000, port), (port, 50_000), (50_000, PORT_HTTPS)] {
+                let result = analyze_tcp_packet(&payload, local, remote, true);
+                assert!(
+                    !matches!(
+                        result.map(|dpi| dpi.application),
+                        Some(ApplicationProtocol::Ssh(_))
+                    ),
+                    "SSH on {local}:{remote}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn running_ssh_session_with_a_clear_length_is_ssh_on_any_port() {
+        // Length, 32 encrypted bytes and the AES-GCM tag.
+        let mut packet = vec![0, 0, 0, 32, 9, 94];
+        packet.resize(4 + 32 + 16, 0x5a);
+        for port in [PORT_SSH, 2222, PORT_HTTPS] {
+            let result = analyze_tcp_packet(&packet, 50_000, port, true)
+                .expect("encrypted SSH packet should be classified");
+            assert!(matches!(result.application, ApplicationProtocol::Ssh(_)));
+        }
+        packet.push(0x5a);
+        assert!(analyze_tcp_packet(&packet, 50_000, 2222, true).is_none());
     }
 
     #[test]

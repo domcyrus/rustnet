@@ -919,7 +919,7 @@ rustnet --help
 
 ## GeoIP Databases (Optional)
 
-RustNet supports GeoIP lookups to show country codes, city names, and ASN information for remote IPs. To enable this, install the [GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) databases using MaxMind's `geoipupdate` tool (requires a free [MaxMind account](https://www.maxmind.com/en/geolite2/signup)).
+RustNet supports GeoIP lookups to show country codes, city names, and ASN information for remote IPs. Enable this with the free [IP2Location LITE](#ip2location-lite-databases) databases, or install the [GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) databases using MaxMind's `geoipupdate` tool (requires a free [MaxMind account](https://www.maxmind.com/en/geolite2/signup)).
 
 **Available databases:**
 
