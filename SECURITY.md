@@ -6,6 +6,8 @@
 
 RustNet processes untrusted network data, making defense-in-depth security critical. This document describes the security mechanisms implemented, their platform-specific scope, and their limitations. These measures reduce risk and blast radius; they are engineering controls rather than absolute security guarantees.
 
+The optional `rustnet geoip update` command runs separately from capture. It requires a non-elevated account, clears Linux capabilities and invokes `curl` from PATH with its configuration disabled. Use a trusted PATH. Only this command downloads DB-IP data over HTTPS. It sends no observed IP addresses. Downloads are size-limited and checked locally before per-file replacement. Authenticity relies on HTTPS, without independent database signatures.
+
 > **Hardening available since v1.7.0:** RustNet aborts on a failed requested UID/GID drop, retains secure output descriptors without Seatbelt output-path exceptions, and checks for output-file collisions. The Linux startup socket inventory described below is also available since v1.7.0.
 
 On Linux, macOS, and FreeBSD, a requested root UID/GID drop must succeed before

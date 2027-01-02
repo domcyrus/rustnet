@@ -77,6 +77,8 @@ sudo rustnet
 
 On macOS, configuring BPF access also allows running without `sudo` (falling back to `lsof` for process attribution). See [INSTALL.md](INSTALL.md#permissions-setup) for Linux capabilities, macOS BPF setup, and troubleshooting.
 
+**Optional Map (unreleased):** Run `rustnet geoip update` as a regular user before starting RustNet. [GeoIP setup](INSTALL.md#db-ip-lite-unreleased) · IP Geolocation by [DB-IP](https://db-ip.com) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+
 **Key shortcuts:** `/` to filter connections, `Enter` to inspect details, `a` to group by process, `t` to toggle history, `h` for help, and `q` to quit. See [USAGE.md](USAGE.md) for all controls, filters, headless streaming, and capture exports.
 
 ## Screenshots

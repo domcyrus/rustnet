@@ -894,6 +894,10 @@ impl App {
         }
     }
 
+    pub(crate) fn uses_dbip(&self) -> bool {
+        self.geoip_resolver.as_ref().is_some_and(|r| r.uses_dbip())
+    }
+
     /// Get GeoIP database availability status.
     /// Returns (has_location, has_asn, has_city) where has_location is true when
     /// either the country or city database is loaded.

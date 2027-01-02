@@ -657,6 +657,12 @@ fn help_lines(context: HelpContext, ui_state: &UiState) -> Vec<Line<'static>> {
         .map(|&text| Line::from(Span::styled(text, theme::key_hint_label())))
         .collect::<Vec<_>>();
 
+    if ui_state.uses_dbip {
+        lines.push(Line::from(Span::styled(
+            crate::network::geoip::DBIP_CREDIT,
+            theme::key_hint_label(),
+        )));
+    }
     if ui_state.section_navigation {
         let hint = if context == HelpContext::Details {
             (
@@ -950,6 +956,15 @@ mod tests {
         let text = plain_text(&UiState::default());
         assert!(text.contains("Filter Examples"));
         assert!(text.contains("/port:22"));
+    }
+
+    #[test]
+    fn help_credits_dbip_only_when_loaded() {
+        let credit = crate::network::geoip::DBIP_CREDIT;
+        let mut state = UiState::default();
+        assert!(!plain_text(&state).contains(credit));
+        state.uses_dbip = true;
+        assert_eq!(plain_text(&state).matches(credit).count(), 1);
     }
 
     #[test]

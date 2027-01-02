@@ -23,6 +23,7 @@ pub mod config;
 mod connection_details;
 pub mod doctor;
 pub(crate) mod export;
+mod geoip_update;
 pub mod headless;
 pub mod network;
 #[cfg(test)]

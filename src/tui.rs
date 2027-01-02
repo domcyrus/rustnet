@@ -40,6 +40,7 @@ where
     let mut ui_state = ui::UiState::from_config(user_config);
     let (has_country_db, _, _) = app.get_geoip_status();
     ui_state.has_geoip = has_country_db;
+    ui_state.uses_dbip = app.uses_dbip();
     let mut click_regions = ui::ClickableRegions::default();
 
     // Data state persists across loop iterations; only refreshed on timer tick

@@ -15,6 +15,9 @@ use std::time::Duration;
 /// Parse CLI options and initialize the selected frontend.
 pub fn run() -> Result<()> {
     let matches = cli::build_cli().get_matches();
+    if let Some(args) = matches.subcommand_matches("geoip") {
+        return crate::geoip_update::run(args);
+    }
     if matches.get_flag("list-interfaces") {
         #[cfg(target_os = "windows")]
         initialize_windows_npcap()?;

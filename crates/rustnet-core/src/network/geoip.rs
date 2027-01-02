@@ -6,11 +6,14 @@
 use crate::network::bogon::{Scope, classify};
 use dashmap::DashMap;
 use log::{debug, info, warn};
-use maxminddb::{Reader, geoip2};
+use maxminddb::{Metadata, Reader, geoip2};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Credit for DB-IP Lite data, including databases passed under a custom name.
+pub const DBIP_CREDIT: &str = "IP Geolocation by DB-IP (https://db-ip.com) · CC BY 4.0";
 
 /// GeoIP information for an IP address
 #[derive(Debug, Clone, Default)]
@@ -108,10 +111,26 @@ pub struct GeoIpResolver {
 
 impl GeoIpResolver {
     /// Create a new GeoIP resolver with the given configuration
-    pub fn new(config: GeoIpConfig) -> Self {
-        let country_reader = Self::open_reader(config.country_db_path.as_ref(), "Country");
+    pub fn new(mut config: GeoIpConfig) -> Self {
+        let mut country_reader = Self::open_reader(config.country_db_path.as_ref(), "Country");
         let asn_reader = Self::open_reader(config.asn_db_path.as_ref(), "ASN");
         let city_reader = Self::open_reader(config.city_db_path.as_ref(), "City");
+
+        // Keep older files on disk. Only compare successfully opened DB-IP
+        // readers, never file timestamps or names. A newer Country can take
+        // precedence again on a later default update.
+        if let (Some(country), Some(city)) = (&country_reader, &city_reader)
+            && country
+                .metadata()
+                .database_type
+                .starts_with("DBIP-Country-Lite")
+            && city.metadata().database_type.starts_with("DBIP-City-Lite")
+            && city.metadata().build_epoch >= country.metadata().build_epoch
+            && city.metadata().build_time().is_ok()
+        {
+            country_reader = None;
+            config.country_db_path = None;
+        }
 
         Self {
             country_reader,
@@ -126,7 +145,7 @@ impl GeoIpResolver {
     ///
     /// Returns `None` when no path is configured or the database cannot be opened.
     fn open_reader(path: Option<&PathBuf>, label: &str) -> Option<Reader<Vec<u8>>> {
-        let path = path?;
+        let path = path.filter(|path| path.is_file())?;
         match Reader::open_readfile(path) {
             Ok(reader) => {
                 info!("Loaded GeoIP {} database from: {:?}", label, path);
@@ -153,8 +172,8 @@ impl GeoIpResolver {
     /// used for a database type that has no GeoLite2 file in any search path.
     /// GeoLite2-City also answers country lookups, so IP2Location LITE DB1 is
     /// not used for country when a GeoLite2-City file is found.
-    /// IP2Location LITE DB1, DB11 and ASN MMDB files use the GeoLite2-Country,
-    /// GeoLite2-City and GeoLite2-ASN layouts, so they are read the same way.
+    /// DB-IP Lite is the final fallback. A higher-priority City database
+    /// supplies country data before any lower-priority Country database.
     fn discover_in(search_paths: &[PathBuf]) -> GeoIpConfig {
         let mut config = GeoIpConfig::default();
 
@@ -170,12 +189,15 @@ impl GeoIpResolver {
                 "IP2LOCATION-LITE-ASN.MMDB",
                 "IP2LOCATION-LITE-DB11.MMDB",
             ],
+            [
+                "dbip-country-lite.mmdb",
+                "dbip-asn-lite.mmdb",
+                "dbip-city-lite.mmdb",
+            ],
         ];
 
-        for (index, [country, asn, city]) in candidates.into_iter().enumerate() {
-            // GeoLite2-City includes country data, so when it was found, leave the
-            // country slot empty and let lookups fall back to it instead of DB1.
-            let country = if index == 1 && config.city_db_path.is_some() {
+        for [country, asn, city] in candidates {
+            let country = if config.city_db_path.is_some() {
                 None
             } else {
                 Some(country)
@@ -208,6 +230,47 @@ impl GeoIpResolver {
         config
     }
 
+    /// Selected files after provider resolution. A missing metadata value
+    /// means the configured file could not be opened.
+    pub fn databases(&self) -> impl Iterator<Item = (&'static str, &Path, Option<&Metadata>)> {
+        [
+            (
+                "Country",
+                &self.config.country_db_path,
+                &self.country_reader,
+            ),
+            ("City", &self.config.city_db_path, &self.city_reader),
+            ("ASN", &self.config.asn_db_path, &self.asn_reader),
+        ]
+        .into_iter()
+        .filter_map(|(kind, path, reader)| {
+            Some((
+                kind,
+                path.as_deref()?,
+                reader.as_ref().map(Reader::metadata),
+            ))
+        })
+    }
+
+    /// Use MMDB metadata for attribution even if the user renamed the file.
+    pub fn uses_dbip(&self) -> bool {
+        self.databases()
+            .any(|(_, _, meta)| meta.is_some_and(|m| m.database_type.starts_with("DBIP-")))
+    }
+
+    /// Per-user installation directory shared by discovery and the updater.
+    pub fn user_directory() -> Option<PathBuf> {
+        #[cfg(windows)]
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+        base.filter(|path| path.is_absolute())
+            .map(|path| path.join("rustnet").join("geoip"))
+    }
+
     /// Check whether the runtime's MaxMind reader can open a database.
     pub fn validate_database(path: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(path.metadata()?.is_file(), "expected a regular file");
@@ -225,6 +288,9 @@ impl GeoIpResolver {
         // Current directory / resources
         paths.push(PathBuf::from("resources/geoip2"));
         paths.push(PathBuf::from("."));
+
+        #[cfg(windows)]
+        paths.extend(Self::user_directory());
 
         // XDG data directory
         if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
@@ -492,6 +558,33 @@ mod tests {
     /// for IP2Location LITE DB1: 8.8.8.0/24 is ZZ (Test DB1).
     const TEST_IP2LOCATION_DB1: &[u8] =
         include_bytes!("testdata/IP2Location-LITE-DB1-Test.mmdb.bin");
+
+    #[test]
+    fn dbip_discovery_respects_provider_order_and_city_fallback() {
+        let dir = ScratchDir::new("dbip");
+        let other = ScratchDir::new("other");
+        let paths = [dir.0.clone(), other.0.clone()];
+        let country = dir.join("dbip-country-lite.mmdb");
+        let city = dir.join("dbip-city-lite.mmdb");
+        let asn = dir.join("dbip-asn-lite.mmdb");
+        std::fs::write(&country, TEST_IP2LOCATION_DB1).unwrap();
+        std::fs::write(&city, TEST_GEOLITE2_CITY).unwrap();
+        std::fs::write(&asn, []).unwrap();
+        let config = GeoIpResolver::discover_in(&paths);
+        assert_eq!(config.country_db_path, Some(country));
+        assert_eq!(config.city_db_path, Some(city));
+        assert_eq!(config.asn_db_path, Some(asn));
+
+        let better_city = other.join("IP2LOCATION-LITE-DB11.MMDB");
+        std::fs::write(&better_city, TEST_GEOLITE2_CITY).unwrap();
+        let config = GeoIpResolver::discover_in(&paths);
+        assert!(config.country_db_path.is_none());
+        assert_eq!(config.city_db_path, Some(better_city));
+        let resolver = GeoIpResolver::new(config);
+        assert!(!resolver.uses_dbip());
+        let info = resolver.lookup("8.8.8.8".parse().unwrap());
+        assert_eq!(info.country_code.as_deref(), Some("US"));
+    }
 
     #[test]
     fn test_discover_ip2location_lite_files() {

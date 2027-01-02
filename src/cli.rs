@@ -35,6 +35,23 @@ pub fn build_cli() -> Command {
     let cmd = Command::new("rustnet")
         .version(env!("CARGO_PKG_VERSION"))
         .author("Network Monitor")
+        .args_conflicts_with_subcommands(true)
+        .subcommand(
+            Command::new("geoip")
+                .about("Manage offline GeoIP databases")
+                .subcommand_required(true)
+                .subcommand(Command::new("status").about("Show auto-discovered GeoIP databases"))
+                .subcommand(
+                    Command::new("update")
+                        .about("Download DB-IP Lite Country and ASN via curl as a regular user")
+                        .arg(
+                            Arg::new("city")
+                                .long("city")
+                                .action(clap::ArgAction::SetTrue)
+                                .help("Download City instead of Country (includes country data)"),
+                        ),
+                ),
+        )
         .about("Cross-platform network monitoring tool")
         .arg(
             Arg::new("interface")
@@ -234,11 +251,12 @@ pub fn build_cli() -> Command {
                 .long("geoip-country")
                 .value_name("PATH")
                 .help(
-                    "Path to GeoLite2-Country.mmdb database. \
-                     Auto-discovered from: ./resources/geoip2, $XDG_DATA_HOME/rustnet/geoip, \
-                     ~/.local/share/rustnet/geoip, /usr/share/GeoIP, /usr/local/share/GeoIP, \
-                     /opt/homebrew/share/GeoIP, /var/lib/GeoIP. \
-                     IP2Location LITE DB1 MMDB files work too",
+                    "Country MMDB (GeoLite2, IP2Location LITE DB1 or DB-IP Lite). \
+                     Any explicit path disables auto-discovery. Search paths: \
+                     ./resources/geoip2, ., %LOCALAPPDATA%\\rustnet\\geoip (Windows), \
+                     $XDG_DATA_HOME/{rustnet/geoip,GeoIP}, ~/.local/share/{rustnet/geoip,GeoIP}, \
+                     /usr/share/GeoIP, /usr/local/share/GeoIP, /opt/homebrew/share/GeoIP, \
+                     /var/lib/GeoIP, %ProgramData%\\GeoIP (Windows)",
                 )
                 .required(false),
         )
@@ -247,8 +265,8 @@ pub fn build_cli() -> Command {
                 .long("geoip-asn")
                 .value_name("PATH")
                 .help(
-                    "Path to GeoLite2-ASN.mmdb database (same search paths as --geoip-country; \
-                     IP2Location LITE ASN MMDB files work too)",
+                    "ASN MMDB (GeoLite2, IP2Location LITE ASN or DB-IP Lite). \
+                     Same search paths as --geoip-country",
                 )
                 .required(false),
         )
@@ -257,9 +275,8 @@ pub fn build_cli() -> Command {
                 .long("geoip-city")
                 .value_name("PATH")
                 .help(
-                    "Path to GeoLite2-City.mmdb database (same search paths as --geoip-country; \
-                     superset of Country: provides city name and postal code in addition to country; \
-                     IP2Location LITE DB11 MMDB files work too)",
+                    "City MMDB including country (GeoLite2, IP2Location LITE DB11 or DB-IP Lite). \
+                     Same search paths as --geoip-country",
                 )
                 .required(false),
         )
@@ -339,6 +356,21 @@ pub fn build_cli() -> Command {
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    #[test]
+    fn geoip_commands_are_explicit_and_separate_from_capture() {
+        for args in [
+            vec!["geoip"],
+            vec!["geoip", "status", "--city"],
+            vec!["--no-geoip", "geoip", "update"],
+        ] {
+            let result = build_cli().try_get_matches_from(["rustnet"].into_iter().chain(args));
+            assert!(result.is_err());
+        }
+        let matches = build_cli().get_matches_from(["rustnet", "geoip", "update", "--city"]);
+        let geoip = matches.subcommand_matches("geoip").unwrap();
+        assert!(geoip.subcommand_matches("update").unwrap().get_flag("city"));
+    }
 
     #[test]
     fn refresh_interval_defaults_to_500ms() {
